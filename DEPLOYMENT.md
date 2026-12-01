@@ -1,54 +1,62 @@
-# Guía de Despliegue a Producción — App Abogado Ecuador
+# Guía de Despliegue a Producción — App Abogado Ecuador (Render Web Services)
 
-Esta guía describe cómo desplegar el monorepo en **Railway** (Backend + Frontend + PostgreSQL) o combinando **Railway / Render + Vercel**.
-
----
-
-## Opción 1: Despliegue completo en Railway (Recomendado)
-
-El repositorio incluye `backend/railway.json` y `frontend/railway.json` listos para que Railway detecte los comandos automáticamente.
-
-### Paso 1 — Crear proyecto en Railway
-1. Entra a [railway.app/new](https://railway.app/new) e inicia sesión con tu cuenta de GitHub.
-2. Selecciona **Deploy from GitHub repo** y elige `Afparedes123/App-Abogado-Ecuador`.
-
-### Paso 2 — Servicio Backend (`backend`)
-1. En el servicio recién creado, abre **Settings → Source → Root Directory** y escribe: `backend`.
-2. (Opcional recomendado) Agrega un servicio **PostgreSQL** en el mismo proyecto (`+ New → Database → PostgreSQL`) y en el backend referencia su variable `DATABASE_URL=${{Postgres.DATABASE_URL}}` (si no agregas PostgreSQL, usará SQLite local automáticamente).
-3. En **Variables** del servicio `backend`, añade:
-   - `GEMINI_API_KEY`: tu clave de Google Gemini API (si la dejas vacía, usará modo determinista de respaldo).
-   - `TAVILY_API_KEY`: tu clave de Tavily Search API.
-   - `LLM_PROVIDER`: `auto`
-   - `SEARCH_PROVIDER`: `auto`
-   - `CORS_ORIGINS`: URL pública del frontend (ej. `https://app-abogado-frontend.up.railway.app`).
-4. En **Settings → Networking → Generate Domain**, genera el dominio público del backend (ej. `https://app-abogado-backend.up.railway.app`).
-5. Verifica que `https://<tu-backend>/health` devuelva `{"status": "ok"}`.
-
-### Paso 3 — Servicio Frontend (`frontend`)
-1. En el mismo proyecto de Railway, haz clic en **+ New → GitHub Repo** y vuelve a elegir `Afparedes123/App-Abogado-Ecuador`.
-2. En **Settings → Source → Root Directory** escribe: `frontend`.
-3. En **Variables** del servicio `frontend`, añade:
-   - `NEXT_PUBLIC_API_BASE_URL`: la URL pública del backend generada en el paso anterior (sin barra final, ej. `https://app-abogado-backend.up.railway.app`).
-4. En **Settings → Networking → Generate Domain**, genera el dominio público del frontend.
-5. **Importante:** copia el dominio del frontend y actualiza `CORS_ORIGINS` en el servicio `backend` con esa URL exacta (Railway redeployará el backend con el CORS habilitado).
+Esta guía explica cómo desplegar el monorepo en **Render** creando dos **Web Services** (`backend` y `frontend`) desde el mismo repositorio de GitHub `Afparedes123/App-Abogado-Ecuador`.
 
 ---
 
-## Opción 2: Backend en la nube + Frontend en Vercel + PostgreSQL externo
+## Opción A: Despliegue automático con Blueprint (`render.yaml`)
 
-1. **Base de datos (Supabase / Neon / RDS PostgreSQL):**
-   ```sql
-   CREATE EXTENSION IF NOT EXISTS vector;
-   ```
-   ```bash
-   DATABASE_URL="postgresql+psycopg2://USER:PASSWORD@HOST:5432/DB_NAME" python -m app.db.init_db
-   ```
-2. **Frontend en Vercel:** importar `Afparedes123/App-Abogado-Ecuador`, configurar **Root Directory** como `frontend` y definir `NEXT_PUBLIC_API_BASE_URL=https://<tu-backend>`.
+El repositorio incluye [render.yaml](render.yaml) en la raíz con ambos Web Services preconfigurados:
+
+1. Entra a [dashboard.render.com](https://dashboard.render.com) → **New +** → **Blueprint**.
+2. Conecta el repositorio `Afparedes123/App-Abogado-Ecuador` (rama `main`).
+3. Render detectará `render.yaml` y creará:
+   - `app-abogado-ecuador-backend` (Python Web Service)
+   - `app-abogado-ecuador-frontend` (Node / Next.js Web Service)
+4. Completa las variables solicitadas (o ajústalas luego en **Environment** de cada servicio):
+   - En el **Backend**: `GEMINI_API_KEY`, `TAVILY_API_KEY` (opcionales para modo en vivo; si se omiten usa modo determinista de respaldo), `DATABASE_URL` (opcional si conectas PostgreSQL; si queda vacío usa SQLite) y `CORS_ORIGINS`.
+   - En el **Frontend**: `NEXT_PUBLIC_API_BASE_URL` con la URL `https://<tu-backend>.onrender.com`.
 
 ---
 
-## Seguridad y Buenas Prácticas
+## Opción B: Creación manual como Web Services en Render
 
-- Nunca subir `backend/.env`, `frontend/.env.local` ni archivos `*.db` al repositorio.
-- Rotar periódicamente `GEMINI_API_KEY` y `TAVILY_API_KEY`.
-- Monitorear la telemetría de latencia y consumo de tokens expuesta en la pestaña **Auditoría y Telemetría** de cada caso.
+### 1. Web Service Backend (`backend`)
+1. En Render: **New + → Web Service** → selecciona `Afparedes123/App-Abogado-Ecuador`.
+2. Configura:
+   - **Name:** `app-abogado-ecuador-backend`
+   - **Language / Runtime:** `Python 3`
+   - **Root Directory:** `backend`
+   - **Build Command:** `pip install -r requirements.txt`
+   - **Start Command:** `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+   - **Health Check Path:** `/health`
+3. En **Environment Variables**:
+   - `LLM_PROVIDER` = `auto`
+   - `SEARCH_PROVIDER` = `auto`
+   - `GEMINI_API_KEY` = *(tu clave de Google Gemini)*
+   - `TAVILY_API_KEY` = *(tu clave de Tavily)*
+   - `DATABASE_URL` = *(opcional: Internal Database URL de Render PostgreSQL; si no se define usa SQLite local)*
+   - `CORS_ORIGINS` = `https://<tu-frontend>.onrender.com` *(actualizar tras crear el frontend)*
+4. Despliega y verifica `https://<tu-backend>.onrender.com/health` → `{"status": "ok"}`.
+
+### 2. Web Service Frontend (`frontend`)
+1. En Render: **New + → Web Service** → vuelve a seleccionar `Afparedes123/App-Abogado-Ecuador`.
+2. Configura:
+   - **Name:** `app-abogado-ecuador-frontend`
+   - **Language / Runtime:** `Node`
+   - **Root Directory:** `frontend`
+   - **Build Command:** `npm install && npm run build`
+   - **Start Command:** `npm run start`
+3. En **Environment Variables**:
+   - `NEXT_PUBLIC_API_BASE_URL` = `https://<tu-backend>.onrender.com` *(sin barra final)*
+4. Despliega y obtén la URL pública `https://<tu-frontend>.onrender.com`.
+5. Regresa al servicio **Backend** → **Environment** → actualiza `CORS_ORIGINS` con la URL exacta del frontend y guarda para redeployar.
+
+---
+
+## Nota sobre PostgreSQL en Render
+
+Si agregas una base de datos **PostgreSQL** en Render y asignas su `Internal Database URL` a `DATABASE_URL`:
+- `backend/app/core/config.py` normaliza automáticamente `postgres://` a `postgresql://` para compatibilidad con SQLAlchemy 2.0.
+- `psycopg2-binary` ya está incluido en `backend/requirements.txt`.
+- Las tablas (`normativa_cache`, `jurisprudencia_cache`, `casos_usuarios`) se crean automáticamente al iniciar FastAPI.
