@@ -1,4 +1,4 @@
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
+const API_BASE = "";
 
 export type PosturaLitigio = "ACCIONANTE" | "ACCIONADO";
 
@@ -135,7 +135,10 @@ export interface StrategyResponse {
 
 export async function fetchMaterias(): Promise<LegalMatter[]> {
   const res = await fetch(`${API_BASE}/api/v1/materias`, { cache: "no-store" });
-  if (!res.ok) throw new Error("No se pudo cargar el catálogo de materias jurídicas.");
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "No se pudo cargar el catálogo de materias jurídicas.");
+  }
   return res.json();
 }
 
