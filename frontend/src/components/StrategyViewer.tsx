@@ -1,0 +1,407 @@
+"use client";
+
+import { useState } from "react";
+import {
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  FileCheck2,
+  Gavel,
+  Scale,
+  ShieldCheck,
+} from "lucide-react";
+import { exportarDocx, type StrategyResponse } from "@/lib/api";
+
+interface StrategyViewerProps {
+  result: StrategyResponse;
+}
+
+type TabKey = "resumen" | "normativa" | "jurisprudencia" | "estrategia" | "auditoria";
+
+export function StrategyViewer({ result }: StrategyViewerProps) {
+  const [activeTab, setActiveTab] = useState<TabKey>("resumen");
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+
+  const copyText = async (key: string, text: string) => {
+    await navigator.clipboard.writeText(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 1800);
+  };
+
+  const handleExport = async () => {
+    setExporting(true);
+    try {
+      await exportarDocx(result.case_id);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const tabs: Array<{ key: TabKey; label: string }> = [
+    { key: "resumen", label: "Resumen y Teoría del Caso" },
+    { key: "normativa", label: `Normativa (${result.estrategia.normativa_citable.length})` },
+    {
+      key: "jurisprudencia",
+      label: `Jurisprudencia CCE/CNJ (${result.estrategia.jurisprudencia_citable.length})`,
+    },
+    { key: "estrategia", label: `Estrategia ${result.postura}` },
+    { key: "auditoria", label: "Auditoría y Telemetría" },
+  ];
+
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 bg-slate-900 p-6 text-white rounded-t-xl">
+        <div>
+          <div className="flex items-center gap-2 text-xs font-medium text-amber-300">
+            <ShieldCheck className="h-4 w-4" />
+            <span>DICTAMEN ESTRATÉGICO VERIFICADO — {result.materia_nombre.toUpperCase()}</span>
+          </div>
+          <h2 className="mt-1 text-xl font-bold">
+            Postura: {result.postura} · Cantón {result.canton}
+          </h2>
+          <p className="mt-1 text-xs text-slate-300">{result.problema_juridico}</p>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleExport}
+          disabled={exporting}
+          className="inline-flex items-center gap-2 rounded-lg bg-amber-400 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-amber-300 disabled:opacity-60"
+        >
+          <Download className="h-4 w-4" />
+          {exporting ? "Generando Word..." : "Exportar Word (.docx)"}
+        </button>
+      </div>
+
+      {/* Tabs */}
+      <div className="flex flex-wrap gap-1 border-b border-slate-200 bg-slate-50 px-4 pt-3">
+        {tabs.map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            onClick={() => setActiveTab(t.key)}
+            className={`rounded-t-lg px-4 py-2.5 text-sm font-medium transition ${
+              activeTab === t.key
+                ? "border border-b-white border-slate-200 bg-white text-blue-700"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Tab Content */}
+      <div className="p-6">
+        {activeTab === "resumen" && (
+          <div className="space-y-6">
+            <div>
+              <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500">
+                Resumen Estratégico
+              </h3>
+              <p className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm leading-relaxed text-slate-800">
+                {result.estrategia.resumen_estrategico}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+              <div className="rounded-lg border border-slate-200 p-4">
+                <h4 className="mb-1.5 text-sm font-semibold text-slate-900">
+                  Teoría Fáctica
+                </h4>
+                <p className="text-xs leading-relaxed text-slate-700">
+                  {result.estrategia.teoria_del_caso.factico}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-200 p-4">
+                <h4 className="mb-1.5 text-sm font-semibold text-slate-900">
+                  Teoría Jurídica
+                </h4>
+                <p className="text-xs leading-relaxed text-slate-700">
+                  {result.estrategia.teoria_del_caso.juridico}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-200 p-4">
+                <h4 className="mb-1.5 text-sm font-semibold text-slate-900">
+                  Teoría Probatoria
+                </h4>
+                <p className="text-xs leading-relaxed text-slate-700">
+                  {result.estrategia.teoria_del_caso.probatorio}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeTab === "normativa" && (
+          <div className="space-y-3">
+            {result.estrategia.normativa_citable.map((n, idx) => {
+              const cite = `${n.cuerpo_normativo}, ${n.articulo} (${n.estado_vigencia}): ${n.aplicacion_al_caso} [Fuente: ${n.fuente_url}]`;
+              return (
+                <div
+                  key={idx}
+                  className="rounded-lg border border-slate-200 p-4 transition hover:border-blue-300"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Scale className="h-4 w-4 text-blue-600" />
+                      <h4 className="font-semibold text-slate-900">
+                        {n.cuerpo_normativo} — {n.articulo}
+                      </h4>
+                      <span className="rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                        {n.estado_vigencia}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => copyText(`norm-${idx}`, cite)}
+                      className="inline-flex items-center gap-1 rounded border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      {copiedKey === `norm-${idx}` ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          Copiado
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" />
+                          Copiar cita
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <p className="mt-2 text-sm text-slate-700">{n.aplicacion_al_caso}</p>
+                  <a
+                    href={n.fuente_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline"
+                  >
+                    Fuente oficial <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {activeTab === "jurisprudencia" && (
+          <div className="space-y-3">
+            {result.estrategia.jurisprudencia_citable.map((j, idx) => {
+              const cite = `${j.organo}, ${j.numero_sentencia}: "${j.ratio_decidendi}" (${j.url_oficial})`;
+              const isFav = j.clasificacion === "FAVORABLE";
+              return (
+                <div
+                  key={idx}
+                  className={`rounded-lg border p-4 ${
+                    isFav
+                      ? "border-emerald-200 bg-emerald-50/30"
+                      : "border-rose-200 bg-rose-50/30"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Gavel className="h-4 w-4 text-slate-700" />
+                      <h4 className="font-semibold text-slate-900">
+                        {j.numero_sentencia}
+                      </h4>
+                      <span
+                        className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                          isFav
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-rose-100 text-rose-800"
+                        }`}
+                      >
+                        {j.clasificacion}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => copyText(`jur-${idx}`, cite)}
+                      className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      {copiedKey === `jur-${idx}` ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          Copiado
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" />
+                          Copiar cita
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <p className="mt-1 text-xs font-medium text-slate-600">{j.organo}</p>
+                  <p className="mt-2 text-sm text-slate-800">
+                    <strong>Ratio decidendi:</strong> {j.ratio_decidendi}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-600">
+                    <strong>Aplicación:</strong> {j.aplicacion_estrategica}
+                  </p>
+                  <a
+                    href={j.url_oficial}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline"
+                  >
+                    Portal oficial CCE/CNJ <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {activeTab === "estrategia" && (
+          <div className="space-y-4">
+            {result.estrategia.bloque_accionante && (
+              <>
+                <div className="rounded-lg border border-slate-200 p-4">
+                  <h4 className="mb-1.5 font-semibold text-slate-900">
+                    Pretensión Técnica
+                  </h4>
+                  <p className="text-sm text-slate-700">
+                    {result.estrategia.bloque_accionante.pretension_tecnica}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 p-4">
+                  <h4 className="mb-1.5 font-semibold text-slate-900">
+                    Medidas Cautelares o Providencias Preventivas
+                  </h4>
+                  <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
+                    {result.estrategia.bloque_accionante.medidas_cautelares_o_preventivas.map(
+                      (m, i) => (
+                        <li key={i}>{m}</li>
+                      )
+                    )}
+                  </ul>
+                </div>
+                <div className="rounded-lg border border-amber-200 bg-amber-50/40 p-4">
+                  <h4 className="mb-1.5 font-semibold text-amber-900">
+                    Mapa de Riesgos frente a Excepciones del Demandado
+                  </h4>
+                  <ul className="list-disc space-y-1 pl-5 text-sm text-amber-900">
+                    {result.estrategia.bloque_accionante.mapa_riesgos_excepciones.map(
+                      (r, i) => (
+                        <li key={i}>{r}</li>
+                      )
+                    )}
+                  </ul>
+                </div>
+              </>
+            )}
+
+            {result.estrategia.bloque_accionado && (
+              <>
+                <div className="rounded-lg border border-slate-200 p-4">
+                  <h4 className="mb-1.5 font-semibold text-slate-900">
+                    Excepciones Previas Aplicables (Art. 153 COGEP)
+                  </h4>
+                  <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
+                    {result.estrategia.bloque_accionado.excepciones_previas.map((e, i) => (
+                      <li key={i}>{e}</li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="rounded-lg border border-slate-200 p-4">
+                  <h4 className="mb-1.5 font-semibold text-slate-900">
+                    Nulidades Procesales
+                  </h4>
+                  <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
+                    {result.estrategia.bloque_accionado.nulidades_procesales.map((n, i) => (
+                      <li key={i}>{n}</li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="rounded-lg border border-slate-200 p-4">
+                  <h4 className="mb-1.5 font-semibold text-slate-900">
+                    Defensa de Fondo
+                  </h4>
+                  <p className="text-sm text-slate-700">
+                    {result.estrategia.bloque_accionado.defensa_de_fondo}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 p-4">
+                  <h4 className="mb-1.5 font-semibold text-slate-900">
+                    Ataque a la Prueba y Motivación
+                  </h4>
+                  <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
+                    {result.estrategia.bloque_accionado.ataque_prueba_motivacion.map(
+                      (a, i) => (
+                        <li key={i}>{a}</li>
+                      )
+                    )}
+                  </ul>
+                </div>
+                <div className="rounded-lg border border-slate-200 p-4">
+                  <h4 className="mb-1.5 font-semibold text-slate-900">
+                    Neutralización de Precedentes Adversos y Salidas Alternativas
+                  </h4>
+                  <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
+                    {result.estrategia.bloque_accionado.neutralizacion_precedentes_adversos.map(
+                      (np, i) => (
+                        <li key={i}>{np}</li>
+                      )
+                    )}
+                  </ul>
+                  <p className="mt-2 text-sm text-slate-700">
+                    <strong>Reconvención / Mediación:</strong>{" "}
+                    {result.estrategia.bloque_accionado.reconvencion_o_salidas_alternativas}
+                  </p>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {activeTab === "auditoria" && (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div className="rounded-lg border border-slate-200 p-4">
+              <h4 className="mb-2 flex items-center gap-1.5 font-semibold text-slate-900">
+                <FileCheck2 className="h-4 w-4 text-emerald-600" />
+                ComplianceGuard (Filtro Anti-Alucinaciones)
+              </h4>
+              <ul className="space-y-1.5 text-sm text-slate-700">
+                <li>
+                  Exclusividad Ecuador:{" "}
+                  <strong>
+                    {result.compliance_report.cumple_ecuador_exclusivo ? "VERIFICADA" : "OBSERVADA"}
+                  </strong>
+                </li>
+                <li>
+                  Normas derogadas bloqueadas:{" "}
+                  {result.compliance_report.normas_derogadas_bloqueadas.length}
+                </li>
+                <li>
+                  Normas extranjeras bloqueadas:{" "}
+                  {result.compliance_report.normas_extranjeras_bloqueadas.length}
+                </li>
+                <li>
+                  Sentencias no verificadas bloqueadas:{" "}
+                  {result.compliance_report.sentencias_no_verificadas_bloqueadas.length}
+                </li>
+              </ul>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 p-4">
+              <h4 className="mb-2 font-semibold text-slate-900">
+                Telemetría del Caso
+              </h4>
+              <ul className="space-y-1.5 text-sm text-slate-700">
+                <li>Latencia total: {result.telemetria.total_latency_ms} ms</li>
+                <li>Tokens consumidos: {result.telemetria.total_tokens}</li>
+                <li>Cache hits (15d TTL): {result.telemetria.cache_hits}</li>
+                <li>Cache misses: {result.telemetria.cache_misses}</li>
+              </ul>
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

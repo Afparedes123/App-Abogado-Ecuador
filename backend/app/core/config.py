@@ -1,0 +1,52 @@
+from functools import lru_cache
+from typing import List
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    APP_NAME: str = "App Abogado Ecuador API"
+    APP_VERSION: str = "1.0.0"
+
+    GEMINI_API_KEY: str = ""
+    TAVILY_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-2.5-flash"
+
+    DATABASE_URL: str = "sqlite:///./legaltech_local.db"
+
+    LLM_PROVIDER: str = "auto"
+    SEARCH_PROVIDER: str = "auto"
+
+    CACHE_TTL_DAYS: int = 15
+
+    CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
+
+    @property
+    def cors_origins_list(self) -> List[str]:
+        return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+
+    @property
+    def use_live_llm(self) -> bool:
+        if self.LLM_PROVIDER.lower() == "fallback":
+            return False
+        if self.LLM_PROVIDER.lower() == "gemini":
+            return bool(self.GEMINI_API_KEY.strip())
+        return bool(self.GEMINI_API_KEY.strip())
+
+    @property
+    def use_live_search(self) -> bool:
+        if self.SEARCH_PROVIDER.lower() == "fallback":
+            return False
+        if self.SEARCH_PROVIDER.lower() == "tavily":
+            return bool(self.TAVILY_API_KEY.strip())
+        return bool(self.TAVILY_API_KEY.strip())
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

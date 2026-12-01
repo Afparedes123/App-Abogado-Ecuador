@@ -1,0 +1,80 @@
+from datetime import datetime, timezone
+from typing import Generator
+
+from sqlalchemy import Column, DateTime, Float, Integer, String, Text, create_engine
+from sqlalchemy.orm import Session, declarative_base, sessionmaker
+
+from app.core.config import get_settings
+
+settings = get_settings()
+
+connect_args = {"check_same_thread": False} if settings.DATABASE_URL.startswith("sqlite") else {}
+engine = create_engine(settings.DATABASE_URL, connect_args=connect_args, future=True)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
+Base = declarative_base()
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+class NormativaCache(Base):
+    __tablename__ = "normativa_cache"
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    cache_key = Column(String(255), unique=True, nullable=False, index=True)
+    materia_id = Column(String(64), nullable=False, index=True)
+    cuerpo_normativo = Column(String(255), nullable=False)
+    articulo = Column(String(128), nullable=False)
+    contenido_verificado = Column(Text, nullable=False)
+    estado_vigencia = Column(String(64), nullable=False, default="VIGENTE")
+    reforma_detectada = Column(Text, nullable=False, default="")
+    fuente_url = Column(String(512), nullable=False)
+    fecha_verificacion = Column(DateTime, nullable=False, default=utc_now)
+    expira_en = Column(DateTime, nullable=False)
+
+
+class JurisprudenciaCache(Base):
+    __tablename__ = "jurisprudencia_cache"
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    cache_key = Column(String(255), unique=True, nullable=False, index=True)
+    materia_id = Column(String(64), nullable=False, index=True)
+    organo = Column(String(128), nullable=False)
+    numero_sentencia = Column(String(128), nullable=False)
+    fecha_sentencia = Column(String(64), nullable=False, default="")
+    url_oficial = Column(String(512), nullable=False)
+    ratio_decidendi = Column(Text, nullable=False)
+    resumen_factico = Column(Text, nullable=False)
+    clasificacion = Column(String(32), nullable=False, default="FAVORABLE")
+    relevancia_score = Column(Float, nullable=False, default=0.0)
+    fuente_tipo = Column(String(64), nullable=False, default="PDF_OFICIAL")
+    fecha_verificacion = Column(DateTime, nullable=False, default=utc_now)
+    expira_en = Column(DateTime, nullable=False)
+
+
+class CasoUsuario(Base):
+    __tablename__ = "casos_usuarios"
+
+    id = Column(String(64), primary_key=True, index=True)
+    materia_id = Column(String(64), nullable=False, index=True)
+    canton = Column(String(128), nullable=False, default="")
+    relato_original = Column(Text, nullable=False)
+    fechas_clave = Column(Text, nullable=False, default="")
+    documentos_disponibles = Column(Text, nullable=False, default="")
+    diagnostico_json = Column(Text, nullable=False)
+    problema_juridico_editado = Column(Text, nullable=False, default="")
+    postura = Column(String(32), nullable=False, default="")
+    investigacion_json = Column(Text, nullable=False, default="")
+    estrategia_json = Column(Text, nullable=False, default="")
+    telemetria_json = Column(Text, nullable=False, default="")
+    created_at = Column(DateTime, nullable=False, default=utc_now)
+    updated_at = Column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)
+
+
+def get_db() -> Generator[Session, None, None]:
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()

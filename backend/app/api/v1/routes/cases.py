@@ -1,0 +1,219 @@
+import json
+import uuid
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
+from sqlalchemy.orm import Session
+
+from app.core.telemetry import CaseTelemetry
+from app.db.models import CasoUsuario, get_db
+from app.domain.legal_catalog import MATTERS_BY_ID, get_matter_or_default
+from app.schemas.diagnosis import (
+    DiagnosisRequest,
+    DiagnosisResponse,
+    DiagnosisUpdateRequest,
+)
+from app.schemas.strategy import (
+    CaseDetailResponse,
+    ComplianceReport,
+    StrategyPayload,
+    StrategyRequest,
+    StrategyResponse,
+    VerifiedLegalResearchBundle,
+)
+from app.services.diagnosis_engine import GeminiStructuredGenerator
+from app.services.docx_exporter import build_strategy_docx
+from app.services.research_orchestrator import ResearchOrchestrator
+from app.services.strategy_engine import GeminiStrategicOpinionGenerator
+
+router = APIRouter(prefix="/api/v1/casos", tags=["Casos y Estrategia"])
+
+diagnosis_engine = GeminiStructuredGenerator()
+research_orchestrator = ResearchOrchestrator()
+strategy_engine = GeminiStrategicOpinionGenerator()
+
+
+@router.post("/diagnosticar", response_model=DiagnosisResponse)
+async def diagnosticar_caso(
+    payload: DiagnosisRequest,
+    db: Session = Depends(get_db),
+) -> DiagnosisResponse:
+    if payload.materia_id not in MATTERS_BY_ID:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Materia '{payload.materia_id}' no válida en el catálogo ecuatoriano.",
+        )
+
+    telemetry = CaseTelemetry()
+    with telemetry.track_stage("capa_3_diagnostico"):
+        diagnostico, provider_mode = await diagnosis_engine.generate_diagnosis(payload, telemetry)
+
+    case_id = str(uuid.uuid4())
+    matter = get_matter_or_default(payload.materia_id)
+
+    caso = CasoUsuario(
+        id=case_id,
+        materia_id=payload.materia_id,
+        canton=payload.canton,
+        relato_original=payload.relato_hechos,
+        fechas_clave=payload.fechas_clave,
+        documentos_disponibles=payload.documentos_disponibles,
+        diagnostico_json=diagnostico.model_dump_json(),
+        problema_juridico_editado=diagnostico.problema_juridico_principal,
+        telemetria_json=json.dumps(telemetry.to_dict(), ensure_ascii=False),
+    )
+    db.add(caso)
+    db.commit()
+
+    return DiagnosisResponse(
+        case_id=case_id,
+        materia_id=matter.id,
+        materia_nombre=matter.nombre,
+        canton=payload.canton,
+        diagnostico=diagnostico,
+        problema_juridico_actual=diagnostico.problema_juridico_principal,
+        provider_mode=provider_mode,
+    )
+
+
+@router.patch("/{case_id}/problema")
+def actualizar_problema_juridico(
+    case_id: str,
+    payload: DiagnosisUpdateRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
+    if not caso:
+        raise HTTPException(status_code=404, detail="Caso no encontrado.")
+
+    caso.problema_juridico_editado = payload.problema_juridico_editado.strip()
+    db.commit()
+    return {
+        "case_id": case_id,
+        "problema_juridico_actual": caso.problema_juridico_editado,
+    }
+
+
+@router.post("/{case_id}/estrategia", response_model=StrategyResponse)
+async def construir_estrategia(
+    case_id: str,
+    payload: StrategyRequest,
+    db: Session = Depends(get_db),
+) -> StrategyResponse:
+    caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
+    if not caso:
+        raise HTTPException(status_code=404, detail="Caso no encontrado.")
+
+    if payload.problema_juridico_confirmado:
+        caso.problema_juridico_editado = payload.problema_juridico_confirmado.strip()
+
+    problema_final = caso.problema_juridico_editado or json.loads(caso.diagnostico_json).get(
+        "problema_juridico_principal", ""
+    )
+
+    telemetry = CaseTelemetry()
+    bundle = await research_orchestrator.execute(
+        db=db,
+        materia_id=caso.materia_id,
+        problema_juridico=problema_final,
+        postura=payload.postura,
+        telemetry=telemetry,
+    )
+
+    with telemetry.track_stage("capa_5_estrategia"):
+        estrategia, compliance = await strategy_engine.generate_strategy(
+            materia_id=caso.materia_id,
+            canton=caso.canton,
+            relato_hechos=caso.relato_original,
+            problema_juridico=problema_final,
+            postura=payload.postura,
+            bundle=bundle,
+            telemetry=telemetry,
+        )
+
+    caso.postura = payload.postura
+    caso.investigacion_json = bundle.model_dump_json()
+    caso.estrategia_json = json.dumps(
+        {
+            "estrategia": estrategia.model_dump(),
+            "compliance_report": compliance.model_dump(),
+        },
+        ensure_ascii=False,
+    )
+    caso.telemetria_json = json.dumps(telemetry.to_dict(), ensure_ascii=False)
+    db.commit()
+
+    matter = get_matter_or_default(caso.materia_id)
+    return StrategyResponse(
+        case_id=caso.id,
+        materia_id=matter.id,
+        materia_nombre=matter.nombre,
+        canton=caso.canton,
+        postura=payload.postura,
+        problema_juridico=problema_final,
+        investigacion=bundle,
+        estrategia=estrategia,
+        compliance_report=compliance,
+        telemetria=telemetry.to_dict(),
+    )
+
+
+@router.get("/{case_id}", response_model=CaseDetailResponse)
+def obtener_caso(case_id: str, db: Session = Depends(get_db)) -> CaseDetailResponse:
+    caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
+    if not caso:
+        raise HTTPException(status_code=404, detail="Caso no encontrado.")
+
+    return CaseDetailResponse(
+        case_id=caso.id,
+        materia_id=caso.materia_id,
+        canton=caso.canton,
+        relato_original=caso.relato_original,
+        fechas_clave=caso.fechas_clave,
+        documentos_disponibles=caso.documentos_disponibles,
+        problema_juridico_actual=caso.problema_juridico_editado,
+        postura=caso.postura,
+        diagnostico=json.loads(caso.diagnostico_json),
+        investigacion=json.loads(caso.investigacion_json) if caso.investigacion_json else None,
+        estrategia=json.loads(caso.estrategia_json) if caso.estrategia_json else None,
+        telemetria=json.loads(caso.telemetria_json) if caso.telemetria_json else None,
+    )
+
+
+@router.get("/{case_id}/exportar-docx")
+def exportar_docx(case_id: str, db: Session = Depends(get_db)) -> Response:
+    caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
+    if not caso:
+        raise HTTPException(status_code=404, detail="Caso no encontrado.")
+    if not caso.estrategia_json or not caso.investigacion_json:
+        raise HTTPException(
+            status_code=400,
+            detail="Primero debes construir la estrategia del caso antes de exportar a Word.",
+        )
+
+    matter = get_matter_or_default(caso.materia_id)
+    bundle = VerifiedLegalResearchBundle.model_validate_json(caso.investigacion_json)
+    est_raw = json.loads(caso.estrategia_json)
+    estrategia = StrategyPayload.model_validate(est_raw["estrategia"])
+    compliance = ComplianceReport.model_validate(est_raw["compliance_report"])
+    telemetria = json.loads(caso.telemetria_json) if caso.telemetria_json else {}
+
+    strategy_resp = StrategyResponse(
+        case_id=caso.id,
+        materia_id=matter.id,
+        materia_nombre=matter.nombre,
+        canton=caso.canton,
+        postura=caso.postura,  # type: ignore[arg-type]
+        problema_juridico=caso.problema_juridico_editado,
+        investigacion=bundle,
+        estrategia=estrategia,
+        compliance_report=compliance,
+        telemetria=telemetria,
+    )
+
+    docx_bytes = build_strategy_docx(strategy_resp)
+    filename = f"dictamen_{caso.materia_id}_{caso.id[:8]}.docx"
+    return Response(
+        content=docx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

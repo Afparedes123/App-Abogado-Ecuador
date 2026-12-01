@@ -1,0 +1,165 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { AlertCircle, RefreshCw, Scale } from "lucide-react";
+import {
+  construirEstrategia,
+  diagnosticarCaso,
+  fetchMaterias,
+  type DiagnosisResponse,
+  type LegalMatter,
+  type PosturaLitigio,
+  type StrategyResponse,
+} from "@/lib/api";
+import { MatterBoard } from "@/components/MatterBoard";
+import { CaseIntakeForm } from "@/components/CaseIntakeForm";
+import { DiagnosisReviewPanel } from "@/components/DiagnosisReviewPanel";
+import { StrategyViewer } from "@/components/StrategyViewer";
+
+export default function HomePage() {
+  const [materias, setMaterias] = useState<LegalMatter[]>([]);
+  const [selectedMatter, setSelectedMatter] = useState<LegalMatter | null>(null);
+  const [diagnosis, setDiagnosis] = useState<DiagnosisResponse | null>(null);
+  const [strategy, setStrategy] = useState<StrategyResponse | null>(null);
+
+  const [loadingMaterias, setLoadingMaterias] = useState(true);
+  const [loadingDiagnosis, setLoadingDiagnosis] = useState(false);
+  const [loadingStrategy, setLoadingStrategy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetchMaterias()
+      .then((data) => {
+        setMaterias(data);
+        if (data.length > 0) setSelectedMatter(data[0]);
+      })
+      .catch((err) => setError(err.message))
+      .finally(() => setLoadingMaterias(false));
+  }, []);
+
+  const handleSelectMatter = (matter: LegalMatter) => {
+    setSelectedMatter(matter);
+    setDiagnosis(null);
+    setStrategy(null);
+    setError(null);
+  };
+
+  const handleDiagnose = async (payload: {
+    materia_id: string;
+    relato_hechos: string;
+    fechas_clave: string;
+    canton: string;
+    documentos_disponibles: string;
+  }) => {
+    setError(null);
+    setLoadingDiagnosis(true);
+    setStrategy(null);
+    try {
+      const res = await diagnosticarCaso(payload);
+      setDiagnosis(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error inesperado en diagnóstico.");
+    } finally {
+      setLoadingDiagnosis(false);
+    }
+  };
+
+  const handleBuildStrategy = async (
+    postura: PosturaLitigio,
+    problemaConfirmado: string
+  ) => {
+    if (!diagnosis) return;
+    setError(null);
+    setLoadingStrategy(true);
+    try {
+      const res = await construirEstrategia(
+        diagnosis.case_id,
+        postura,
+        problemaConfirmado
+      );
+      setStrategy(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error inesperado en estrategia.");
+    } finally {
+      setLoadingStrategy(false);
+    }
+  };
+
+  const handleReset = () => {
+    setDiagnosis(null);
+    setStrategy(null);
+    setError(null);
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50">
+      <header className="border-b border-slate-200 bg-slate-900 text-white">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-400 text-slate-950">
+              <Scale className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold tracking-tight">
+                App Abogado Ecuador
+              </h1>
+              <p className="text-xs text-slate-300">
+                Normativa Vigente &amp; Jurisprudencia CCE / CNJ en Tiempo Real
+              </p>
+            </div>
+          </div>
+
+          {diagnosis && (
+            <button
+              type="button"
+              onClick={handleReset}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Nuevo Caso
+            </button>
+          )}
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-6xl space-y-8 px-4 py-8 sm:px-6">
+        {error && (
+          <div className="flex items-center gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
+            <AlertCircle className="h-5 w-5 shrink-0 text-rose-600" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {loadingMaterias ? (
+          <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600">
+            Cargando catálogo jurídico ecuatoriano...
+          </div>
+        ) : (
+          <MatterBoard
+            materias={materias}
+            selectedId={selectedMatter?.id || null}
+            onSelect={handleSelectMatter}
+          />
+        )}
+
+        {selectedMatter && !diagnosis && (
+          <CaseIntakeForm
+            matter={selectedMatter}
+            loading={loadingDiagnosis}
+            onSubmit={handleDiagnose}
+          />
+        )}
+
+        {diagnosis && (
+          <DiagnosisReviewPanel
+            diagnosis={diagnosis}
+            loadingStrategy={loadingStrategy}
+            onBuildStrategy={handleBuildStrategy}
+          />
+        )}
+
+        {strategy && <StrategyViewer result={strategy} />}
+      </main>
+    </div>
+  );
+}

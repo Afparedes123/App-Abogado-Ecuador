@@ -1,0 +1,206 @@
+const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
+
+export type PosturaLitigio = "ACCIONANTE" | "ACCIONADO";
+
+export interface LegalMatter {
+  id: string;
+  nombre: string;
+  descripcion: string;
+  normativa_principal: string[];
+  normativa_supletoria: string[];
+  vias_procedimentales: string[];
+  organos_competentes: string[];
+}
+
+export interface HechoRelevante {
+  orden: number;
+  fecha_aproximada: string;
+  hecho: string;
+  relevancia_juridica: string;
+}
+
+export interface DiagnosisPayload {
+  hechos_relevantes: HechoRelevante[];
+  problema_juridico_principal: string;
+  subproblemas_conexos: string[];
+  via_procedimental_sugerida: string;
+  organo_competente_sugerido: string;
+  alertas_caducidad_prescripcion: string[];
+  lagunas_probatorias: string[];
+  materia_corresponde: boolean;
+  materia_sugerida_id: string | null;
+  justificacion_materia: string;
+}
+
+export interface DiagnosisResponse {
+  case_id: string;
+  materia_id: string;
+  materia_nombre: string;
+  canton: string;
+  diagnostico: DiagnosisPayload;
+  problema_juridico_actual: string;
+  provider_mode: string;
+}
+
+export interface NormativaVerificada {
+  cuerpo_normativo: string;
+  articulo: string;
+  contenido_verificado: string;
+  estado_vigencia: string;
+  reforma_detectada: string;
+  fuente_url: string;
+  desde_cache: boolean;
+}
+
+export interface SentenciaVerificada {
+  organo: string;
+  numero_sentencia: string;
+  fecha_sentencia: string;
+  url_oficial: string;
+  ratio_decidendi: string;
+  resumen_factico: string;
+  clasificacion: "FAVORABLE" | "ADVERSO_CRITICO";
+  relevancia_score: number;
+  fuente_tipo: string;
+  desde_cache: boolean;
+}
+
+export interface VerifiedLegalResearchBundle {
+  materia_id: string;
+  normativa_verificada: NormativaVerificada[];
+  sentencias_favorables: SentenciaVerificada[];
+  sentencias_adversas_criticas: SentenciaVerificada[];
+  sentencias_descartadas_count: number;
+}
+
+export interface StrategyResponse {
+  case_id: string;
+  materia_id: string;
+  materia_nombre: string;
+  canton: string;
+  postura: PosturaLitigio;
+  problema_juridico: string;
+  investigacion: VerifiedLegalResearchBundle;
+  estrategia: {
+    resumen_estrategico: string;
+    teoria_del_caso: {
+      factico: string;
+      juridico: string;
+      probatorio: string;
+    };
+    normativa_citable: Array<{
+      cuerpo_normativo: string;
+      articulo: string;
+      aplicacion_al_caso: string;
+      estado_vigencia: string;
+      fuente_url: string;
+    }>;
+    jurisprudencia_citable: Array<{
+      organo: string;
+      numero_sentencia: string;
+      clasificacion: "FAVORABLE" | "ADVERSO_CRITICO";
+      ratio_decidendi: string;
+      aplicacion_estrategica: string;
+      url_oficial: string;
+    }>;
+    bloque_accionante: {
+      pretension_tecnica: string;
+      medidas_cautelares_o_preventivas: string[];
+      mapa_riesgos_excepciones: string[];
+    } | null;
+    bloque_accionado: {
+      excepciones_previas: string[];
+      nulidades_procesales: string[];
+      defensa_de_fondo: string;
+      ataque_prueba_motivacion: string[];
+      neutralizacion_precedentes_adversos: string[];
+      reconvencion_o_salidas_alternativas: string;
+    } | null;
+  };
+  compliance_report: {
+    cumple_ecuador_exclusivo: boolean;
+    normas_derogadas_bloqueadas: string[];
+    normas_extranjeras_bloqueadas: string[];
+    sentencias_no_verificadas_bloqueadas: string[];
+  };
+  telemetria: {
+    stage_timings_ms: Record<string, number>;
+    total_latency_ms: number;
+    total_tokens: number;
+    cache_hits: number;
+    cache_misses: number;
+    provider_mode: string;
+  };
+}
+
+export async function fetchMaterias(): Promise<LegalMatter[]> {
+  const res = await fetch(`${API_BASE}/api/v1/materias`, { cache: "no-store" });
+  if (!res.ok) throw new Error("No se pudo cargar el catálogo de materias jurídicas.");
+  return res.json();
+}
+
+export async function diagnosticarCaso(payload: {
+  materia_id: string;
+  relato_hechos: string;
+  fechas_clave: string;
+  canton: string;
+  documentos_disponibles: string;
+}): Promise<DiagnosisResponse> {
+  const res = await fetch(`${API_BASE}/api/v1/casos/diagnosticar`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Error al diagnosticar el caso.");
+  }
+  return res.json();
+}
+
+export async function actualizarProblemaJuridico(
+  caseId: string,
+  problemaJuridicoEditado: string
+): Promise<{ case_id: string; problema_juridico_actual: string }> {
+  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/problema`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ problema_juridico_editado: problemaJuridicoEditado }),
+  });
+  if (!res.ok) throw new Error("No se pudo actualizar el problema jurídico.");
+  return res.json();
+}
+
+export async function construirEstrategia(
+  caseId: string,
+  postura: PosturaLitigio,
+  problemaConfirmado?: string
+): Promise<StrategyResponse> {
+  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/estrategia`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      postura,
+      problema_juridico_confirmado: problemaConfirmado || null,
+    }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Error al construir la estrategia jurídica.");
+  }
+  return res.json();
+}
+
+export async function exportarDocx(caseId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/exportar-docx`);
+  if (!res.ok) throw new Error("No se pudo exportar el documento Word.");
+  const blob = await res.blob();
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `dictamen_estrategico_${caseId.slice(0, 8)}.docx`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
+}
