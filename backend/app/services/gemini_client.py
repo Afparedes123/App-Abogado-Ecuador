@@ -3,7 +3,7 @@ import json
 import logging
 import re
 import traceback
-from typing import Optional, Tuple, Type, TypeVar
+from typing import List, Optional, Tuple, Type, TypeVar
 
 from google import genai
 from google.genai import errors as genai_errors
@@ -17,7 +17,7 @@ logger = logging.getLogger("app.gemini_client")
 
 T = TypeVar("T", bound=BaseModel)
 
-# Semáforo global para limitar concurrencia máxima = 2 en Capa 4 (gemini-2.5-flash)
+# Semáforo global para limitar concurrencia máxima = 2 en Capa 4 (Flash)
 _FLASH_SEMAPHORE = asyncio.Semaphore(2)
 
 
@@ -47,7 +47,7 @@ def _extract_json_object(raw_text: str) -> dict:
 
 
 def _classify_genai_error(exc: Exception) -> Tuple[int, bool, str]:
-    """Devuelve (http_status, is_retryable_429_or_503, mensaje_legible)."""
+    """Devuelve (http_status, is_retryable, mensaje_legible)."""
     if isinstance(exc, genai_errors.APIError):
         code = getattr(exc, "code", 502) or 502
         msg = str(exc)
@@ -58,7 +58,7 @@ def _classify_genai_error(exc: Exception) -> Tuple[int, bool, str]:
         if is_rate_limit:
             return 429, True, f"Límite de cuota / rate limit (429) en Gemini API: {msg}"
         if code == 404:
-            return 400, False, f"Modelo Gemini no encontrado o no disponible (404): {msg}"
+            return 404, False, f"Modelo Gemini no encontrado o retirado (404): {msg}"
         return (code if 400 <= code < 600 else 502), is_transient, f"Error de Gemini API ({code}): {msg}"
 
     if isinstance(exc, asyncio.TimeoutError):
@@ -80,7 +80,7 @@ async def generate_structured_with_gemini(
     use_flash_semaphore: bool = False,
     allow_flash_quota_fallback: bool = True,
 ) -> Tuple[T, str]:
-    """Invoca Gemini con SDK google-genai, backoff exponencial en 429 y cero fallback silencioso."""
+    """Invoca Gemini (v1beta) con backoff exponencial en 429/503 y cero fallback determinista silencioso."""
     settings = get_settings()
     if not settings.GEMINI_API_KEY.strip():
         raise GeminiExecutionError(
@@ -90,14 +90,28 @@ async def generate_structured_with_gemini(
             http_status=500,
         )
 
-    client = genai.Client(api_key=settings.GEMINI_API_KEY.strip())
-    models_to_try = [preferred_model]
-    if allow_flash_quota_fallback and preferred_model != settings.GEMINI_MODEL_FAST:
-        models_to_try.append(settings.GEMINI_MODEL_FAST)
+    client = genai.Client(
+        api_key=settings.GEMINI_API_KEY.strip(),
+        http_options=genai_types.HttpOptions(api_version="v1beta"),
+    )
+
+    candidate_models: List[str] = [preferred_model]
+    if allow_flash_quota_fallback:
+        for fallback_model in (
+            settings.GEMINI_MODEL_FAST,
+            "gemini-3.5-flash",
+            "gemini-3-flash-preview",
+        ):
+            if fallback_model not in candidate_models:
+                candidate_models.append(fallback_model)
+    else:
+        for fallback_model in ("gemini-3.5-flash", "gemini-3-flash-preview"):
+            if fallback_model not in candidate_models:
+                candidate_models.append(fallback_model)
 
     last_error: Optional[GeminiExecutionError] = None
 
-    for model_idx, model_name in enumerate(models_to_try):
+    for model_idx, model_name in enumerate(candidate_models):
         for attempt in range(settings.GEMINI_MAX_RETRIES):
             try:
                 async def _do_call():
@@ -155,22 +169,33 @@ async def generate_structured_with_gemini(
                     http_status=http_status,
                 )
 
-                # Si es 400 clave inválida o 404 modelo inválido (sin fallback útil), abortar de inmediato
+                # Si la clave misma es inválida, abortar inmediatamente
                 if http_status == 400 and "API_KEY_INVALID" in readable_msg:
                     raise last_error from exc
+
+                # Si es 404 (modelo retirado), pasar de inmediato al siguiente modelo Gemini disponible
+                if http_status == 404 and model_idx < len(candidate_models) - 1:
+                    logger.warning(
+                        "[%s] Modelo %s no disponible (404); cambiando a %s.",
+                        stage,
+                        model_name,
+                        candidate_models[model_idx + 1],
+                    )
+                    break
 
                 if is_retryable and attempt < settings.GEMINI_MAX_RETRIES - 1:
                     delay = 2 ** attempt  # 1s, 2s, 4s
                     await asyncio.sleep(delay)
                     continue
 
-                # Si agotó reintentos por 429 en gemini-2.5-pro y hay otro modelo (flash) en la lista
-                if http_status == 429 and model_idx < len(models_to_try) - 1:
+                # Si agotó reintentos por 429 o 503 y hay otro modelo Gemini alternativo, probarlo
+                if http_status in (429, 503, 504) and model_idx < len(candidate_models) - 1:
                     logger.warning(
-                        "[%s] Cuota 429 agotada en %s; reintentando con %s.",
+                        "[%s] Error %d en %s; reintentando con modelo Gemini %s.",
                         stage,
+                        http_status,
                         model_name,
-                        models_to_try[model_idx + 1],
+                        candidate_models[model_idx + 1],
                     )
                     break
 

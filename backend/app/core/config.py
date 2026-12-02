@@ -17,10 +17,10 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     TAVILY_API_KEY: str = ""
 
-    # Modelos Gemini por capa: Pro para razonamiento complejo (Capas 3 y 5), Flash para Capa 4A/4B/4C
-    GEMINI_MODEL: str = "gemini-2.5-pro"
-    GEMINI_MODEL_REASONING: str = "gemini-2.5-pro"
-    GEMINI_MODEL_FAST: str = "gemini-2.5-flash"
+    # Modelos Gemini activos para cuentas nuevas de Google AI Studio
+    GEMINI_MODEL: str = "gemini-3.5-flash"
+    GEMINI_MODEL_REASONING: str = "gemini-3.5-flash"
+    GEMINI_MODEL_FAST: str = "gemini-3.5-flash"
     GEMINI_TIMEOUT_SECONDS: float = 60.0
     GEMINI_MAX_RETRIES: int = 3
 
