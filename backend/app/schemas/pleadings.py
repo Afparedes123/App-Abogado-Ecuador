@@ -1,5 +1,30 @@
-from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field
+from typing import Annotated, Any, Dict, List, Literal, Optional
+from pydantic import BaseModel, BeforeValidator, Field
+
+
+def _coerce_p_str(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(str(x).strip() for x in value if x is not None and str(x).strip())
+    return str(value)
+
+
+def _coerce_p_list(value: Any) -> List[str]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [str(x).strip() for x in value if x is not None and str(x).strip()]
+    if isinstance(value, str):
+        lines = [ln.strip(" •-\t") for ln in value.splitlines() if ln.strip(" •-\t")]
+        return lines if lines else ([value.strip()] if value.strip() else [])
+    return [str(value)]
+
+
+PleadStr = Annotated[str, BeforeValidator(_coerce_p_str)]
+PleadStrList = Annotated[List[str], BeforeValidator(_coerce_p_list)]
 
 
 TipoEscrito = Literal[
@@ -39,23 +64,23 @@ class PleadingGenerateRequest(BaseModel):
 
 
 class PleadingSection(BaseModel):
-    numero_romano: str
-    titulo: str
-    parrafos: List[str] = Field(default_factory=list)
-    items_numerados: List[str] = Field(default_factory=list)
+    numero_romano: PleadStr
+    titulo: PleadStr
+    parrafos: PleadStrList = Field(default_factory=list)
+    items_numerados: PleadStrList = Field(default_factory=list)
 
 
 class GeneratedPleadingStructure(BaseModel):
-    titulo_documento: str
-    encabezado_autoridad: str
-    referencia_causa: str = ""
-    compareciente_introduccion: str
-    secciones: List[PleadingSection] = Field(..., min_length=3)
-    peticiones_concretas: List[str] = Field(..., min_length=1)
-    anexos: List[str] = Field(default_factory=list)
-    bloque_notificaciones: str
-    firma_compareciente: str = "[COMPLETAR: NOMBRE Y FIRMA DEL COMPARECIENTE]"
-    firma_abogado: str = "[COMPLETAR: NOMBRE DEL ABOGADO PATROCINADOR — MATRÍCULA N.°]"
+    titulo_documento: PleadStr
+    encabezado_autoridad: PleadStr
+    referencia_causa: PleadStr = ""
+    compareciente_introduccion: PleadStr
+    secciones: List[PleadingSection] = Field(..., min_length=1)
+    peticiones_concretas: PleadStrList = Field(default_factory=list)
+    anexos: PleadStrList = Field(default_factory=list)
+    bloque_notificaciones: PleadStr = ""
+    firma_compareciente: PleadStr = "[COMPLETAR: NOMBRE Y FIRMA DEL COMPARECIENTE]"
+    firma_abogado: PleadStr = "[COMPLETAR: NOMBRE DEL ABOGADO PATROCINADOR — MATRÍCULA N.°]"
 
 
 class PleadingTypeInfo(BaseModel):

@@ -8,6 +8,7 @@ import {
   diagnosticarCaso,
   fetchMaterias,
   rediagnosticarConDocumentos,
+  saveCaseSnapshot,
   type DiagnosisResponse,
   type LegalMatter,
   type PosturaLitigio,
@@ -77,6 +78,18 @@ export default function HomePage() {
     return promise;
   };
 
+  const lastIntakeRef = useRef<{
+    relato_hechos: string;
+    fechas_clave: string;
+    canton: string;
+    documentos_disponibles: string;
+  }>({
+    relato_hechos: "",
+    fechas_clave: "",
+    canton: "Quito",
+    documentos_disponibles: "",
+  });
+
   const handleDiagnose = async (payload: {
     materia_id: string;
     relato_hechos: string;
@@ -87,12 +100,28 @@ export default function HomePage() {
     setError(null);
     setLoadingDiagnosis(true);
     setStrategy(null);
+    lastIntakeRef.current = {
+      relato_hechos: payload.relato_hechos,
+      fechas_clave: payload.fechas_clave,
+      canton: payload.canton,
+      documentos_disponibles: payload.documentos_disponibles,
+    };
     try {
       const res = await diagnosticarCaso({
         ...payload,
         case_id: draftCaseId || undefined,
       });
       setDiagnosis(res);
+      saveCaseSnapshot({
+        case_id: res.case_id,
+        materia_id: res.materia_id,
+        canton: res.canton,
+        relato_original: payload.relato_hechos,
+        fechas_clave: payload.fechas_clave,
+        documentos_disponibles: payload.documentos_disponibles,
+        problema_juridico_actual: res.problema_juridico_actual,
+        diagnostico: res.diagnostico,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error inesperado en diagnóstico.");
     } finally {
@@ -107,6 +136,16 @@ export default function HomePage() {
     try {
       const res = await rediagnosticarConDocumentos(diagnosis.case_id);
       setDiagnosis(res);
+      saveCaseSnapshot({
+        case_id: res.case_id,
+        materia_id: res.materia_id,
+        canton: res.canton,
+        relato_original: lastIntakeRef.current.relato_hechos,
+        fechas_clave: lastIntakeRef.current.fechas_clave,
+        documentos_disponibles: lastIntakeRef.current.documentos_disponibles,
+        problema_juridico_actual: res.problema_juridico_actual,
+        diagnostico: res.diagnostico,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error actualizando diagnóstico.");
     } finally {
@@ -128,6 +167,24 @@ export default function HomePage() {
         problemaConfirmado
       );
       setStrategy(res);
+      saveCaseSnapshot({
+        case_id: res.case_id,
+        materia_id: res.materia_id,
+        canton: res.canton,
+        relato_original: lastIntakeRef.current.relato_hechos,
+        fechas_clave: lastIntakeRef.current.fechas_clave,
+        documentos_disponibles: lastIntakeRef.current.documentos_disponibles,
+        problema_juridico_actual: res.problema_juridico,
+        postura: res.postura,
+        diagnostico: diagnosis.diagnostico,
+        investigacion: res.investigacion,
+        estrategia: {
+          estrategia: res.estrategia,
+          compliance_report: res.compliance_report,
+        },
+        refinamientos: res.refinamientos || [],
+        telemetria: res.telemetria,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error inesperado en estrategia.");
     } finally {
@@ -140,16 +197,33 @@ export default function HomePage() {
     compliance_report: StrategyResponse["compliance_report"];
     refinamientos: RefinementItem[];
   }) => {
-    setStrategy((prev) =>
-      prev
-        ? {
-            ...prev,
-            estrategia: data.estrategia_actualizada,
-            compliance_report: data.compliance_report,
-            refinamientos: data.refinamientos,
-          }
-        : prev
-    );
+    setStrategy((prev) => {
+      if (!prev) return prev;
+      const updated = {
+        ...prev,
+        estrategia: data.estrategia_actualizada,
+        compliance_report: data.compliance_report,
+        refinamientos: data.refinamientos,
+      };
+      saveCaseSnapshot({
+        case_id: updated.case_id,
+        materia_id: updated.materia_id,
+        canton: updated.canton,
+        relato_original: lastIntakeRef.current.relato_hechos,
+        fechas_clave: lastIntakeRef.current.fechas_clave,
+        documentos_disponibles: lastIntakeRef.current.documentos_disponibles,
+        problema_juridico_actual: updated.problema_juridico,
+        postura: updated.postura,
+        investigacion: updated.investigacion,
+        estrategia: {
+          estrategia: updated.estrategia,
+          compliance_report: updated.compliance_report,
+        },
+        refinamientos: updated.refinamientos,
+        telemetria: updated.telemetria,
+      });
+      return updated;
+    });
   };
 
   const handleRedirectMatter = (

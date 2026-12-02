@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import {
+  AlertCircle,
   Check,
   Copy,
   Download,
@@ -44,6 +45,7 @@ export function StrategyViewer({
   const [activeTab, setActiveTab] = useState<TabKey>("resumen");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const copyText = async (key: string, text: string) => {
     await navigator.clipboard.writeText(text);
@@ -53,8 +55,11 @@ export function StrategyViewer({
 
   const handleExport = async () => {
     setExporting(true);
+    setExportError(null);
     try {
       await exportarDocx(result.case_id);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : "No se pudo descargar el documento Word.");
     } finally {
       setExporting(false);
     }
@@ -110,6 +115,13 @@ export function StrategyViewer({
           </button>
         </div>
       </div>
+
+      {exportError && (
+        <div className="mx-6 mt-4 flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+          <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
+          <span>{exportError}</span>
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="flex flex-wrap gap-1 border-b border-slate-200 bg-slate-50 px-4 pt-3">

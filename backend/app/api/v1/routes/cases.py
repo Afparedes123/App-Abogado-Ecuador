@@ -13,6 +13,7 @@ from app.schemas.diagnosis import (
     DiagnosisResponse,
     DiagnosisUpdateRequest,
     DraftCaseRequest,
+    RehydrateCaseRequest,
 )
 from app.schemas.strategy import (
     CaseDetailResponse,
@@ -124,6 +125,42 @@ def crear_caso_borrador(
     db.add(caso)
     db.commit()
     return {"case_id": case_id, "materia_id": matter.id, "canton": caso.canton}
+
+
+@router.post("/rehidratar")
+def rehidratar_caso(
+    payload: RehydrateCaseRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    existing = db.query(CasoUsuario).filter(CasoUsuario.id == payload.case_id).first()
+    if existing:
+        return {"rehydrated": False, "case_id": existing.id}
+
+    resolved_id = resolve_matter_id(payload.materia_id)
+    matter = get_matter_or_default(resolved_id)
+
+    caso = CasoUsuario(
+        id=payload.case_id,
+        materia_id=matter.id,
+        canton=payload.canton.strip() or "Quito",
+        relato_original=payload.relato_original.strip(),
+        fechas_clave=payload.fechas_clave.strip(),
+        documentos_disponibles=payload.documentos_disponibles.strip(),
+        diagnostico_json=json.dumps(payload.diagnostico or {}, ensure_ascii=False),
+        problema_juridico_editado=payload.problema_juridico_actual.strip(),
+        postura=payload.postura.strip(),
+        investigacion_json=json.dumps(payload.investigacion, ensure_ascii=False)
+        if payload.investigacion
+        else "",
+        estrategia_json=json.dumps(payload.estrategia, ensure_ascii=False)
+        if payload.estrategia
+        else "",
+        refinamientos_json=json.dumps(payload.refinamientos or [], ensure_ascii=False),
+        telemetria_json=json.dumps(payload.telemetria or {}, ensure_ascii=False),
+    )
+    db.add(caso)
+    db.commit()
+    return {"rehydrated": True, "case_id": caso.id}
 
 
 @router.post("/diagnosticar", response_model=DiagnosisResponse)

@@ -187,6 +187,98 @@ export interface RefinementResponse {
   telemetria: StrategyResponse["telemetria"];
 }
 
+const CASE_SNAPSHOT_STORAGE_KEY = "app_abogado_case_snapshots_v1";
+
+export interface CaseSessionSnapshot {
+  case_id: string;
+  materia_id: string;
+  canton: string;
+  relato_original: string;
+  fechas_clave: string;
+  documentos_disponibles: string;
+  problema_juridico_actual: string;
+  postura?: string;
+  diagnostico?: DiagnosisPayload | null;
+  investigacion?: StrategyResponse["investigacion"] | null;
+  estrategia?: {
+    estrategia: StrategyResponse["estrategia"];
+    compliance_report: StrategyResponse["compliance_report"];
+  } | null;
+  refinamientos?: RefinementItem[];
+  telemetria?: StrategyResponse["telemetria"] | null;
+}
+
+const memoryCaseSnapshots = new Map<string, CaseSessionSnapshot>();
+
+export function saveCaseSnapshot(snapshot: CaseSessionSnapshot): void {
+  if (!snapshot.case_id) return;
+  const existing = getCaseSnapshot(snapshot.case_id);
+  const merged: CaseSessionSnapshot = {
+    ...existing,
+    ...snapshot,
+  };
+  memoryCaseSnapshots.set(snapshot.case_id, merged);
+  if (typeof window !== "undefined") {
+    try {
+      const raw = window.sessionStorage.getItem(CASE_SNAPSHOT_STORAGE_KEY);
+      const mapObj = raw ? (JSON.parse(raw) as Record<string, CaseSessionSnapshot>) : {};
+      mapObj[snapshot.case_id] = merged;
+      window.sessionStorage.setItem(CASE_SNAPSHOT_STORAGE_KEY, JSON.stringify(mapObj));
+    } catch {
+      // Ignorar cuota de sessionStorage
+    }
+  }
+}
+
+export function getCaseSnapshot(caseId: string): CaseSessionSnapshot | null {
+  const fromMem = memoryCaseSnapshots.get(caseId);
+  if (fromMem) return fromMem;
+  if (typeof window !== "undefined") {
+    try {
+      const raw = window.sessionStorage.getItem(CASE_SNAPSHOT_STORAGE_KEY);
+      if (raw) {
+        const mapObj = JSON.parse(raw) as Record<string, CaseSessionSnapshot>;
+        if (mapObj[caseId]) {
+          memoryCaseSnapshots.set(caseId, mapObj[caseId]);
+          return mapObj[caseId];
+        }
+      }
+    } catch {
+      // Ignorar errores de parseo
+    }
+  }
+  return null;
+}
+
+async function rehidratarCasoSiFalta(caseId: string): Promise<boolean> {
+  const snapshot = getCaseSnapshot(caseId);
+  if (!snapshot) return false;
+  try {
+    const res = await fetch(`${API_BASE}/api/v1/casos/rehidratar`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(snapshot),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchWithCaseRehydrate(
+  caseId: string,
+  doFetch: () => Promise<Response>
+): Promise<Response> {
+  let res = await doFetch();
+  if (res.status === 404) {
+    const ok = await rehidratarCasoSiFalta(caseId);
+    if (ok) {
+      res = await doFetch();
+    }
+  }
+  return res;
+}
+
 export async function fetchMaterias(): Promise<LegalMatter[]> {
   const res = await fetch(`${API_BASE}/api/v1/materias`, { cache: "no-store" });
   if (!res.ok) {
@@ -212,7 +304,17 @@ export async function crearCasoBorrador(payload: {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || "No se pudo inicializar el expediente borrador.");
   }
-  return res.json();
+  const data = (await res.json()) as { case_id: string; materia_id: string; canton: string };
+  saveCaseSnapshot({
+    case_id: data.case_id,
+    materia_id: data.materia_id,
+    canton: data.canton,
+    relato_original: payload.relato_hechos || "",
+    fechas_clave: payload.fechas_clave || "",
+    documentos_disponibles: payload.documentos_disponibles || "",
+    problema_juridico_actual: "",
+  });
+  return data;
 }
 
 export async function diagnosticarCaso(payload: {
@@ -253,11 +355,13 @@ export async function actualizarProblemaJuridico(
   caseId: string,
   problemaJuridicoEditado: string
 ): Promise<{ case_id: string; problema_juridico_actual: string }> {
-  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/problema`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ problema_juridico_editado: problemaJuridicoEditado }),
-  });
+  const res = await fetchWithCaseRehydrate(caseId, () =>
+    fetch(`${API_BASE}/api/v1/casos/${caseId}/problema`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ problema_juridico_editado: problemaJuridicoEditado }),
+    })
+  );
   if (!res.ok) throw new Error("No se pudo actualizar el problema jurídico.");
   return res.json();
 }
@@ -270,15 +374,17 @@ export async function construirEstrategia(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 95000);
   try {
-    const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/estrategia`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        postura,
-        problema_juridico_confirmado: problemaConfirmado || null,
-      }),
-      signal: controller.signal,
-    });
+    const res = await fetchWithCaseRehydrate(caseId, () =>
+      fetch(`${API_BASE}/api/v1/casos/${caseId}/estrategia`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          postura,
+          problema_juridico_confirmado: problemaConfirmado || null,
+        }),
+        signal: controller.signal,
+      })
+    );
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(
@@ -308,15 +414,17 @@ export async function preguntarYRefinarCaso(
     incorporar_a_estrategia?: boolean;
   }
 ): Promise<RefinementResponse> {
-  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/preguntar`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      pregunta: payload.pregunta,
-      tipo_consulta: payload.tipo_consulta || "AUTO",
-      incorporar_a_estrategia: payload.incorporar_a_estrategia ?? true,
-    }),
-  });
+  const res = await fetchWithCaseRehydrate(caseId, () =>
+    fetch(`${API_BASE}/api/v1/casos/${caseId}/preguntar`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pregunta: payload.pregunta,
+        tipo_consulta: payload.tipo_consulta || "AUTO",
+        incorporar_a_estrategia: payload.incorporar_a_estrategia ?? true,
+      }),
+    })
+  );
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error_llm || err.detail || "Error al procesar la consulta sobre el caso.");
@@ -407,9 +515,11 @@ export interface DocumentUploadResponse {
 }
 
 export async function fetchDocumentosCaso(caseId: string): Promise<DossierListResponse> {
-  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/documentos`, {
-    cache: "no-store",
-  });
+  const res = await fetchWithCaseRehydrate(caseId, () =>
+    fetch(`${API_BASE}/api/v1/casos/${caseId}/documentos`, {
+      cache: "no-store",
+    })
+  );
   if (!res.ok) throw new Error("No se pudieron cargar los documentos del expediente.");
   return res.json();
 }
@@ -423,20 +533,25 @@ export async function subirDocumentoCaso(
     nota_abogado?: string;
   }
 ): Promise<DocumentUploadResponse> {
-  const form = new FormData();
-  form.append("file", payload.file);
-  form.append("origen", payload.origen);
-  form.append("categoria_documental", payload.categoria_documental);
-  form.append("nota_abogado", payload.nota_abogado || "");
+  const buildForm = () => {
+    const form = new FormData();
+    form.append("file", payload.file);
+    form.append("origen", payload.origen);
+    form.append("categoria_documental", payload.categoria_documental);
+    form.append("nota_abogado", payload.nota_abogado || "");
+    return form;
+  };
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90000);
   try {
-    const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/documentos`, {
-      method: "POST",
-      body: form,
-      signal: controller.signal,
-    });
+    const res = await fetchWithCaseRehydrate(caseId, () =>
+      fetch(`${API_BASE}/api/v1/casos/${caseId}/documentos`, {
+        method: "POST",
+        body: buildForm(),
+        signal: controller.signal,
+      })
+    );
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error_llm || err.detail || "No se pudo procesar el documento.");
@@ -458,9 +573,11 @@ export async function eliminarDocumentoCaso(
   caseId: string,
   docId: string
 ): Promise<{ deleted: boolean; cruce_expediente: DossierCrossExamination | null }> {
-  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/documentos/${docId}`, {
-    method: "DELETE",
-  });
+  const res = await fetchWithCaseRehydrate(caseId, () =>
+    fetch(`${API_BASE}/api/v1/casos/${caseId}/documentos/${docId}`, {
+      method: "DELETE",
+    })
+  );
   if (!res.ok) throw new Error("No se pudo eliminar el documento.");
   return res.json();
 }
@@ -468,9 +585,11 @@ export async function eliminarDocumentoCaso(
 export async function recalcularCruceCaso(
   caseId: string
 ): Promise<DossierCrossExamination> {
-  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/documentos/cruce`, {
-    method: "POST",
-  });
+  const res = await fetchWithCaseRehydrate(caseId, () =>
+    fetch(`${API_BASE}/api/v1/casos/${caseId}/documentos/cruce`, {
+      method: "POST",
+    })
+  );
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error_llm || err.detail || "Error al recalcular el cruce del expediente.");
@@ -481,9 +600,11 @@ export async function recalcularCruceCaso(
 export async function rediagnosticarConDocumentos(
   caseId: string
 ): Promise<DiagnosisResponse> {
-  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/rediagnosticar`, {
-    method: "POST",
-  });
+  const res = await fetchWithCaseRehydrate(caseId, () =>
+    fetch(`${API_BASE}/api/v1/casos/${caseId}/rediagnosticar`, {
+      method: "POST",
+    })
+  );
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error_llm || err.detail || "Error al actualizar diagnóstico con documentos.");
@@ -546,9 +667,11 @@ export async function fetchTiposEscrito(
 }
 
 export async function fetchEscritosCaso(caseId: string): Promise<PleadingOut[]> {
-  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/escritos`, {
-    cache: "no-store",
-  });
+  const res = await fetchWithCaseRehydrate(caseId, () =>
+    fetch(`${API_BASE}/api/v1/casos/${caseId}/escritos`, {
+      cache: "no-store",
+    })
+  );
   if (!res.ok) throw new Error("No se pudieron cargar los escritos del caso.");
   return res.json();
 }
@@ -561,16 +684,32 @@ export async function generarEscritoProcesal(
     instrucciones_adicionales?: string;
   }
 ): Promise<PleadingOut> {
-  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/escritos/generar`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error_llm || err.detail || "No se pudo generar el escrito procesal.");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 85000);
+  try {
+    const res = await fetchWithCaseRehydrate(caseId, () =>
+      fetch(`${API_BASE}/api/v1/casos/${caseId}/escritos/generar`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      })
+    );
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(
+        err.error_llm || err.detail || `Error HTTP ${res.status} al generar el escrito procesal.`
+      );
+    }
+    return res.json();
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error("Tiempo de espera agotado (85s) redactando el escrito. Intenta nuevamente.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
-  return res.json();
 }
 
 export async function actualizarEscritoProcesal(
@@ -578,12 +717,17 @@ export async function actualizarEscritoProcesal(
   escritoId: string,
   payload: { titulo?: string; contenido_markdown: string }
 ): Promise<PleadingOut> {
-  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/escritos/${escritoId}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) throw new Error("No se pudieron guardar los cambios del escrito.");
+  const res = await fetchWithCaseRehydrate(caseId, () =>
+    fetch(`${API_BASE}/api/v1/casos/${caseId}/escritos/${escritoId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    })
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "No se pudieron guardar los cambios del escrito.");
+  }
   return res.json();
 }
 
@@ -591,10 +735,13 @@ export async function exportarEscritoDocx(
   caseId: string,
   escritoId: string
 ): Promise<void> {
-  const res = await fetch(
-    `${API_BASE}/api/v1/casos/${caseId}/escritos/${escritoId}/exportar-docx`
+  const res = await fetchWithCaseRehydrate(caseId, () =>
+    fetch(`${API_BASE}/api/v1/casos/${caseId}/escritos/${escritoId}/exportar-docx`)
   );
-  if (!res.ok) throw new Error("No se pudo exportar el escrito a Word.");
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `No se pudo exportar el escrito a Word (HTTP ${res.status}).`);
+  }
   const blob = await res.blob();
   const url = window.URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -603,12 +750,17 @@ export async function exportarEscritoDocx(
   document.body.appendChild(a);
   a.click();
   a.remove();
-  window.URL.revokeObjectURL(url);
+  setTimeout(() => window.URL.revokeObjectURL(url), 1500);
 }
 
 export async function exportarDocx(caseId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/exportar-docx`);
-  if (!res.ok) throw new Error("No se pudo exportar el documento Word.");
+  const res = await fetchWithCaseRehydrate(caseId, () =>
+    fetch(`${API_BASE}/api/v1/casos/${caseId}/exportar-docx`)
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `No se pudo exportar el documento Word (HTTP ${res.status}).`);
+  }
   const blob = await res.blob();
   const url = window.URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -617,5 +769,5 @@ export async function exportarDocx(caseId: string): Promise<void> {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  window.URL.revokeObjectURL(url);
+  setTimeout(() => window.URL.revokeObjectURL(url), 1500);
 }

@@ -333,7 +333,7 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
             system_instruction=system_instruction,
             prompt=prompt,
             schema_cls=GeneratedPleadingStructure,
-            preferred_model="gemini-2.5-pro",
+            preferred_model=self.settings.GEMINI_MODEL_REASONING,
             telemetry=telemetry,
             temperature=0.15,
             allow_flash_quota_fallback=True,

@@ -178,3 +178,44 @@ def test_generate_demanda_cogep_edit_and_docx():
     assert docx_resp.status_code == 200
     _, _, full_text, _ = _inspect_docx(docx_resp.content)
     assert "0102030405" in full_text
+
+
+def test_rehydrate_lost_case_and_generate_pleading_and_docx():
+    # Simula un case_id que el frontend mantiene tras un reinicio/redeploy de Render Free Tier
+    lost_case_id = "deadbeef-1111-2222-3333-444455556666"
+    rehyd = client.post(
+        "/api/v1/casos/rehidratar",
+        json={
+            "case_id": lost_case_id,
+            "materia_id": "familia_ninez",
+            "canton": "Quito",
+            "relato_original": "Demanda de alimentos contra chofer profesional con certificado del SRI en cero.",
+            "problema_juridico_actual": "¿Cómo fijar pensión alimenticia acorde a ingresos reales?",
+            "postura": "ACCIONADO",
+            "diagnostico": {"problema_juridico_principal": "¿Cómo fijar pensión alimenticia acorde a ingresos reales?"},
+        },
+    )
+    assert rehyd.status_code == 200
+    assert rehyd.json()["rehydrated"] is True
+
+    gen = client.post(
+        f"/api/v1/casos/{lost_case_id}/escritos/generar",
+        json={
+            "tipo_escrito": "CONTESTACION_DEMANDA_COGEP",
+            "datos_partes_y_abogado": {
+                "nombre_compareciente": "Carlos Viteri",
+                "cedula_compareciente": "1711223344",
+                "nombre_abogado": "Abg. Elena Paz",
+                "matricula_abogado": "17-2021-456",
+            },
+        },
+    )
+    assert gen.status_code == 200
+    escrito_id = gen.json()["id"]
+    assert "Carlos Viteri" in gen.json()["contenido_markdown"]
+
+    docx_resp = client.get(f"/api/v1/casos/{lost_case_id}/escritos/{escrito_id}/exportar-docx")
+    assert docx_resp.status_code == 200
+    _, _, full_text, _ = _inspect_docx(docx_resp.content)
+    assert "Carlos Viteri" in full_text
+

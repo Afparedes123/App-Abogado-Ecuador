@@ -58,3 +58,19 @@ class DiagnosisResponse(BaseModel):
 
 class DiagnosisUpdateRequest(BaseModel):
     problema_juridico_editado: str = Field(..., min_length=10, description="Problema jurídico afinado por el abogado")
+
+
+class RehydrateCaseRequest(BaseModel):
+    case_id: str = Field(..., min_length=4)
+    materia_id: str = Field(..., min_length=2)
+    canton: str = Field(default="Quito")
+    relato_original: str = Field(default="")
+    fechas_clave: str = Field(default="")
+    documentos_disponibles: str = Field(default="")
+    problema_juridico_actual: str = Field(default="")
+    postura: str = Field(default="")
+    diagnostico: Optional[dict] = None
+    investigacion: Optional[dict] = None
+    estrategia: Optional[dict] = None
+    refinamientos: Optional[List[dict]] = None
+    telemetria: Optional[dict] = None
