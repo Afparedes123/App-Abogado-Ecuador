@@ -223,16 +223,30 @@ export async function diagnosticarCaso(payload: {
   documentos_disponibles: string;
   case_id?: string;
 }): Promise<DiagnosisResponse> {
-  const res = await fetch(`${API_BASE}/api/v1/casos/diagnosticar`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || "Error al diagnosticar el caso.");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 90000);
+  try {
+    const res = await fetch(`${API_BASE}/api/v1/casos/diagnosticar`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(
+        err.error_llm || err.detail || `Error HTTP ${res.status} al diagnosticar el caso.`
+      );
+    }
+    return res.json();
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error("Tiempo de espera agotado (90s) al ejecutar el diagnóstico.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
-  return res.json();
 }
 
 export async function actualizarProblemaJuridico(
@@ -253,19 +267,37 @@ export async function construirEstrategia(
   postura: PosturaLitigio,
   problemaConfirmado?: string
 ): Promise<StrategyResponse> {
-  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/estrategia`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      postura,
-      problema_juridico_confirmado: problemaConfirmado || null,
-    }),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || "Error al construir la estrategia jurídica.");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 95000);
+  try {
+    const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/estrategia`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        postura,
+        problema_juridico_confirmado: problemaConfirmado || null,
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(
+        err.error_llm ||
+          err.detail ||
+          `Error HTTP ${res.status} al investigar normativa/jurisprudencia y construir la estrategia.`
+      );
+    }
+    return res.json();
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error(
+        "Tiempo de espera agotado (95s) al construir la estrategia. Intenta nuevamente."
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
-  return res.json();
 }
 
 export async function preguntarYRefinarCaso(

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import {
+  AlertCircle,
   AlertTriangle,
   CheckCircle2,
   Edit3,
@@ -17,6 +18,7 @@ interface DiagnosisReviewPanelProps {
   diagnosis: DiagnosisResponse;
   loadingStrategy: boolean;
   refreshingDiagnosis?: boolean;
+  strategyError?: string | null;
   onRefreshDiagnosis?: () => Promise<void>;
   onBuildStrategy: (postura: PosturaLitigio, problemaConfirmado: string) => void;
 }
@@ -25,6 +27,7 @@ export function DiagnosisReviewPanel({
   diagnosis,
   loadingStrategy,
   refreshingDiagnosis = false,
+  strategyError = null,
   onRefreshDiagnosis,
   onBuildStrategy,
 }: DiagnosisReviewPanelProps) {
@@ -199,6 +202,13 @@ export function DiagnosisReviewPanel({
           </button>
         </div>
       </div>
+
+      {strategyError && (
+        <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+          <span>{strategyError}</span>
+        </div>
+      )}
 
       <div className="flex justify-end pt-2">
         <button

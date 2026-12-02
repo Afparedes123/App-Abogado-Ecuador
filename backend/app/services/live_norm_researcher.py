@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import logging
 import re
@@ -297,14 +298,24 @@ class LiveNormResearcher:
         results: List[NormativaVerificada] = []
         seen_urls = set()
 
-        for query in queries[:3]:
-            response = client.search(
-                query=query,
-                search_depth="advanced",
+        def _one_search(q: str):
+            return client.search(
+                query=q,
+                search_depth="basic",
                 include_domains=ECUADOR_OFFICIAL_DOMAINS,
                 exclude_domains=BLOCKED_DOMAINS,
                 max_results=4,
             )
+
+        responses = await asyncio.gather(
+            *[asyncio.to_thread(_one_search, q) for q in queries[:3]],
+            return_exceptions=True,
+        )
+
+        for idx, response in enumerate(responses):
+            if isinstance(response, Exception) or not isinstance(response, dict):
+                continue
+            query = queries[idx]
             for item in response.get("results", []):
                 url = item.get("url", "")
                 if url in seen_urls or not is_clean_official_url(url):

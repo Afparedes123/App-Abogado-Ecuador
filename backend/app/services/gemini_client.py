@@ -77,9 +77,9 @@ def _extract_json_object(raw_text: str) -> dict:
         return json.loads(cleaned)
     except json.JSONDecodeError:
         match = re.search(r"\{.*\}", cleaned, re.DOTALL)
-        if match:
-            return json.loads(match.group(0))
-        raise
+        candidate = match.group(0) if match else cleaned
+        candidate_fixed = re.sub(r",\s*([}\]])", r"\1", candidate)
+        return json.loads(candidate_fixed)
 
 
 def _classify_genai_error(exc: Exception) -> Tuple[int, bool, str]:
@@ -100,7 +100,7 @@ def _classify_genai_error(exc: Exception) -> Tuple[int, bool, str]:
     if isinstance(exc, asyncio.TimeoutError):
         return 504, True, "Timeout esperando respuesta de Google Gemini API."
     if isinstance(exc, (json.JSONDecodeError, ValueError)):
-        return 502, False, f"Respuesta JSON malformada o incompatible con el esquema Pydantic: {exc}"
+        return 502, True, f"Respuesta JSON malformada o incompatible con el esquema Pydantic: {exc}"
     return 502, False, f"Error inesperado invocando Gemini: {exc}"
 
 
@@ -135,21 +135,26 @@ async def generate_structured_with_gemini(
     )
 
     candidate_models = _build_candidate_models(preferred_model, settings.GEMINI_MODEL_FAST)
+    json_schema = schema_cls.model_json_schema()
     last_error: Optional[GeminiExecutionError] = None
 
     for model_idx, model_name in enumerate(candidate_models):
+        use_strict_schema = True
         for attempt in range(settings.GEMINI_MAX_RETRIES):
             try:
+                config = genai_types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    temperature=temperature,
+                    response_mime_type="application/json",
+                    **({"response_json_schema": json_schema} if use_strict_schema else {}),
+                )
+
                 async def _do_call():
                     return await asyncio.wait_for(
                         client.aio.models.generate_content(
                             model=model_name,
                             contents=prompt,
-                            config=genai_types.GenerateContentConfig(
-                                system_instruction=system_instruction,
-                                temperature=temperature,
-                                response_mime_type="application/json",
-                            ),
+                            config=config,
                         ),
                         timeout=settings.GEMINI_TIMEOUT_SECONDS,
                     )
@@ -199,6 +204,11 @@ async def generate_structured_with_gemini(
                 if http_status == 400 and "API_KEY_INVALID" in readable_msg:
                     raise last_error from exc
 
+                # Si el modelo rechazó algún constructo del JSON Schema con 400, reintentar sin response_json_schema
+                if http_status == 400 and use_strict_schema and attempt < settings.GEMINI_MAX_RETRIES - 1:
+                    use_strict_schema = False
+                    continue
+
                 # Si es 404, 429, 503 o 504 y existen otros modelos Gemini saludables, rotar de inmediato
                 if http_status in (404, 429, 503, 504) and model_idx < len(candidate_models) - 1:
                     _mark_model_cooldown(model_name, http_status, readable_msg)
@@ -212,8 +222,18 @@ async def generate_structured_with_gemini(
                     break
 
                 if is_retryable and attempt < settings.GEMINI_MAX_RETRIES - 1:
-                    await asyncio.sleep(0.8 * (attempt + 1))
+                    await asyncio.sleep(0.6 * (attempt + 1))
                     continue
+
+                # Si agotó reintentos con 502 (JSON/respuesta) y hay otro modelo alternativo, probarlo
+                if http_status == 502 and model_idx < len(candidate_models) - 1:
+                    logger.warning(
+                        "[%s] Error 502 en %s; rotando a modelo alternativo %s.",
+                        stage,
+                        model_name,
+                        candidate_models[model_idx + 1],
+                    )
+                    break
 
                 raise last_error from exc
 

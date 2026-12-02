@@ -1,5 +1,30 @@
-from typing import List, Literal, Optional
-from pydantic import BaseModel, Field
+from typing import Annotated, Any, List, Literal, Optional
+from pydantic import BaseModel, BeforeValidator, Field
+
+
+def _coerce_doc_str(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(str(x).strip() for x in value if x is not None and str(x).strip())
+    return str(value)
+
+
+def _coerce_doc_list(value: Any) -> List[str]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [str(x).strip() for x in value if x is not None and str(x).strip()]
+    if isinstance(value, str):
+        lines = [ln.strip(" •-\t") for ln in value.splitlines() if ln.strip(" •-\t")]
+        return lines if lines else ([value.strip()] if value.strip() else [])
+    return [str(value)]
+
+
+DocStr = Annotated[str, BeforeValidator(_coerce_doc_str)]
+DocStrList = Annotated[List[str], BeforeValidator(_coerce_doc_list)]
 
 
 DocumentoOrigen = Literal["PROPIO", "CONTRAPARTE"]
@@ -18,49 +43,49 @@ CategoriaDocumental = Literal[
 
 
 class EntidadesExtraidas(BaseModel):
-    personas: List[str] = Field(default_factory=list)
-    cedulas_ruc: List[str] = Field(default_factory=list)
-    fechas_exactas: List[str] = Field(default_factory=list)
-    montos: List[str] = Field(default_factory=list)
-    numeros_juicio_satje: List[str] = Field(default_factory=list)
-    noticias_del_delito: List[str] = Field(default_factory=list)
-    numeros_boleta: List[str] = Field(default_factory=list)
-    direcciones: List[str] = Field(default_factory=list)
-    placas: List[str] = Field(default_factory=list)
-    folios: List[str] = Field(default_factory=list)
+    personas: DocStrList = Field(default_factory=list)
+    cedulas_ruc: DocStrList = Field(default_factory=list)
+    fechas_exactas: DocStrList = Field(default_factory=list)
+    montos: DocStrList = Field(default_factory=list)
+    numeros_juicio_satje: DocStrList = Field(default_factory=list)
+    noticias_del_delito: DocStrList = Field(default_factory=list)
+    numeros_boleta: DocStrList = Field(default_factory=list)
+    direcciones: DocStrList = Field(default_factory=list)
+    placas: DocStrList = Field(default_factory=list)
+    folios: DocStrList = Field(default_factory=list)
 
 
 class AuditoriaAdversaria(BaseModel):
-    afirmaciones_sin_respaldo: List[str] = Field(default_factory=list)
-    vicios_forma_o_motivacion: List[str] = Field(default_factory=list)
-    plazos_vencidos_o_caducidad: List[str] = Field(default_factory=list)
-    contradicciones_internas: List[str] = Field(default_factory=list)
-    observaciones_clave: str = Field(default="")
+    afirmaciones_sin_respaldo: DocStrList = Field(default_factory=list)
+    vicios_forma_o_motivacion: DocStrList = Field(default_factory=list)
+    plazos_vencidos_o_caducidad: DocStrList = Field(default_factory=list)
+    contradicciones_internas: DocStrList = Field(default_factory=list)
+    observaciones_clave: DocStr = Field(default="")
 
 
 class ExtractedDocumentProfile(BaseModel):
-    resumen_probatorio: str = Field(..., min_length=5)
-    hechos_verificables: List[str] = Field(default_factory=list)
-    citas_literales_relevantes: List[str] = Field(default_factory=list)
+    resumen_probatorio: DocStr = Field(default="Documento procesado.")
+    hechos_verificables: DocStrList = Field(default_factory=list)
+    citas_literales_relevantes: DocStrList = Field(default_factory=list)
     entidades_extraidas: EntidadesExtraidas = Field(default_factory=EntidadesExtraidas)
     auditoria_adversaria: Optional[AuditoriaAdversaria] = None
 
 
 class ContradictionItem(BaseModel):
-    archivo_contraparte: str
-    archivo_propio_o_relato: str
-    fecha_o_parrafo_referencia: str = Field(default="")
-    afirmacion_contraparte: str
-    dato_verificado_propio: str
-    impacto_juridico: str
+    archivo_contraparte: DocStr
+    archivo_propio_o_relato: DocStr
+    fecha_o_parrafo_referencia: DocStr = Field(default="")
+    afirmacion_contraparte: DocStr
+    dato_verificado_propio: DocStr
+    impacto_juridico: DocStr
 
 
 class DossierCrossExamination(BaseModel):
-    hechos_admitidos_o_no_controvertidos: List[str] = Field(default_factory=list)
+    hechos_admitidos_o_no_controvertidos: DocStrList = Field(default_factory=list)
     contradicciones_detectadas: List[ContradictionItem] = Field(default_factory=list)
-    vicios_formales_competencia_caducidad_motivacion: List[str] = Field(default_factory=list)
-    sintesis_estrategica_expediente: str = Field(default="")
-    model_used: str = Field(default="")
+    vicios_formales_competencia_caducidad_motivacion: DocStrList = Field(default_factory=list)
+    sintesis_estrategica_expediente: DocStr = Field(default="")
+    model_used: DocStr = Field(default="")
 
 
 class DocumentOut(BaseModel):

@@ -120,24 +120,44 @@ def _extract_pdf_digital_and_images(content: bytes, max_ocr_pages: int = 8) -> T
         if avg_useful_per_page >= 80:
             return combined, total_pages, []
 
-        # Regla crítica: PDF escaneado (< 80 caracteres útiles por página) -> convertir a JPEG compacto para Gemini Multimodal
+        # Regla crítica: PDF escaneado (< 80 caracteres útiles por página) -> JPEG nítido (150 DPI para letra manuscrita e impresa)
         rendered_images: List[Tuple[bytes, str]] = []
         for idx in range(min(total_pages, max_ocr_pages)):
-            pix = doc[idx].get_pixmap(dpi=130)
-            rendered_images.append((pix.tobytes("jpeg", jpg_quality=75), "image/jpeg"))
+            pix = doc[idx].get_pixmap(dpi=150)
+            rendered_images.append((pix.tobytes("jpeg", jpg_quality=82), "image/jpeg"))
         return combined, total_pages, rendered_images
     finally:
         doc.close()
 
 
+def _prepare_image_for_ocr(content: bytes, mime: str) -> Tuple[bytes, str]:
+    """Optimiza fotos pesadas de celular/escáner (> 2 MB) a JPEG nítido <= 2000px para OCR rápido y estable."""
+    if len(content) <= 2 * 1024 * 1024:
+        return content, mime
+    try:
+        doc = pymupdf.open(stream=content, filetype=mime.split("/")[-1])
+        page = doc[0]
+        rect = page.rect
+        max_dim = max(rect.width, rect.height, 1.0)
+        zoom = min(1.0, 2000.0 / max_dim)
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom))
+        out = pix.tobytes("jpeg", jpg_quality=82)
+        doc.close()
+        return out, "image/jpeg"
+    except Exception:
+        return content, mime
+
+
 OCR_LEGAL_PROMPT = (
-    "Eres un especialista en OCR jurídico ecuatoriano. Transcribe íntegramente y con absoluta fidelidad "
-    "el texto visible en las imágenes/páginas adjuntas. REGLAS CRÍTICAS: "
+    "Eres un perito especialista en OCR jurídico ecuatoriano (formularios oficiales, partes, boletas y actas mixtas). "
+    "Transcribe íntegramente y con absoluta fidelidad TANTO el texto impreso/a computadora COMO las anotaciones, casillas y firmas manuscritas a mano. "
+    "REGLAS CRÍTICAS: "
     "1) Preserva textualmente fechas exactas, números de cédula/RUC, montos ($), números de juicio/SATJE, "
     "números de noticia del delito, números de boleta de tránsito, placas vehiculares, direcciones, nombres propios, "
-    "sellos, razones de notificación y firmas visibles. "
-    "2) NO inventes ni completes datos ilegibles; si algo es ilegible indica [ilegible]. "
-    "3) Devuelve únicamente la transcripción limpia ordenada por página/sección."
+    "sellos, razones de notificación y textos escritos a mano. "
+    "2) Cuando un formulario tenga etiqueta impresa seguida de dato escrito a mano, presérvalos juntos con claridad (ej. 'Observaciones: [texto manuscrito]'). "
+    "3) NO inventes ni completes datos ilegibles; si una palabra manuscrita es ilegible indica [ilegible]. "
+    "4) Devuelve únicamente la transcripción limpia ordenada por página/sección."
 )
 
 
@@ -213,9 +233,10 @@ class HybridDocumentProcessor:
 
         # Imágenes (.jpg, .jpeg, .png, .webp) -> Gemini Multimodal directo
         if self.settings.use_live_llm:
+            img_bytes, img_mime = await asyncio.to_thread(_prepare_image_for_ocr, content, mime)
             ocr_text, model_used = await generate_multimodal_ocr_with_gemini(
                 stage="capa_8_ocr_imagen",
-                images=[(content, mime)],
+                images=[(img_bytes, img_mime)],
                 prompt=OCR_LEGAL_PROMPT,
                 telemetry=telemetry,
                 preferred_model=self.settings.GEMINI_MODEL_FAST,

@@ -1,5 +1,31 @@
-from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field
+from typing import Annotated, Any, Dict, List, Literal, Optional
+from pydantic import BaseModel, BeforeValidator, Field
+
+
+def _coerce_to_str(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        parts = [str(item).strip() for item in value if item is not None and str(item).strip()]
+        return "\n".join(f"• {p}" for p in parts) if len(parts) > 1 else (parts[0] if parts else "")
+    return str(value)
+
+
+def _coerce_to_str_list(value: Any) -> List[str]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if item is not None and str(item).strip()]
+    if isinstance(value, str):
+        lines = [ln.strip(" •-\t") for ln in value.splitlines() if ln.strip(" •-\t")]
+        return lines if lines else ([value.strip()] if value.strip() else [])
+    return [str(value)]
+
+
+CoercedStr = Annotated[str, BeforeValidator(_coerce_to_str)]
+CoercedStrList = Annotated[List[str], BeforeValidator(_coerce_to_str_list)]
 
 
 PosturaLitigio = Literal["ACCIONANTE", "ACCIONADO"]
@@ -65,41 +91,41 @@ class StrategyRequest(BaseModel):
 
 
 class TeoriaDelCaso(BaseModel):
-    factico: str
-    juridico: str
-    probatorio: str
+    factico: CoercedStr
+    juridico: CoercedStr
+    probatorio: CoercedStr
 
 
 class NormaCitable(BaseModel):
-    cuerpo_normativo: str
-    articulo: str
-    aplicacion_al_caso: str
-    estado_vigencia: str
-    fuente_url: str
+    cuerpo_normativo: CoercedStr
+    articulo: CoercedStr
+    aplicacion_al_caso: CoercedStr
+    estado_vigencia: CoercedStr = "VIGENTE"
+    fuente_url: CoercedStr = ""
 
 
 class JurisprudenciaCitable(BaseModel):
-    organo: str
-    numero_sentencia: str
+    organo: CoercedStr
+    numero_sentencia: CoercedStr
     clasificacion: Literal["FAVORABLE", "ADVERSO_CRITICO"]
-    ratio_decidendi: str
-    aplicacion_estrategica: str
-    url_oficial: str
+    ratio_decidendi: CoercedStr
+    aplicacion_estrategica: CoercedStr
+    url_oficial: CoercedStr = ""
 
 
 class BloqueAccionante(BaseModel):
-    pretension_tecnica: str
-    medidas_cautelares_o_preventivas: List[str]
-    mapa_riesgos_excepciones: List[str]
+    pretension_tecnica: CoercedStr
+    medidas_cautelares_o_preventivas: CoercedStrList = Field(default_factory=list)
+    mapa_riesgos_excepciones: CoercedStrList = Field(default_factory=list)
 
 
 class BloqueAccionado(BaseModel):
-    excepciones_previas: List[str]
-    nulidades_procesales: List[str]
-    defensa_de_fondo: str
-    ataque_prueba_motivacion: List[str]
-    neutralizacion_precedentes_adversos: List[str]
-    reconvencion_o_salidas_alternativas: str
+    excepciones_previas: CoercedStrList = Field(default_factory=list)
+    nulidades_procesales: CoercedStrList = Field(default_factory=list)
+    defensa_de_fondo: CoercedStr
+    ataque_prueba_motivacion: CoercedStrList = Field(default_factory=list)
+    neutralizacion_precedentes_adversos: CoercedStrList = Field(default_factory=list)
+    reconvencion_o_salidas_alternativas: CoercedStr = ""
 
 
 class ComplianceReport(BaseModel):
@@ -112,10 +138,10 @@ class ComplianceReport(BaseModel):
 
 
 class StrategyPayload(BaseModel):
-    resumen_estrategico: str
+    resumen_estrategico: CoercedStr
     teoria_del_caso: TeoriaDelCaso
-    normativa_citable: List[NormaCitable]
-    jurisprudencia_citable: List[JurisprudenciaCitable]
+    normativa_citable: List[NormaCitable] = Field(default_factory=list)
+    jurisprudencia_citable: List[JurisprudenciaCitable] = Field(default_factory=list)
     bloque_accionante: Optional[BloqueAccionante] = None
     bloque_accionado: Optional[BloqueAccionado] = None
 

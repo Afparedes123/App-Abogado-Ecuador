@@ -17,11 +17,11 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     TAVILY_API_KEY: str = ""
 
-    # Modelos Gemini activos para cuentas nuevas de Google AI Studio
-    GEMINI_MODEL: str = "gemini-3.5-flash"
-    GEMINI_MODEL_REASONING: str = "gemini-3.5-flash"
+    # Modelos Gemini activos rápidos y estables para Google AI Studio
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+    GEMINI_MODEL_REASONING: str = "gemini-3.5-flash-lite"
     GEMINI_MODEL_FAST: str = "gemini-3.5-flash-lite"
-    GEMINI_TIMEOUT_SECONDS: float = 45.0
+    GEMINI_TIMEOUT_SECONDS: float = 30.0
     GEMINI_MAX_RETRIES: int = 2
 
     DATABASE_URL: str = "sqlite:///./legaltech_local.db"

@@ -247,6 +247,7 @@ export default function HomePage() {
             diagnosis={diagnosis}
             loadingStrategy={loadingStrategy}
             refreshingDiagnosis={refreshingDiagnosis}
+            strategyError={error}
             onRefreshDiagnosis={handleRefreshDiagnosis}
             onBuildStrategy={handleBuildStrategy}
           />

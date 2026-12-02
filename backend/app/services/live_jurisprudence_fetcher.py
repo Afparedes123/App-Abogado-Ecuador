@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import logging
 import re
@@ -290,57 +291,82 @@ class LiveJurisprudenceFetcher:
         candidates: List[RawRulingCandidate] = []
         seen_urls = set()
 
-        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as http:
-            for query in queries[:3]:
-                response = client.search(
-                    query=query,
-                    search_depth="advanced",
-                    include_domains=JURISPRUDENCE_OFFICIAL_DOMAINS,
-                    exclude_domains=BLOCKED_DOMAINS,
-                    max_results=4,
-                )
-                for item in response.get("results", []):
-                    url = item.get("url", "")
-                    if url in seen_urls or not _is_official_jurisprudence_url(url):
-                        continue
-                    seen_urls.add(url)
+        def _one_search(q: str):
+            return client.search(
+                query=q,
+                search_depth="basic",
+                include_domains=JURISPRUDENCE_OFFICIAL_DOMAINS,
+                exclude_domains=BLOCKED_DOMAINS,
+                max_results=4,
+            )
 
-                    title = clean_legal_text(item.get("title", "Sentencia Oficial Ecuador"))
-                    snippet = clean_legal_text(item.get("content", ""))
-                    organo = (
-                        "Corte Constitucional del Ecuador (CCE)"
-                        if "corteconstitucional" in url.lower()
-                        else "Corte Nacional de Justicia (CNJ)"
+        responses = await asyncio.gather(
+            *[asyncio.to_thread(_one_search, q) for q in queries[:3]],
+            return_exceptions=True,
+        )
+
+        preliminary = []
+        for response in responses:
+            if isinstance(response, Exception) or not isinstance(response, dict):
+                continue
+            for item in response.get("results", []):
+                url = item.get("url", "")
+                if url in seen_urls or not _is_official_jurisprudence_url(url):
+                    continue
+                seen_urls.add(url)
+                preliminary.append((url, item))
+
+        # Descargar hasta 4 PDFs oficiales en paralelo con timeout corto (7s), si falla usar extracto oficial
+        pdf_urls = [url for url, _ in preliminary if url.lower().endswith(".pdf")][:4]
+        pdf_texts: Dict[str, str] = {}
+        if pdf_urls:
+            async with httpx.AsyncClient(timeout=7.0, follow_redirects=True) as http:
+                fetched = await asyncio.gather(
+                    *[self._extract_pdf_text(http, u) for u in pdf_urls],
+                    return_exceptions=True,
+                )
+                for u, res in zip(pdf_urls, fetched):
+                    if isinstance(res, str) and res:
+                        pdf_texts[u] = res
+
+        for url, item in preliminary:
+            title = clean_legal_text(item.get("title", "Sentencia Oficial Ecuador"))
+            snippet = clean_legal_text(item.get("content", ""))
+            organo = (
+                "Corte Constitucional del Ecuador (CCE)"
+                if "corteconstitucional" in url.lower()
+                else "Corte Nacional de Justicia (CNJ)"
+            )
+            full_text = pdf_texts.get(url) or snippet
+            fuente_tipo = "PDF_OFICIAL" if url in pdf_texts else "FICHA_OFICIAL"
+            if len(full_text.strip()) >= 50:
+                candidates.append(
+                    RawRulingCandidate(
+                        organo=organo,
+                        numero_sentencia=title[:140],
+                        fecha_sentencia="",
+                        url_oficial=url,
+                        texto_completo=full_text[:6500],
+                        fuente_tipo=fuente_tipo,
                     )
-                    full_text = snippet
-                    fuente_tipo = "FICHA_OFICIAL"
-                    if url.lower().endswith(".pdf"):
-                        pdf_text = await self._extract_pdf_text(http, url)
-                        if pdf_text:
-                            full_text = pdf_text
-                            fuente_tipo = "PDF_OFICIAL"
-                    if len(full_text.strip()) >= 50:
-                        candidates.append(
-                            RawRulingCandidate(
-                                organo=organo,
-                                numero_sentencia=title[:140],
-                                fecha_sentencia="",
-                                url_oficial=url,
-                                texto_completo=full_text[:6500],
-                                fuente_tipo=fuente_tipo,
-                            )
-                        )
+                )
         return candidates
 
     async def _extract_pdf_text(self, http: httpx.AsyncClient, url: str) -> str:
         try:
             resp = await http.get(url)
             resp.raise_for_status()
-            if len(resp.content) > 15_000_000:
+            if len(resp.content) > 12_000_000:
                 return ""
-            doc = pymupdf.open(stream=resp.content, filetype="pdf")
-            pages_text = [page.get_text("text") for page in doc[:12]]
-            doc.close()
-            return "\n".join(pages_text).strip()
+
+            def _parse_pdf(data: bytes) -> str:
+                doc = pymupdf.open(stream=data, filetype="pdf")
+                try:
+                    pages_text = [page.get_text("text") for page in doc[:10]]
+                    return "\n".join(pages_text).strip()
+                finally:
+                    doc.close()
+
+            return await asyncio.to_thread(_parse_pdf, resp.content)
         except Exception:
             return ""
