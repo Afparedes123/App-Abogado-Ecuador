@@ -1,3 +1,4 @@
+import asyncio
 import os
 import re
 import uuid
@@ -103,7 +104,7 @@ def _extract_docx_text(content: bytes) -> str:
     return "\n".join(chunks).strip()
 
 
-def _extract_pdf_digital_and_images(content: bytes, max_ocr_pages: int = 12) -> Tuple[str, int, List[Tuple[bytes, str]]]:
+def _extract_pdf_digital_and_images(content: bytes, max_ocr_pages: int = 8) -> Tuple[str, int, List[Tuple[bytes, str]]]:
     doc = pymupdf.open(stream=content, filetype="pdf")
     try:
         total_pages = len(doc)
@@ -119,11 +120,11 @@ def _extract_pdf_digital_and_images(content: bytes, max_ocr_pages: int = 12) -> 
         if avg_useful_per_page >= 80:
             return combined, total_pages, []
 
-        # Regla crítica: PDF escaneado (< 80 caracteres útiles por página) -> convertir a PNG para Gemini Multimodal
+        # Regla crítica: PDF escaneado (< 80 caracteres útiles por página) -> convertir a JPEG compacto para Gemini Multimodal
         rendered_images: List[Tuple[bytes, str]] = []
         for idx in range(min(total_pages, max_ocr_pages)):
-            pix = doc[idx].get_pixmap(dpi=180)
-            rendered_images.append((pix.tobytes("png"), "image/png"))
+            pix = doc[idx].get_pixmap(dpi=130)
+            rendered_images.append((pix.tobytes("jpeg", jpg_quality=75), "image/jpeg"))
         return combined, total_pages, rendered_images
     finally:
         doc.close()
@@ -159,10 +160,10 @@ class HybridDocumentProcessor:
     ) -> ProcessedDocumentResult:
         safe_name, mime = validate_file_upload(filename, content, content_type)
         ext = Path(safe_name).suffix.lower()
-        stored_path = save_case_document_bytes(case_id, doc_id, safe_name, content)
+        stored_path = await asyncio.to_thread(save_case_document_bytes, case_id, doc_id, safe_name, content)
 
         if ext == ".docx":
-            text = _extract_docx_text(content)
+            text = await asyncio.to_thread(_extract_docx_text, content)
             return ProcessedDocumentResult(
                 nombre_archivo=safe_name,
                 tipo_mime=mime,
@@ -172,7 +173,9 @@ class HybridDocumentProcessor:
             )
 
         if ext == ".pdf":
-            digital_text, total_pages, scanned_images = _extract_pdf_digital_and_images(content)
+            digital_text, total_pages, scanned_images = await asyncio.to_thread(
+                _extract_pdf_digital_and_images, content
+            )
             if not scanned_images:
                 return ProcessedDocumentResult(
                     nombre_archivo=safe_name,
@@ -182,14 +185,14 @@ class HybridDocumentProcessor:
                     metodo_extraccion=f"pymupdf_digital ({total_pages} pags)",
                 )
 
-            # PDF escaneado -> Fallback Multimodal con Gemini (gemini-2.5-flash preferido + rotación v1beta)
+            # PDF escaneado -> Fallback Multimodal con Gemini rápido
             if self.settings.use_live_llm:
                 ocr_text, model_used = await generate_multimodal_ocr_with_gemini(
                     stage="capa_8_ocr_pdf_escaneado",
                     images=scanned_images,
                     prompt=OCR_LEGAL_PROMPT,
                     telemetry=telemetry,
-                    preferred_model="gemini-2.5-flash",
+                    preferred_model=self.settings.GEMINI_MODEL_FAST,
                 )
                 return ProcessedDocumentResult(
                     nombre_archivo=safe_name,
@@ -215,7 +218,7 @@ class HybridDocumentProcessor:
                 images=[(content, mime)],
                 prompt=OCR_LEGAL_PROMPT,
                 telemetry=telemetry,
-                preferred_model="gemini-2.5-flash",
+                preferred_model=self.settings.GEMINI_MODEL_FAST,
             )
             return ProcessedDocumentResult(
                 nombre_archivo=safe_name,

@@ -314,7 +314,7 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema:
                 parts.append(
                     f"--- ARCHIVO: {d['nombre_archivo']} ({d['categoria_documental']}, {d['origen']}) ---\n"
                     f"Entidades: {json.dumps(d['entidades_extraidas'], ensure_ascii=False)}\n"
-                    f"Texto/Hechos:\n{d['texto_extraido'][:5000]}"
+                    f"Texto/Hechos:\n{d['texto_extraido'][:3500]}"
                 )
             return "\n\n".join(parts)
 

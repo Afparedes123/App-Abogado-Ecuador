@@ -38,7 +38,10 @@ async function proxyRequest(
   }
 
   try {
-    const upstream = await fetch(targetUrl, init);
+    const upstream = await fetch(targetUrl, {
+      ...init,
+      signal: AbortSignal.timeout(95000),
+    });
     const resHeaders = new Headers();
     const upContentType = upstream.headers.get("content-type");
     if (upContentType) resHeaders.set("content-type", upContentType);
@@ -51,12 +54,15 @@ async function proxyRequest(
       headers: resHeaders,
     });
   } catch (err) {
+    const isTimeout = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
     const msg = err instanceof Error ? err.message : "Error de conexión";
     return Response.json(
       {
-        detail: `No se pudo conectar con el Backend (${backendBase}). Si está en plan gratuito de Render puede estar despertando (espera 30s y recarga), o revisa NEXT_PUBLIC_API_BASE_URL en el Frontend. (${msg})`,
+        detail: isTimeout
+          ? "La operación tardó más de 95 segundos en responder desde el Backend. Intenta nuevamente o sube un documento más liviano."
+          : `No se pudo conectar con el Backend (${backendBase}). Si está en plan gratuito de Render puede estar despertando (espera 30s y recarga), o revisa NEXT_PUBLIC_API_BASE_URL en el Frontend. (${msg})`,
       },
-      { status: 502 }
+      { status: isTimeout ? 504 : 502 }
     );
   }
 }

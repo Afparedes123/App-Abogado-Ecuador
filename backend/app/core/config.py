@@ -20,9 +20,9 @@ class Settings(BaseSettings):
     # Modelos Gemini activos para cuentas nuevas de Google AI Studio
     GEMINI_MODEL: str = "gemini-3.5-flash"
     GEMINI_MODEL_REASONING: str = "gemini-3.5-flash"
-    GEMINI_MODEL_FAST: str = "gemini-3.5-flash"
-    GEMINI_TIMEOUT_SECONDS: float = 60.0
-    GEMINI_MAX_RETRIES: int = 3
+    GEMINI_MODEL_FAST: str = "gemini-3.5-flash-lite"
+    GEMINI_TIMEOUT_SECONDS: float = 45.0
+    GEMINI_MAX_RETRIES: int = 2
 
     DATABASE_URL: str = "sqlite:///./legaltech_local.db"
 

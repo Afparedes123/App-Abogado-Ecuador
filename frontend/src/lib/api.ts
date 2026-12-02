@@ -397,15 +397,29 @@ export async function subirDocumentoCaso(
   form.append("categoria_documental", payload.categoria_documental);
   form.append("nota_abogado", payload.nota_abogado || "");
 
-  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/documentos`, {
-    method: "POST",
-    body: form,
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error_llm || err.detail || "No se pudo procesar el documento.");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 90000);
+  try {
+    const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/documentos`, {
+      method: "POST",
+      body: form,
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error_llm || err.detail || "No se pudo procesar el documento.");
+    }
+    return res.json();
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error(
+        "Tiempo de espera agotado (90s) procesando el archivo. Verifica que el Backend esté despierto o intenta con un PDF digital / archivo más pequeño."
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
-  return res.json();
 }
 
 export async function eliminarDocumentoCaso(

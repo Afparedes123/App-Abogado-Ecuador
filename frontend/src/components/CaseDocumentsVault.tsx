@@ -78,12 +78,18 @@ export function CaseDocumentsVault({
   const propioInputRef = useRef<HTMLInputElement | null>(null);
   const contraparteInputRef = useRef<HTMLInputElement | null>(null);
   const resolvedCaseIdRef = useRef<string | null>(caseId);
+  const skipNextFetchCaseIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     resolvedCaseIdRef.current = caseId;
     if (!caseId) {
       setDocs([]);
       setCruce(null);
+      setLoadingList(false);
+      return;
+    }
+    if (skipNextFetchCaseIdRef.current === caseId) {
+      skipNextFetchCaseIdRef.current = null;
       setLoadingList(false);
       return;
     }
@@ -121,6 +127,7 @@ export function CaseDocumentsVault({
           throw new Error("No existe un identificador de caso activo para adjuntar archivos.");
         }
         targetCaseId = await onEnsureCaseId();
+        skipNextFetchCaseIdRef.current = targetCaseId;
         resolvedCaseIdRef.current = targetCaseId;
       }
 

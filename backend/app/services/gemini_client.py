@@ -2,8 +2,9 @@ import asyncio
 import json
 import logging
 import re
+import time
 import traceback
-from typing import List, Optional, Tuple, Type, TypeVar
+from typing import Dict, List, Optional, Tuple, Type, TypeVar
 
 from google import genai
 from google.genai import errors as genai_errors
@@ -19,6 +20,41 @@ T = TypeVar("T", bound=BaseModel)
 
 # Semáforo global para limitar concurrencia máxima = 2 en Capa 4 (Flash)
 _FLASH_SEMAPHORE = asyncio.Semaphore(2)
+
+# Cache en memoria de modelos temporalmente indisponibles (404 / 429 / 503) para no repetir esperas
+_MODEL_COOLDOWN_UNTIL: Dict[str, float] = {}
+
+FAST_MODEL_FALLBACKS = (
+    "gemini-3.5-flash-lite",
+    "gemini-flash-lite-latest",
+    "gemini-3.5-flash",
+    "gemini-flash-latest",
+    "gemini-3.1-flash-lite",
+)
+
+
+def _build_candidate_models(preferred_model: str, fast_model: str) -> List[str]:
+    ordered: List[str] = []
+    for m in (preferred_model, fast_model, *FAST_MODEL_FALLBACKS):
+        if m and m not in ordered:
+            ordered.append(m)
+    now = time.monotonic()
+    healthy = [m for m in ordered if _MODEL_COOLDOWN_UNTIL.get(m, 0.0) <= now]
+    return healthy or ordered
+
+
+def _mark_model_cooldown(model_name: str, http_status: int, readable_msg: str) -> None:
+    now = time.monotonic()
+    if http_status == 404:
+        _MODEL_COOLDOWN_UNTIL[model_name] = now + 3600.0
+    elif http_status == 429 and (
+        "PerDay" in readable_msg
+        or "FreeTier" in readable_msg
+        or "GenerateRequestsPerDay" in readable_msg
+    ):
+        _MODEL_COOLDOWN_UNTIL[model_name] = now + 900.0
+    elif http_status in (429, 503, 504):
+        _MODEL_COOLDOWN_UNTIL[model_name] = now + 60.0
 
 
 class GeminiExecutionError(Exception):
@@ -80,7 +116,7 @@ async def generate_structured_with_gemini(
     use_flash_semaphore: bool = False,
     allow_flash_quota_fallback: bool = True,
 ) -> Tuple[T, str]:
-    """Invoca Gemini (v1beta) con backoff exponencial en 429/503 y cero fallback determinista silencioso."""
+    """Invoca Gemini (v1beta) con rotación inmediata entre modelos saludables y cero fallback determinista."""
     settings = get_settings()
     if not settings.GEMINI_API_KEY.strip():
         raise GeminiExecutionError(
@@ -92,21 +128,13 @@ async def generate_structured_with_gemini(
 
     client = genai.Client(
         api_key=settings.GEMINI_API_KEY.strip(),
-        http_options=genai_types.HttpOptions(api_version="v1beta"),
+        http_options=genai_types.HttpOptions(
+            api_version="v1beta",
+            retry_options=genai_types.HttpRetryOptions(attempts=1),
+        ),
     )
 
-    candidate_models: List[str] = [preferred_model]
-    for fallback_model in (
-        settings.GEMINI_MODEL_FAST,
-        "gemini-3.5-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-3-flash-preview",
-        "gemini-3.7-flash",
-        "gemini-3.8-flash",
-    ):
-        if fallback_model not in candidate_models:
-            candidate_models.append(fallback_model)
-
+    candidate_models = _build_candidate_models(preferred_model, settings.GEMINI_MODEL_FAST)
     last_error: Optional[GeminiExecutionError] = None
 
     for model_idx, model_name in enumerate(candidate_models):
@@ -171,13 +199,11 @@ async def generate_structured_with_gemini(
                 if http_status == 400 and "API_KEY_INVALID" in readable_msg:
                     raise last_error from exc
 
-                # Si es 404 (modelo retirado) o 429 de cuota diaria (PerDay), pasar de inmediato al siguiente modelo Gemini
-                if (
-                    (http_status == 404 or (http_status == 429 and "PerDay" in readable_msg))
-                    and model_idx < len(candidate_models) - 1
-                ):
+                # Si es 404, 429, 503 o 504 y existen otros modelos Gemini saludables, rotar de inmediato
+                if http_status in (404, 429, 503, 504) and model_idx < len(candidate_models) - 1:
+                    _mark_model_cooldown(model_name, http_status, readable_msg)
                     logger.warning(
-                        "[%s] Modelo %s sin disponibilidad (%d); cambiando a %s.",
+                        "[%s] Modelo %s indisponible (%d); rotando de inmediato a %s.",
                         stage,
                         model_name,
                         http_status,
@@ -186,20 +212,8 @@ async def generate_structured_with_gemini(
                     break
 
                 if is_retryable and attempt < settings.GEMINI_MAX_RETRIES - 1:
-                    delay = 2 ** attempt  # 1s, 2s, 4s
-                    await asyncio.sleep(delay)
+                    await asyncio.sleep(0.8 * (attempt + 1))
                     continue
-
-                # Si agotó reintentos por 429 o 503 y hay otro modelo Gemini alternativo, probarlo
-                if http_status in (429, 503, 504) and model_idx < len(candidate_models) - 1:
-                    logger.warning(
-                        "[%s] Error %d en %s; reintentando con modelo Gemini %s.",
-                        stage,
-                        http_status,
-                        model_name,
-                        candidate_models[model_idx + 1],
-                    )
-                    break
 
                 raise last_error from exc
 
@@ -213,7 +227,7 @@ async def generate_multimodal_ocr_with_gemini(
     images: List[Tuple[bytes, str]],
     prompt: str,
     telemetry: CaseTelemetry,
-    preferred_model: str = "gemini-2.5-flash",
+    preferred_model: str = "gemini-3.5-flash-lite",
 ) -> Tuple[str, str]:
     """Ejecuta OCR jurídico multimodal sobre imágenes/páginas escaneadas con Gemini (v1beta)."""
     settings = get_settings()
@@ -227,20 +241,13 @@ async def generate_multimodal_ocr_with_gemini(
 
     client = genai.Client(
         api_key=settings.GEMINI_API_KEY.strip(),
-        http_options=genai_types.HttpOptions(api_version="v1beta"),
+        http_options=genai_types.HttpOptions(
+            api_version="v1beta",
+            retry_options=genai_types.HttpRetryOptions(attempts=1),
+        ),
     )
 
-    candidate_models: List[str] = [preferred_model]
-    for fallback_model in (
-        settings.GEMINI_MODEL_FAST,
-        "gemini-3.5-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-3-flash-preview",
-        "gemini-3.7-flash",
-        "gemini-3.8-flash",
-    ):
-        if fallback_model not in candidate_models:
-            candidate_models.append(fallback_model)
+    candidate_models = _build_candidate_models(preferred_model, settings.GEMINI_MODEL_FAST)
 
     parts: list = [prompt]
     for img_bytes, mime in images:
@@ -296,16 +303,19 @@ async def generate_multimodal_ocr_with_gemini(
                 )
                 if http_status == 400 and "API_KEY_INVALID" in readable_msg:
                     raise last_error from exc
-                if (
-                    (http_status == 404 or (http_status == 429 and "PerDay" in readable_msg))
-                    and model_idx < len(candidate_models) - 1
-                ):
+                if http_status in (404, 429, 503, 504) and model_idx < len(candidate_models) - 1:
+                    _mark_model_cooldown(model_name, http_status, readable_msg)
+                    logger.warning(
+                        "[%s] Modelo OCR %s indisponible (%d); rotando de inmediato a %s.",
+                        stage,
+                        model_name,
+                        http_status,
+                        candidate_models[model_idx + 1],
+                    )
                     break
                 if is_retryable and attempt < settings.GEMINI_MAX_RETRIES - 1:
-                    await asyncio.sleep(2 ** attempt)
+                    await asyncio.sleep(0.8 * (attempt + 1))
                     continue
-                if http_status in (429, 503, 504) and model_idx < len(candidate_models) - 1:
-                    break
                 raise last_error from exc
 
     assert last_error is not None
