@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -11,22 +11,31 @@ import {
   Sparkles,
 } from "lucide-react";
 import type { DiagnosisResponse, PosturaLitigio } from "@/lib/api";
+import { CaseDocumentsVault } from "@/components/CaseDocumentsVault";
 
 interface DiagnosisReviewPanelProps {
   diagnosis: DiagnosisResponse;
   loadingStrategy: boolean;
+  refreshingDiagnosis?: boolean;
+  onRefreshDiagnosis?: () => Promise<void>;
   onBuildStrategy: (postura: PosturaLitigio, problemaConfirmado: string) => void;
 }
 
 export function DiagnosisReviewPanel({
   diagnosis,
   loadingStrategy,
+  refreshingDiagnosis = false,
+  onRefreshDiagnosis,
   onBuildStrategy,
 }: DiagnosisReviewPanelProps) {
   const [problemaEditado, setProblemaEditado] = useState(
     diagnosis.problema_juridico_actual
   );
   const [postura, setPostura] = useState<PosturaLitigio>("ACCIONANTE");
+
+  useEffect(() => {
+    setProblemaEditado(diagnosis.problema_juridico_actual);
+  }, [diagnosis.problema_juridico_actual]);
 
   const d = diagnosis.diagnostico;
 
@@ -117,6 +126,13 @@ export function DiagnosisReviewPanel({
           </ul>
         </div>
       </div>
+
+      {/* Bóveda Documental (Capa 8) */}
+      <CaseDocumentsVault
+        caseId={diagnosis.case_id}
+        onRefreshDiagnosis={onRefreshDiagnosis}
+        refreshingDiagnosis={refreshingDiagnosis}
+      />
 
       {/* Editor del problema jurídico */}
       <div>

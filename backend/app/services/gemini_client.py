@@ -205,3 +205,108 @@ async def generate_structured_with_gemini(
 
     assert last_error is not None
     raise last_error
+
+
+async def generate_multimodal_ocr_with_gemini(
+    *,
+    stage: str,
+    images: List[Tuple[bytes, str]],
+    prompt: str,
+    telemetry: CaseTelemetry,
+    preferred_model: str = "gemini-2.5-flash",
+) -> Tuple[str, str]:
+    """Ejecuta OCR jurídico multimodal sobre imágenes/páginas escaneadas con Gemini (v1beta)."""
+    settings = get_settings()
+    if not settings.GEMINI_API_KEY.strip():
+        raise GeminiExecutionError(
+            "GEMINI_API_KEY no está configurada para OCR multimodal.",
+            stage=stage,
+            model=preferred_model,
+            http_status=500,
+        )
+
+    client = genai.Client(
+        api_key=settings.GEMINI_API_KEY.strip(),
+        http_options=genai_types.HttpOptions(api_version="v1beta"),
+    )
+
+    candidate_models: List[str] = [preferred_model]
+    for fallback_model in (
+        settings.GEMINI_MODEL_FAST,
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3-flash-preview",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
+    ):
+        if fallback_model not in candidate_models:
+            candidate_models.append(fallback_model)
+
+    parts: list = [prompt]
+    for img_bytes, mime in images:
+        parts.append(genai_types.Part.from_bytes(data=img_bytes, mime_type=mime))
+
+    last_error: Optional[GeminiExecutionError] = None
+
+    for model_idx, model_name in enumerate(candidate_models):
+        for attempt in range(settings.GEMINI_MAX_RETRIES):
+            try:
+                async with _FLASH_SEMAPHORE:
+                    response = await asyncio.wait_for(
+                        client.aio.models.generate_content(
+                            model=model_name,
+                            contents=parts,
+                            config=genai_types.GenerateContentConfig(
+                                temperature=0.05,
+                            ),
+                        ),
+                        timeout=settings.GEMINI_TIMEOUT_SECONDS,
+                    )
+
+                usage = getattr(response, "usage_metadata", None)
+                if usage is not None:
+                    telemetry.add_tokens(
+                        prompt=getattr(usage, "prompt_token_count", 0) or 0,
+                        completion=getattr(usage, "candidates_token_count", 0) or 0,
+                    )
+
+                raw_text = (response.text or "").strip()
+                if not raw_text:
+                    raise ValueError("Gemini Multimodal devolvió OCR vacío.")
+                telemetry.model_used = model_name
+                return raw_text, model_name
+
+            except Exception as exc:
+                tb = traceback.format_exc()
+                http_status, is_retryable, readable_msg = _classify_genai_error(exc)
+                logger.error(
+                    "[%s] Fallo OCR multimodal Gemini (modelo=%s, intento=%d/%d): %s\n%s",
+                    stage,
+                    model_name,
+                    attempt + 1,
+                    settings.GEMINI_MAX_RETRIES,
+                    readable_msg,
+                    tb,
+                )
+                last_error = GeminiExecutionError(
+                    message=readable_msg,
+                    stage=stage,
+                    model=model_name,
+                    http_status=http_status,
+                )
+                if http_status == 400 and "API_KEY_INVALID" in readable_msg:
+                    raise last_error from exc
+                if (
+                    (http_status == 404 or (http_status == 429 and "PerDay" in readable_msg))
+                    and model_idx < len(candidate_models) - 1
+                ):
+                    break
+                if is_retryable and attempt < settings.GEMINI_MAX_RETRIES - 1:
+                    await asyncio.sleep(2 ** attempt)
+                    continue
+                if http_status in (429, 503, 504) and model_idx < len(candidate_models) - 1:
+                    break
+                raise last_error from exc
+
+    assert last_error is not None
+    raise last_error

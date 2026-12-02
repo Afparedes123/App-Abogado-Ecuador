@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Generator
 
-from sqlalchemy import Column, DateTime, Float, Integer, String, Text, create_engine
+from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String, Text, create_engine
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 
 from app.core.config import get_settings
@@ -68,9 +68,34 @@ class CasoUsuario(Base):
     investigacion_json = Column(Text, nullable=False, default="")
     estrategia_json = Column(Text, nullable=False, default="")
     refinamientos_json = Column(Text, nullable=False, default="")
+    cruce_expediente_json = Column(Text, nullable=False, default="")
     telemetria_json = Column(Text, nullable=False, default="")
     created_at = Column(DateTime, nullable=False, default=utc_now)
     updated_at = Column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)
+
+
+class CasoDocumento(Base):
+    __tablename__ = "caso_documentos"
+
+    id = Column(String(64), primary_key=True, index=True)
+    case_id = Column(
+        String(64),
+        ForeignKey("casos_usuarios.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    nombre_archivo = Column(String(255), nullable=False)
+    tipo_mime = Column(String(128), nullable=False)
+    ruta_almacenamiento = Column(String(512), nullable=False)
+    origen = Column(String(32), nullable=False, default="PROPIO")
+    categoria_documental = Column(String(64), nullable=False, default="OTRO")
+    nota_abogado = Column(Text, nullable=False, default="")
+    metodo_extraccion = Column(String(64), nullable=False, default="")
+    texto_extraido = Column(Text, nullable=False, default="")
+    entidades_extraidas_json = Column(Text, nullable=False, default="{}")
+    auditoria_adversaria_json = Column(Text, nullable=False, default="{}")
+    resumen_probatorio = Column(Text, nullable=False, default="")
+    created_at = Column(DateTime, nullable=False, default=utc_now)
 
 
 def get_db() -> Generator[Session, None, None]:

@@ -6,6 +6,7 @@ import {
   construirEstrategia,
   diagnosticarCaso,
   fetchMaterias,
+  rediagnosticarConDocumentos,
   type DiagnosisResponse,
   type LegalMatter,
   type PosturaLitigio,
@@ -27,6 +28,7 @@ export default function HomePage() {
 
   const [loadingMaterias, setLoadingMaterias] = useState(true);
   const [loadingDiagnosis, setLoadingDiagnosis] = useState(false);
+  const [refreshingDiagnosis, setRefreshingDiagnosis] = useState(false);
   const [loadingStrategy, setLoadingStrategy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -65,6 +67,20 @@ export default function HomePage() {
       setError(err instanceof Error ? err.message : "Error inesperado en diagnóstico.");
     } finally {
       setLoadingDiagnosis(false);
+    }
+  };
+
+  const handleRefreshDiagnosis = async () => {
+    if (!diagnosis) return;
+    setError(null);
+    setRefreshingDiagnosis(true);
+    try {
+      const res = await rediagnosticarConDocumentos(diagnosis.case_id);
+      setDiagnosis(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error actualizando diagnóstico.");
+    } finally {
+      setRefreshingDiagnosis(false);
     }
   };
 
@@ -194,6 +210,8 @@ export default function HomePage() {
           <DiagnosisReviewPanel
             diagnosis={diagnosis}
             loadingStrategy={loadingStrategy}
+            refreshingDiagnosis={refreshingDiagnosis}
+            onRefreshDiagnosis={handleRefreshDiagnosis}
             onBuildStrategy={handleBuildStrategy}
           />
         )}

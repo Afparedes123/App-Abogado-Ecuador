@@ -13,10 +13,12 @@ __pycache__/
 *$py.class
 .pytest_cache/
 
-# Bases de datos locales
+# Bases de datos locales y almacenamiento documental
 *.db
 *.sqlite
 *.sqlite3
+backend/storage/
+storage/
 
 # Node / Next.js
 frontend/node_modules/

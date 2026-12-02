@@ -51,7 +51,28 @@ CREATE TABLE IF NOT EXISTS casos_usuarios (
     investigacion_json TEXT DEFAULT '',
     estrategia_json TEXT DEFAULT '',
     refinamientos_json TEXT DEFAULT '',
+    cruce_expediente_json TEXT DEFAULT '',
     telemetria_json TEXT DEFAULT '',
     created_at TIMESTAMP NOT NULL,
     updated_at TIMESTAMP NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS caso_documentos (
+    id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL,
+    nombre_archivo TEXT NOT NULL,
+    tipo_mime TEXT NOT NULL,
+    ruta_almacenamiento TEXT NOT NULL,
+    origen TEXT NOT NULL DEFAULT 'PROPIO',
+    categoria_documental TEXT NOT NULL DEFAULT 'OTRO',
+    nota_abogado TEXT DEFAULT '',
+    metodo_extraccion TEXT DEFAULT '',
+    texto_extraido TEXT DEFAULT '',
+    entidades_extraidas_json TEXT DEFAULT '{}',
+    auditoria_adversaria_json TEXT DEFAULT '{}',
+    resumen_probatorio TEXT DEFAULT '',
+    created_at TIMESTAMP NOT NULL,
+    FOREIGN KEY (case_id) REFERENCES casos_usuarios(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_caso_documentos_case_id ON caso_documentos(case_id);

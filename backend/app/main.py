@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.routes.cases import router as cases_router
 from app.api.v1.routes.catalog import router as catalog_router
+from app.api.v1.routes.documents import router as documents_router
 from app.core.config import get_settings
 from app.db.init_db import init_db
 
@@ -34,6 +35,7 @@ app.add_middleware(
 
 app.include_router(catalog_router)
 app.include_router(cases_router)
+app.include_router(documents_router)
 
 
 @app.get("/health", tags=["Sistema"])

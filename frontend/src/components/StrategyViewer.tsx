@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { exportarDocx, type RefinementItem, type StrategyResponse } from "@/lib/api";
 import { CaseRefinementChat } from "@/components/CaseRefinementChat";
+import { CaseDocumentsVault } from "@/components/CaseDocumentsVault";
 
 interface StrategyViewerProps {
   result: StrategyResponse;
@@ -29,6 +30,7 @@ type TabKey =
   | "normativa"
   | "jurisprudencia"
   | "estrategia"
+  | "boveda"
   | "consultas"
   | "auditoria";
 
@@ -66,6 +68,7 @@ export function StrategyViewer({
       label: `Jurisprudencia CCE/CNJ (${result.estrategia.jurisprudencia_citable.length})`,
     },
     { key: "estrategia", label: `Estrategia ${result.postura}` },
+    { key: "boveda", label: "Bóveda Documental (Capa 8)" },
     { key: "consultas", label: `Preguntas y Afinamiento (${refCount})` },
     { key: "auditoria", label: "Auditoría y Telemetría" },
   ];
@@ -407,6 +410,10 @@ export function StrategyViewer({
               );
             })()}
           </div>
+        )}
+
+        {activeTab === "boveda" && (
+          <CaseDocumentsVault caseId={result.case_id} />
         )}
 
         {activeTab === "consultas" && (

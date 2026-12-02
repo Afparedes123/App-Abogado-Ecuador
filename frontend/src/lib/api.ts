@@ -272,6 +272,159 @@ export async function preguntarYRefinarCaso(
   return res.json();
 }
 
+export type DocumentoOrigen = "PROPIO" | "CONTRAPARTE";
+
+export type CategoriaDocumental =
+  | "DEMANDA_RECIBIDA"
+  | "CONTESTACION"
+  | "BOLETA_O_PARTE"
+  | "ACTO_ADMINISTRATIVO"
+  | "CONTRATO_O_ESCRITURA"
+  | "PRUEBA_DOCUMENTAL"
+  | "CEDULA_O_HABILITANTE"
+  | "PROVIDENCIA_O_IMPULSO"
+  | "OTRO";
+
+export interface EntidadesExtraidas {
+  personas: string[];
+  cedulas_ruc: string[];
+  fechas_exactas: string[];
+  montos: string[];
+  numeros_juicio_satje: string[];
+  noticias_del_delito: string[];
+  numeros_boleta: string[];
+  direcciones: string[];
+  placas: string[];
+  folios: string[];
+}
+
+export interface AuditoriaAdversaria {
+  afirmaciones_sin_respaldo: string[];
+  vicios_forma_o_motivacion: string[];
+  plazos_vencidos_o_caducidad: string[];
+  contradicciones_internas: string[];
+  observaciones_clave: string;
+}
+
+export interface DocumentOut {
+  id: string;
+  case_id: string;
+  nombre_archivo: string;
+  tipo_mime: string;
+  origen: DocumentoOrigen;
+  categoria_documental: CategoriaDocumental;
+  nota_abogado: string;
+  metodo_extraccion: string;
+  texto_extraido: string;
+  entidades_extraidas: EntidadesExtraidas;
+  auditoria_adversaria: AuditoriaAdversaria | null;
+  resumen_probatorio: string;
+  hechos_verificables: string[];
+  citas_literales_relevantes: string[];
+  created_at: string;
+}
+
+export interface ContradictionItem {
+  archivo_contraparte: string;
+  archivo_propio_o_relato: string;
+  fecha_o_parrafo_referencia: string;
+  afirmacion_contraparte: string;
+  dato_verificado_propio: string;
+  impacto_juridico: string;
+}
+
+export interface DossierCrossExamination {
+  hechos_admitidos_o_no_controvertidos: string[];
+  contradicciones_detectadas: ContradictionItem[];
+  vicios_formales_competencia_caducidad_motivacion: string[];
+  sintesis_estrategica_expediente: string;
+  model_used: string;
+}
+
+export interface DossierListResponse {
+  case_id: string;
+  total_documentos: number;
+  documentos: DocumentOut[];
+  cruce_expediente: DossierCrossExamination | null;
+}
+
+export interface DocumentUploadResponse {
+  documento: DocumentOut;
+  cruce_expediente: DossierCrossExamination | null;
+  telemetria: StrategyResponse["telemetria"];
+}
+
+export async function fetchDocumentosCaso(caseId: string): Promise<DossierListResponse> {
+  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/documentos`, {
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error("No se pudieron cargar los documentos del expediente.");
+  return res.json();
+}
+
+export async function subirDocumentoCaso(
+  caseId: string,
+  payload: {
+    file: File;
+    origen: DocumentoOrigen;
+    categoria_documental: CategoriaDocumental;
+    nota_abogado?: string;
+  }
+): Promise<DocumentUploadResponse> {
+  const form = new FormData();
+  form.append("file", payload.file);
+  form.append("origen", payload.origen);
+  form.append("categoria_documental", payload.categoria_documental);
+  form.append("nota_abogado", payload.nota_abogado || "");
+
+  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/documentos`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error_llm || err.detail || "No se pudo procesar el documento.");
+  }
+  return res.json();
+}
+
+export async function eliminarDocumentoCaso(
+  caseId: string,
+  docId: string
+): Promise<{ deleted: boolean; cruce_expediente: DossierCrossExamination | null }> {
+  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/documentos/${docId}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error("No se pudo eliminar el documento.");
+  return res.json();
+}
+
+export async function recalcularCruceCaso(
+  caseId: string
+): Promise<DossierCrossExamination> {
+  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/documentos/cruce`, {
+    method: "POST",
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error_llm || err.detail || "Error al recalcular el cruce del expediente.");
+  }
+  return res.json();
+}
+
+export async function rediagnosticarConDocumentos(
+  caseId: string
+): Promise<DiagnosisResponse> {
+  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/rediagnosticar`, {
+    method: "POST",
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error_llm || err.detail || "Error al actualizar diagnóstico con documentos.");
+  }
+  return res.json();
+}
+
 export async function exportarDocx(caseId: string): Promise<void> {
   const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/exportar-docx`);
   if (!res.ok) throw new Error("No se pudo exportar el documento Word.");

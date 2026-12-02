@@ -131,6 +131,7 @@ class GeminiStrategicOpinionGenerator:
         postura: PosturaLitigio,
         bundle: VerifiedLegalResearchBundle,
         telemetry: CaseTelemetry,
+        dossier_summary: str = "",
     ) -> Tuple[StrategyPayload, ComplianceReport]:
         matter = get_matter_or_default(materia_id)
 
@@ -144,6 +145,7 @@ class GeminiStrategicOpinionGenerator:
                 postura=postura,
                 bundle=bundle,
                 telemetry=telemetry,
+                dossier_summary=dossier_summary,
             )
             telemetry.provider_mode = "gemini_live"
             telemetry.model_used = model_used
@@ -158,6 +160,7 @@ class GeminiStrategicOpinionGenerator:
             problema_juridico=problema_juridico,
             postura=postura,
             bundle=bundle,
+            dossier_summary=dossier_summary,
         )
         telemetry.provider_mode = "deterministic_fallback"
         telemetry.model_used = "deterministic_fallback"
@@ -174,6 +177,7 @@ class GeminiStrategicOpinionGenerator:
         postura: PosturaLitigio,
         bundle: VerifiedLegalResearchBundle,
         telemetry: CaseTelemetry,
+        dossier_summary: str = "",
     ) -> Tuple[StrategyPayload, str]:
         norms_json = [n.model_dump() for n in bundle.normativa_verificada]
         fav_json = [r.model_dump() for r in bundle.sentencias_favorables]
@@ -214,6 +218,12 @@ REGLAS DEL RÉGIMEN PROCESAL ({matter.regimen_procesal}):
             "y subsúmelo artículo por artículo en la norma sustantiva y procesal ecuatoriana vigente correspondiente."
         )
 
+        dossier_block = (
+            f"\nBÓVEDA DOCUMENTAL Y ANÁLISIS CONTRADICTORIO DEL EXPEDIENTE (CAPA 8 — INCORPORAR OBLIGATORIAMENTE CITANDO ARCHIVOS EXACTOS):\n{dossier_summary}\n"
+            if dossier_summary.strip()
+            else ""
+        )
+
         prompt = f"""
 Construye el dictamen estratégico completo para la postura: {postura}.
 Materia: {matter.nombre} | Régimen Procesal: {matter.regimen_procesal} | Cantón: {canton}
@@ -221,7 +231,7 @@ Enfoque obligatorio para {postura}: {enfoque_postura}
 Problema jurídico: {problema_juridico}
 Relato fáctico íntegro (PROHIBIDO resumir con frases vacías):
 {relato_hechos}
-
+{dossier_block}
 {regimen_block}
 
 PAQUETE VERIFICADO (ÚNICAS FUENTES JURISPRUDENCIALES PERMITIDAS):
@@ -264,6 +274,7 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
         problema_juridico: str,
         postura: PosturaLitigio,
         bundle: VerifiedLegalResearchBundle,
+        dossier_summary: str = "",
     ) -> StrategyPayload:
         normativa_citable = [
             NormaCitable(
@@ -310,6 +321,9 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
                 "Anuncio integral de prueba documental pública/privada, materialización de comunicaciones electrónicas (Art. 202 COGEP), "
                 "prueba testimonial y pericial pertinente, útil y conducente conforme al Art. 160 del COGEP."
             )
+
+        if dossier_summary.strip():
+            probatorio_text = f"{probatorio_text}\n\n[Bóveda Documental y Cruce Contradictorio]: {dossier_summary[:3500]}"
 
         teoria = TeoriaDelCaso(
             factico=f"Hechos íntegros suscitados en el cantón {canton}: {relato_hechos.strip()}",

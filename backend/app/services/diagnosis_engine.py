@@ -16,24 +16,35 @@ class GeminiStructuredGenerator:
         return get_settings()
 
     async def generate_diagnosis(
-        self, request: DiagnosisRequest, telemetry: CaseTelemetry
+        self,
+        request: DiagnosisRequest,
+        telemetry: CaseTelemetry,
+        dossier_summary: str = "",
     ) -> Tuple[DiagnosisPayload, str]:
         matter = get_matter_or_default(request.materia_id)
 
         if self.settings.use_live_llm:
             # Prohibido capturar excepciones en silencio cuando GEMINI_API_KEY está configurada
-            payload, model_used = await self._call_gemini(request, matter, telemetry)
+            payload, model_used = await self._call_gemini(
+                request, matter, telemetry, dossier_summary=dossier_summary
+            )
             telemetry.provider_mode = "gemini_live"
             telemetry.model_used = model_used
             return payload, f"gemini_live ({model_used})"
 
-        payload = self._deterministic_fallback(request, matter)
+        payload = self._deterministic_fallback(
+            request, matter, dossier_summary=dossier_summary
+        )
         telemetry.provider_mode = "deterministic_fallback"
         telemetry.model_used = "deterministic_fallback"
         return payload, "deterministic_fallback"
 
     async def _call_gemini(
-        self, request: DiagnosisRequest, matter: LegalMatter, telemetry: CaseTelemetry
+        self,
+        request: DiagnosisRequest,
+        matter: LegalMatter,
+        telemetry: CaseTelemetry,
+        dossier_summary: str = "",
     ) -> Tuple[DiagnosisPayload, str]:
         matters_summary = ", ".join([f"{m.id} ({m.nombre})" for m in LEGAL_MATTERS])
 
@@ -42,6 +53,12 @@ class GeminiStructuredGenerator:
             "Tu análisis debe ser quirúrgico, fácticamente profundo y procesalmente exacto. "
             "PROHIBIDO usar frases genéricas, recortar el relato o mezclar regímenes procesales (por ejemplo, jamás aplicar COGEP a contravenciones/delitos del COIP). "
             "PROHIBIDO citar leyes derogadas o legislación extranjera."
+        )
+
+        dossier_block = (
+            f"\nEXPEDIENTE DOCUMENTAL VERIFICADO (CAPA 8 — HECHOS, ENTIDADES Y CONTRADICCIONES):\n{dossier_summary}\n"
+            if dossier_summary.strip()
+            else ""
         )
 
         prompt = f"""
@@ -58,6 +75,7 @@ DATOS COMPLETOS DEL CASO:
 - Documentos disponibles: {request.documentos_disponibles or "No especificados"}
 - Relato fáctico íntegro:
 {request.relato_hechos}
+{dossier_block}
 
 INSTRUCCIONES QUIRÚRGICAS OBLIGATORIAS:
 1. Analiza CADA hecho específico del relato (quién pagó a quién, qué dijo cada testigo o pasajero en entrevista, naturaleza sin fines de lucro o comercial, diferencia entre reposición de gasto operativo y contraprestación económica/lucro, contradicciones del parte policial/boleta/acto).
@@ -95,7 +113,7 @@ INSTRUCCIONES QUIRÚRGICAS OBLIGATORIAS:
         )
 
     def _deterministic_fallback(
-        self, request: DiagnosisRequest, matter: LegalMatter
+        self, request: DiagnosisRequest, matter: LegalMatter, dossier_summary: str = ""
     ) -> DiagnosisPayload:
         sentences = [
             s.strip()
@@ -226,6 +244,12 @@ INSTRUCCIONES QUIRÚRGICAS OBLIGATORIAS:
                 lagunas.append("Recabar documentos habilitantes y medios probatorios anunciables conforme a la normativa aplicable.")
         else:
             lagunas.append(f"Verificar cadena de custodia, certificación o incorporación procesal válida de: {request.documentos_disponibles}.")
+
+        if dossier_summary.strip():
+            subproblemas.append(
+                "¿Qué impacto probatorio y contradictorio generan los documentos incorporados en la Bóveda Documental (Capa 8)?"
+            )
+            justificacion = f"{justificacion} Además, se integró el expediente documental verificado:\n{dossier_summary[:600]}"
 
         return DiagnosisPayload(
             hechos_relevantes=hechos,

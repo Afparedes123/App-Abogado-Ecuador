@@ -62,6 +62,40 @@ def _load_refinements(raw: str) -> List[RefinementItem]:
         return []
 
 
+def _build_dossier_context(caso: CasoUsuario, db: Session) -> str:
+    from app.db.models import CasoDocumento
+
+    docs = (
+        db.query(CasoDocumento)
+        .filter(CasoDocumento.case_id == caso.id)
+        .order_by(CasoDocumento.created_at.asc())
+        .all()
+    )
+    if not docs and not caso.cruce_expediente_json:
+        return ""
+
+    parts: List[str] = []
+    if caso.cruce_expediente_json:
+        parts.append(f"MATRIZ CONTRADICTORIA DEL EXPEDIENTE: {caso.cruce_expediente_json}")
+
+    for d in docs:
+        ent = json.loads(d.entidades_extraidas_json or "{}")
+        hechos = []
+        if isinstance(ent, dict):
+            hechos = ent.pop("_hechos_verificables", [])
+            ent.pop("_citas_literales", None)
+            ent = {k: v for k, v in ent.items() if v}
+        parts.append(
+            f"- Archivo [{d.origen} | {d.categoria_documental}]: {d.nombre_archivo} "
+            f"(Resumen: {d.resumen_probatorio}; Entidades: {json.dumps(ent, ensure_ascii=False)}; "
+            f"Hechos: {'; '.join(hechos[:4])})"
+        )
+        if d.origen == "CONTRAPARTE" and d.auditoria_adversaria_json and d.auditoria_adversaria_json != "{}":
+            parts.append(f"  Auditoría adversaria ({d.nombre_archivo}): {d.auditoria_adversaria_json}")
+
+    return "\n".join(parts)
+
+
 @router.post("/diagnosticar", response_model=DiagnosisResponse)
 async def diagnosticar_caso(
     payload: DiagnosisRequest,
@@ -113,6 +147,50 @@ async def diagnosticar_caso(
     )
 
 
+@router.post("/{case_id}/rediagnosticar", response_model=DiagnosisResponse)
+async def rediagnosticar_con_documentos(
+    case_id: str,
+    db: Session = Depends(get_db),
+):
+    caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
+    if not caso:
+        raise HTTPException(status_code=404, detail="Caso no encontrado.")
+
+    dossier_context = _build_dossier_context(caso, db)
+    req = DiagnosisRequest(
+        materia_id=caso.materia_id,
+        relato_hechos=caso.relato_original,
+        fechas_clave=caso.fechas_clave,
+        canton=caso.canton,
+        documentos_disponibles=caso.documentos_disponibles,
+    )
+    telemetry = CaseTelemetry()
+    try:
+        with telemetry.track_stage("capa_3_rediagnostico_dossier"):
+            diagnostico, provider_mode = await diagnosis_engine.generate_diagnosis(
+                req, telemetry, dossier_summary=dossier_context
+            )
+    except GeminiExecutionError as exc:
+        return _llm_error_response(exc)
+
+    caso.diagnostico_json = diagnostico.model_dump_json()
+    caso.problema_juridico_editado = diagnostico.problema_juridico_principal
+    caso.telemetria_json = json.dumps(telemetry.to_dict(), ensure_ascii=False)
+    db.commit()
+
+    matter = get_matter_or_default(caso.materia_id)
+    return DiagnosisResponse(
+        case_id=caso.id,
+        materia_id=matter.id,
+        materia_nombre=matter.nombre,
+        canton=caso.canton,
+        diagnostico=diagnostico,
+        problema_juridico_actual=diagnostico.problema_juridico_principal,
+        provider_mode=provider_mode,
+        model_used=telemetry.model_used,
+    )
+
+
 @router.patch("/{case_id}/problema")
 def actualizar_problema_juridico(
     case_id: str,
@@ -148,6 +226,7 @@ async def construir_estrategia(
     problema_final = caso.problema_juridico_editado or diag_data.get(
         "problema_juridico_principal", ""
     )
+    dossier_context = _build_dossier_context(caso, db)
 
     telemetry = CaseTelemetry()
     try:
@@ -171,6 +250,7 @@ async def construir_estrategia(
                 postura=payload.postura,
                 bundle=bundle,
                 telemetry=telemetry,
+                dossier_summary=dossier_context,
             )
     except GeminiExecutionError as exc:
         return _llm_error_response(exc)
