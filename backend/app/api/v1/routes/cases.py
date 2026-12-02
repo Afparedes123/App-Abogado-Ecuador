@@ -1,5 +1,6 @@
 import json
 import uuid
+from typing import List
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.orm import Session
@@ -15,6 +16,10 @@ from app.schemas.diagnosis import (
 from app.schemas.strategy import (
     CaseDetailResponse,
     ComplianceReport,
+    PosturaLitigio,
+    RefinementItem,
+    RefinementRequest,
+    RefinementResponse,
     StrategyPayload,
     StrategyRequest,
     StrategyResponse,
@@ -23,14 +28,16 @@ from app.schemas.strategy import (
 from app.services.diagnosis_engine import GeminiStructuredGenerator
 from app.services.docx_exporter import build_strategy_docx
 from app.services.gemini_client import GeminiExecutionError
+from app.services.refinement_engine import RefinementEngine, apply_refinement_to_strategy
 from app.services.research_orchestrator import ResearchOrchestrator
-from app.services.strategy_engine import GeminiStrategicOpinionGenerator
+from app.services.strategy_engine import ComplianceGuard, GeminiStrategicOpinionGenerator
 
 router = APIRouter(prefix="/api/v1/casos", tags=["Casos y Estrategia"])
 
 diagnosis_engine = GeminiStructuredGenerator()
 research_orchestrator = ResearchOrchestrator()
 strategy_engine = GeminiStrategicOpinionGenerator()
+refinement_engine = RefinementEngine()
 
 
 def _llm_error_response(exc: GeminiExecutionError) -> JSONResponse:
@@ -43,6 +50,16 @@ def _llm_error_response(exc: GeminiExecutionError) -> JSONResponse:
             "model": exc.model,
         },
     )
+
+
+def _load_refinements(raw: str) -> List[RefinementItem]:
+    if not raw:
+        return []
+    try:
+        items = json.loads(raw)
+        return [RefinementItem.model_validate(x) for x in items]
+    except Exception:
+        return []
 
 
 @router.post("/diagnosticar", response_model=DiagnosisResponse)
@@ -167,6 +184,7 @@ async def construir_estrategia(
         },
         ensure_ascii=False,
     )
+    caso.refinamientos_json = json.dumps([], ensure_ascii=False)
     caso.telemetria_json = json.dumps(telemetry.to_dict(), ensure_ascii=False)
     db.commit()
 
@@ -181,6 +199,82 @@ async def construir_estrategia(
         investigacion=bundle,
         estrategia=estrategia,
         compliance_report=compliance,
+        refinamientos=[],
+        telemetria=telemetry.to_dict(),
+    )
+
+
+@router.post("/{case_id}/preguntar", response_model=RefinementResponse)
+async def preguntar_y_afinar_estrategia(
+    case_id: str,
+    payload: RefinementRequest,
+    db: Session = Depends(get_db),
+):
+    caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
+    if not caso:
+        raise HTTPException(status_code=404, detail="Caso no encontrado.")
+    if not caso.estrategia_json or not caso.investigacion_json:
+        raise HTTPException(
+            status_code=400,
+            detail="Primero debes generar la estrategia inicial antes de realizar preguntas de refinamiento.",
+        )
+
+    matter = get_matter_or_default(caso.materia_id)
+    bundle = VerifiedLegalResearchBundle.model_validate_json(caso.investigacion_json)
+    est_raw = json.loads(caso.estrategia_json)
+    estrategia_actual = StrategyPayload.model_validate(est_raw["estrategia"])
+    compliance_actual = ComplianceReport.model_validate(est_raw["compliance_report"])
+    refinamientos_previos = _load_refinements(caso.refinamientos_json)
+    postura: PosturaLitigio = (
+        caso.postura if caso.postura in ("ACCIONANTE", "ACCIONADO") else "ACCIONADO"  # type: ignore[assignment]
+    )
+
+    telemetry = CaseTelemetry()
+    try:
+        with telemetry.track_stage("capa_6_refinamiento"):
+            item = await refinement_engine.answer_and_refine(
+                materia_id=caso.materia_id,
+                canton=caso.canton,
+                postura=postura,
+                relato_hechos=caso.relato_original,
+                problema_juridico=caso.problema_juridico_editado,
+                bundle=bundle,
+                estrategia_actual=estrategia_actual,
+                refinamientos_previos=refinamientos_previos,
+                request=payload,
+                telemetry=telemetry,
+            )
+    except GeminiExecutionError as exc:
+        return _llm_error_response(exc)
+
+    if payload.incorporar_a_estrategia and item.elemento_defensa_incorporado.strip():
+        estrategia_nueva = apply_refinement_to_strategy(estrategia_actual, item)
+        estrategia_actual, compliance_actual = ComplianceGuard.validate_and_sanitize(
+            estrategia_nueva,
+            bundle,
+            regimen_procesal=matter.regimen_procesal,
+        )
+
+    refinamientos_previos.append(item)
+    caso.estrategia_json = json.dumps(
+        {
+            "estrategia": estrategia_actual.model_dump(),
+            "compliance_report": compliance_actual.model_dump(),
+        },
+        ensure_ascii=False,
+    )
+    caso.refinamientos_json = json.dumps(
+        [r.model_dump() for r in refinamientos_previos],
+        ensure_ascii=False,
+    )
+    db.commit()
+
+    return RefinementResponse(
+        case_id=caso.id,
+        refinamiento=item,
+        estrategia_actualizada=estrategia_actual,
+        compliance_report=compliance_actual,
+        refinamientos=refinamientos_previos,
         telemetria=telemetry.to_dict(),
     )
 
@@ -203,6 +297,7 @@ def obtener_caso(case_id: str, db: Session = Depends(get_db)) -> CaseDetailRespo
         diagnostico=json.loads(caso.diagnostico_json),
         investigacion=json.loads(caso.investigacion_json) if caso.investigacion_json else None,
         estrategia=json.loads(caso.estrategia_json) if caso.estrategia_json else None,
+        refinamientos=_load_refinements(caso.refinamientos_json),
         telemetria=json.loads(caso.telemetria_json) if caso.telemetria_json else None,
     )
 
@@ -223,6 +318,7 @@ def exportar_docx(case_id: str, db: Session = Depends(get_db)) -> Response:
     est_raw = json.loads(caso.estrategia_json)
     estrategia = StrategyPayload.model_validate(est_raw["estrategia"])
     compliance = ComplianceReport.model_validate(est_raw["compliance_report"])
+    refinamientos = _load_refinements(caso.refinamientos_json)
     telemetria = json.loads(caso.telemetria_json) if caso.telemetria_json else {}
 
     strategy_resp = StrategyResponse(
@@ -235,6 +331,7 @@ def exportar_docx(case_id: str, db: Session = Depends(get_db)) -> Response:
         investigacion=bundle,
         estrategia=estrategia,
         compliance_report=compliance,
+        refinamientos=refinamientos,
         telemetria=telemetria,
     )
 

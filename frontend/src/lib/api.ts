@@ -125,6 +125,7 @@ export interface StrategyResponse {
     sentencias_no_verificadas_bloqueadas: string[];
     violaciones_regimen_procesal?: string[];
   };
+  refinamientos?: RefinementItem[];
   telemetria: {
     stage_timings_ms: Record<string, number>;
     total_latency_ms: number;
@@ -134,6 +135,56 @@ export interface StrategyResponse {
     provider_mode: string;
     model_used?: string;
   };
+}
+
+export type TipoConsultaRefinamiento =
+  | "AUTO"
+  | "PROBATORIA"
+  | "PROCEDIMENTAL"
+  | "SANCION_O_RESPONSABILIDAD"
+  | "DERIVACION_MATERIA";
+
+export interface PasoProcedimental {
+  paso: number;
+  accion: string;
+  autoridad_o_ventanilla: string;
+  documentos_requeridos: string[];
+  fundamento_legal: string;
+}
+
+export interface DerivacionMateria {
+  requiere_otra_materia: boolean;
+  materia_destino_id: string | null;
+  materia_destino_nombre: string | null;
+  puede_ventilarse_en_mismo_proceso: boolean;
+  via_y_proceso_sugerido: string;
+  motivo: string;
+}
+
+export interface RefinementItem {
+  id: string;
+  pregunta: string;
+  tipo_detectado: string;
+  respuesta_juridica: string;
+  peso_probatorio_o_alcance: string;
+  pasos_procedimentales: PasoProcedimental[];
+  documentos_a_presentar: string[];
+  derivacion_materia: DerivacionMateria;
+  elemento_defensa_incorporado: string;
+  seccion_destino: string;
+  incorporado_en_estrategia: boolean;
+  normas_citadas: string[];
+  model_used: string;
+  created_at: string;
+}
+
+export interface RefinementResponse {
+  case_id: string;
+  refinamiento: RefinementItem;
+  estrategia_actualizada: StrategyResponse["estrategia"];
+  compliance_report: StrategyResponse["compliance_report"];
+  refinamientos: RefinementItem[];
+  telemetria: StrategyResponse["telemetria"];
 }
 
 export async function fetchMaterias(): Promise<LegalMatter[]> {
@@ -193,6 +244,30 @@ export async function construirEstrategia(
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || "Error al construir la estrategia jurídica.");
+  }
+  return res.json();
+}
+
+export async function preguntarYRefinarCaso(
+  caseId: string,
+  payload: {
+    pregunta: string;
+    tipo_consulta?: TipoConsultaRefinamiento;
+    incorporar_a_estrategia?: boolean;
+  }
+): Promise<RefinementResponse> {
+  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/preguntar`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      pregunta: payload.pregunta,
+      tipo_consulta: payload.tipo_consulta || "AUTO",
+      incorporar_a_estrategia: payload.incorporar_a_estrategia ?? true,
+    }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error_llm || err.detail || "Error al procesar la consulta sobre el caso.");
   }
   return res.json();
 }

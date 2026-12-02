@@ -1,8 +1,21 @@
+from sqlalchemy import inspect, text
 from app.db.models import Base, engine
 
 
 def init_db() -> None:
     Base.metadata.create_all(bind=engine)
+    # Migración segura para bases existentes que aún no tienen refinamientos_json
+    try:
+        inspector = inspect(engine)
+        if "casos_usuarios" in inspector.get_table_names():
+            cols = {c["name"] for c in inspector.get_columns("casos_usuarios")}
+            if "refinamientos_json" not in cols:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text("ALTER TABLE casos_usuarios ADD COLUMN refinamientos_json TEXT NOT NULL DEFAULT ''")
+                    )
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

@@ -67,6 +67,7 @@ class CasoUsuario(Base):
     postura = Column(String(32), nullable=False, default="")
     investigacion_json = Column(Text, nullable=False, default="")
     estrategia_json = Column(Text, nullable=False, default="")
+    refinamientos_json = Column(Text, nullable=False, default="")
     telemetria_json = Column(Text, nullable=False, default="")
     created_at = Column(DateTime, nullable=False, default=utc_now)
     updated_at = Column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)

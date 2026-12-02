@@ -112,6 +112,40 @@ def build_strategy_docx(strategy_resp: StrategyResponse) -> bytes:
         f"Violaciones de régimen procesal: {len(comp.violaciones_regimen_procesal)}"
     )
 
+    if strategy_resp.refinamientos:
+        doc.add_heading("7. Consultas de Afinamiento, Análisis Probatorio y Guía Procedimental", level=1)
+        for idx, ref in enumerate(strategy_resp.refinamientos, start=1):
+            doc.add_heading(f"7.{idx} Consulta [{ref.tipo_detectado}]: {ref.pregunta}", level=2)
+            doc.add_paragraph(ref.respuesta_juridica)
+            if ref.peso_probatorio_o_alcance:
+                p_alc = doc.add_paragraph()
+                p_alc.add_run("Alcance / Peso Probatorio: ").bold = True
+                p_alc.add_run(ref.peso_probatorio_o_alcance)
+            if ref.pasos_procedimentales:
+                doc.add_heading("Guía Procedimental Paso a Paso", level=3)
+                for paso in ref.pasos_procedimentales:
+                    p_paso = doc.add_paragraph()
+                    p_paso.add_run(f"Paso {paso.paso} — {paso.autoridad_o_ventanilla}: ").bold = True
+                    p_paso.add_run(f"{paso.accion} ")
+                    if paso.fundamento_legal:
+                        p_paso.add_run(f"[Base legal: {paso.fundamento_legal}]")
+            if ref.documentos_a_presentar:
+                doc.add_heading("Documentos Requeridos", level=3)
+                for doc_item in ref.documentos_a_presentar:
+                    doc.add_paragraph(doc_item, style="List Bullet")
+            if ref.derivacion_materia.requiere_otra_materia:
+                p_der = doc.add_paragraph()
+                p_der.add_run(
+                    f"Derivación a otra materia ({ref.derivacion_materia.materia_destino_nombre}): "
+                ).bold = True
+                p_der.add_run(
+                    f"{ref.derivacion_materia.motivo} | Vía sugerida: {ref.derivacion_materia.via_y_proceso_sugerido}"
+                )
+            if ref.elemento_defensa_incorporado:
+                p_inc = doc.add_paragraph()
+                p_inc.add_run(f"Elemento incorporado a '{ref.seccion_destino}': ").bold = True
+                p_inc.add_run(ref.elemento_defensa_incorporado)
+
     buffer = BytesIO()
     doc.save(buffer)
     buffer.seek(0)

@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS casos_usuarios (
     postura TEXT DEFAULT '',
     investigacion_json TEXT DEFAULT '',
     estrategia_json TEXT DEFAULT '',
+    refinamientos_json TEXT DEFAULT '',
     telemetria_json TEXT DEFAULT '',
     created_at TIMESTAMP NOT NULL,
     updated_at TIMESTAMP NOT NULL

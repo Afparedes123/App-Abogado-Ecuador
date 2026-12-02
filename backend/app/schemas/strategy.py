@@ -4,6 +4,25 @@ from pydantic import BaseModel, Field
 
 PosturaLitigio = Literal["ACCIONANTE", "ACCIONADO"]
 
+TipoConsultaRefinamiento = Literal[
+    "AUTO",
+    "PROBATORIA",
+    "PROCEDIMENTAL",
+    "SANCION_O_RESPONSABILIDAD",
+    "DERIVACION_MATERIA",
+]
+
+SeccionDestinoEstrategia = Literal[
+    "defensa_de_fondo",
+    "ataque_prueba_motivacion",
+    "nulidades_procesales",
+    "excepciones_previas",
+    "reconvencion_o_salidas_alternativas",
+    "pretension_tecnica",
+    "medidas_cautelares_o_preventivas",
+    "mapa_riesgos_excepciones",
+]
+
 
 class NormativaVerificada(BaseModel):
     cuerpo_normativo: str
@@ -101,6 +120,61 @@ class StrategyPayload(BaseModel):
     bloque_accionado: Optional[BloqueAccionado] = None
 
 
+class PasoProcedimental(BaseModel):
+    paso: int = Field(..., ge=1)
+    accion: str = Field(..., min_length=5)
+    autoridad_o_ventanilla: str = Field(..., min_length=3)
+    documentos_requeridos: List[str] = Field(default_factory=list)
+    fundamento_legal: str = Field(default="")
+
+
+class DerivacionMateria(BaseModel):
+    requiere_otra_materia: bool = False
+    materia_destino_id: Optional[str] = None
+    materia_destino_nombre: Optional[str] = None
+    puede_ventilarse_en_mismo_proceso: bool = True
+    via_y_proceso_sugerido: str = ""
+    motivo: str = ""
+
+
+class RefinementRequest(BaseModel):
+    pregunta: str = Field(..., min_length=5, description="Pregunta jurídica, probatoria o procedimental sobre el caso")
+    tipo_consulta: TipoConsultaRefinamiento = Field(default="AUTO")
+    incorporar_a_estrategia: bool = Field(default=True)
+
+
+class RefinementItem(BaseModel):
+    id: str
+    pregunta: str
+    tipo_detectado: Literal[
+        "ESTRATEGICA",
+        "PROBATORIA",
+        "PROCEDIMENTAL",
+        "SANCION_O_RESPONSABILIDAD",
+        "DERIVACION_MATERIA",
+    ]
+    respuesta_juridica: str
+    peso_probatorio_o_alcance: str = ""
+    pasos_procedimentales: List[PasoProcedimental] = Field(default_factory=list)
+    documentos_a_presentar: List[str] = Field(default_factory=list)
+    derivacion_materia: DerivacionMateria = Field(default_factory=DerivacionMateria)
+    elemento_defensa_incorporado: str = ""
+    seccion_destino: SeccionDestinoEstrategia = "defensa_de_fondo"
+    incorporado_en_estrategia: bool = True
+    normas_citadas: List[str] = Field(default_factory=list)
+    model_used: str = ""
+    created_at: str = ""
+
+
+class RefinementResponse(BaseModel):
+    case_id: str
+    refinamiento: RefinementItem
+    estrategia_actualizada: StrategyPayload
+    compliance_report: ComplianceReport
+    refinamientos: List[RefinementItem]
+    telemetria: Dict[str, Any]
+
+
 class StrategyResponse(BaseModel):
     case_id: str
     materia_id: str
@@ -111,6 +185,7 @@ class StrategyResponse(BaseModel):
     investigacion: VerifiedLegalResearchBundle
     estrategia: StrategyPayload
     compliance_report: ComplianceReport
+    refinamientos: List[RefinementItem] = Field(default_factory=list)
     telemetria: Dict[str, Any]
 
 
@@ -126,4 +201,5 @@ class CaseDetailResponse(BaseModel):
     diagnostico: Dict[str, Any]
     investigacion: Optional[Dict[str, Any]] = None
     estrategia: Optional[Dict[str, Any]] = None
+    refinamientos: List[RefinementItem] = Field(default_factory=list)
     telemetria: Optional[Dict[str, Any]] = None

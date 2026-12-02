@@ -9,6 +9,7 @@ import {
   type DiagnosisResponse,
   type LegalMatter,
   type PosturaLitigio,
+  type RefinementItem,
   type StrategyResponse,
 } from "@/lib/api";
 import { MatterBoard } from "@/components/MatterBoard";
@@ -21,6 +22,8 @@ export default function HomePage() {
   const [selectedMatter, setSelectedMatter] = useState<LegalMatter | null>(null);
   const [diagnosis, setDiagnosis] = useState<DiagnosisResponse | null>(null);
   const [strategy, setStrategy] = useState<StrategyResponse | null>(null);
+  const [draftRelato, setDraftRelato] = useState("");
+  const [draftCanton, setDraftCanton] = useState("Quito");
 
   const [loadingMaterias, setLoadingMaterias] = useState(true);
   const [loadingDiagnosis, setLoadingDiagnosis] = useState(false);
@@ -41,6 +44,7 @@ export default function HomePage() {
     setSelectedMatter(matter);
     setDiagnosis(null);
     setStrategy(null);
+    setDraftRelato("");
     setError(null);
   };
 
@@ -85,9 +89,43 @@ export default function HomePage() {
     }
   };
 
+  const handleRefinementApplied = (data: {
+    estrategia_actualizada: StrategyResponse["estrategia"];
+    compliance_report: StrategyResponse["compliance_report"];
+    refinamientos: RefinementItem[];
+  }) => {
+    setStrategy((prev) =>
+      prev
+        ? {
+            ...prev,
+            estrategia: data.estrategia_actualizada,
+            compliance_report: data.compliance_report,
+            refinamientos: data.refinamientos,
+          }
+        : prev
+    );
+  };
+
+  const handleRedirectMatter = (
+    matterId: string,
+    contextText: string,
+    canton: string
+  ) => {
+    const target = materias.find((m) => m.id === matterId);
+    if (!target) return;
+    setSelectedMatter(target);
+    setDiagnosis(null);
+    setStrategy(null);
+    setDraftRelato(contextText);
+    setDraftCanton(canton || "Quito");
+    setError(null);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
   const handleReset = () => {
     setDiagnosis(null);
     setStrategy(null);
+    setDraftRelato("");
     setError(null);
   };
 
@@ -146,6 +184,8 @@ export default function HomePage() {
           <CaseIntakeForm
             matter={selectedMatter}
             loading={loadingDiagnosis}
+            initialRelato={draftRelato}
+            initialCanton={draftCanton}
             onSubmit={handleDiagnose}
           />
         )}
@@ -158,7 +198,13 @@ export default function HomePage() {
           />
         )}
 
-        {strategy && <StrategyViewer result={strategy} />}
+        {strategy && (
+          <StrategyViewer
+            result={strategy}
+            onRefinementApplied={handleRefinementApplied}
+            onRedirectMatter={handleRedirectMatter}
+          />
+        )}
       </main>
     </div>
   );

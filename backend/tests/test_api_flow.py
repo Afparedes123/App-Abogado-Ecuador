@@ -64,3 +64,76 @@ def test_full_case_flow_and_docx_export():
         == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     )
     assert len(docx_resp.content) > 1000
+
+
+def test_refinement_flow_and_matter_redirection():
+    diag_resp = client.post(
+        "/api/v1/casos/diagnosticar",
+        json={
+            "materia_id": "transito",
+            "relato_hechos": (
+                "Conductor de furgoneta particular detenido en operativo en Quito por presunto transporte comercial "
+                "sin permiso de operaciones; llevaba integrantes de una fundación sin lucro y el pasajero dijo que "
+                "solo cubrían diésel y peaje directamente."
+            ),
+            "canton": "Quito",
+        },
+    )
+    assert diag_resp.status_code == 200
+    case_id = diag_resp.json()["case_id"]
+
+    est_resp = client.post(f"/api/v1/casos/{case_id}/estrategia", json={"postura": "ACCIONADO"})
+    assert est_resp.status_code == 200
+
+    # 1. Pregunta probatoria (peso del testimonio del pasajero)
+    q1 = client.post(
+        f"/api/v1/casos/{case_id}/preguntar",
+        json={
+            "pregunta": "¿Qué peso probatorio tiene el testimonio del pasajero en audiencia?",
+            "tipo_consulta": "PROBATORIA",
+            "incorporar_a_estrategia": True,
+        },
+    )
+    assert q1.status_code == 200
+    d1 = q1.json()
+    assert d1["refinamiento"]["tipo_detectado"] == "PROBATORIA"
+    assert d1["refinamiento"]["incorporado_en_estrategia"] is True
+    assert len(d1["estrategia_actualizada"]["bloque_accionado"]["ataque_prueba_motivacion"]) >= 1
+
+    # 2. Pregunta de sanción al agente -> debe derivar a materia administrativo
+    q2 = client.post(
+        f"/api/v1/casos/{case_id}/preguntar",
+        json={
+            "pregunta": "¿Cómo puedo solicitar una sanción para el agente por procedimiento erróneo y gasto económico?",
+            "tipo_consulta": "AUTO",
+            "incorporar_a_estrategia": True,
+        },
+    )
+    assert q2.status_code == 200
+    d2 = q2.json()
+    assert d2["refinamiento"]["derivacion_materia"]["requiere_otra_materia"] is True
+    assert d2["refinamiento"]["derivacion_materia"]["materia_destino_id"] == "administrativo"
+    assert d2["refinamiento"]["derivacion_materia"]["puede_ventilarse_en_mismo_proceso"] is False
+
+    # 3. Pregunta procedimental -> liberación del vehículo paso a paso y documentos
+    q3 = client.post(
+        f"/api/v1/casos/{case_id}/preguntar",
+        json={
+            "pregunta": "¿Cómo solicitar la liberación del vehículo paso a paso y qué documentos debo presentar?",
+            "tipo_consulta": "PROCEDIMENTAL",
+            "incorporar_a_estrategia": True,
+        },
+    )
+    assert q3.status_code == 200
+    d3 = q3.json()
+    assert d3["refinamiento"]["tipo_detectado"] == "PROCEDIMENTAL"
+    assert len(d3["refinamiento"]["pasos_procedimentales"]) >= 3
+    assert len(d3["refinamiento"]["documentos_a_presentar"]) >= 3
+    assert len(d3["refinamientos"]) == 3
+    assert d3["compliance_report"]["cumple_ecuador_exclusivo"] is True
+
+    # Exportar a Word debe incluir los refinamientos sin errores
+    docx_resp = client.get(f"/api/v1/casos/{case_id}/exportar-docx")
+    assert docx_resp.status_code == 200
+    assert len(docx_resp.content) > 2000
+

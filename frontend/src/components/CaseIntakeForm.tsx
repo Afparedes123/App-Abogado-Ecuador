@@ -1,12 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FileText, Loader2, MapPin, Calendar, Send } from "lucide-react";
 import type { LegalMatter } from "@/lib/api";
 
 interface CaseIntakeFormProps {
   matter: LegalMatter;
   loading: boolean;
+  initialRelato?: string;
+  initialCanton?: string;
   onSubmit: (data: {
     materia_id: string;
     relato_hechos: string;
@@ -16,11 +18,22 @@ interface CaseIntakeFormProps {
   }) => void;
 }
 
-export function CaseIntakeForm({ matter, loading, onSubmit }: CaseIntakeFormProps) {
-  const [relato, setRelato] = useState("");
+export function CaseIntakeForm({
+  matter,
+  loading,
+  initialRelato = "",
+  initialCanton = "Quito",
+  onSubmit,
+}: CaseIntakeFormProps) {
+  const [relato, setRelato] = useState(initialRelato);
   const [fechas, setFechas] = useState("");
-  const [canton, setCanton] = useState("Quito");
+  const [canton, setCanton] = useState(initialCanton);
   const [documentos, setDocumentos] = useState("");
+
+  useEffect(() => {
+    if (initialRelato) setRelato(initialRelato);
+    if (initialCanton) setCanton(initialCanton);
+  }, [initialRelato, initialCanton, matter.id]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

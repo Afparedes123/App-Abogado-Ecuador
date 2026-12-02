@@ -96,18 +96,16 @@ async def generate_structured_with_gemini(
     )
 
     candidate_models: List[str] = [preferred_model]
-    if allow_flash_quota_fallback:
-        for fallback_model in (
-            settings.GEMINI_MODEL_FAST,
-            "gemini-3.5-flash",
-            "gemini-3-flash-preview",
-        ):
-            if fallback_model not in candidate_models:
-                candidate_models.append(fallback_model)
-    else:
-        for fallback_model in ("gemini-3.5-flash", "gemini-3-flash-preview"):
-            if fallback_model not in candidate_models:
-                candidate_models.append(fallback_model)
+    for fallback_model in (
+        settings.GEMINI_MODEL_FAST,
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3-flash-preview",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
+    ):
+        if fallback_model not in candidate_models:
+            candidate_models.append(fallback_model)
 
     last_error: Optional[GeminiExecutionError] = None
 
@@ -173,12 +171,16 @@ async def generate_structured_with_gemini(
                 if http_status == 400 and "API_KEY_INVALID" in readable_msg:
                     raise last_error from exc
 
-                # Si es 404 (modelo retirado), pasar de inmediato al siguiente modelo Gemini disponible
-                if http_status == 404 and model_idx < len(candidate_models) - 1:
+                # Si es 404 (modelo retirado) o 429 de cuota diaria (PerDay), pasar de inmediato al siguiente modelo Gemini
+                if (
+                    (http_status == 404 or (http_status == 429 and "PerDay" in readable_msg))
+                    and model_idx < len(candidate_models) - 1
+                ):
                     logger.warning(
-                        "[%s] Modelo %s no disponible (404); cambiando a %s.",
+                        "[%s] Modelo %s sin disponibilidad (%d); cambiando a %s.",
                         stage,
                         model_name,
+                        http_status,
                         candidate_models[model_idx + 1],
                     )
                     break

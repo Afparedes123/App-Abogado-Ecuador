@@ -11,15 +11,32 @@ import {
   Scale,
   ShieldCheck,
 } from "lucide-react";
-import { exportarDocx, type StrategyResponse } from "@/lib/api";
+import { exportarDocx, type RefinementItem, type StrategyResponse } from "@/lib/api";
+import { CaseRefinementChat } from "@/components/CaseRefinementChat";
 
 interface StrategyViewerProps {
   result: StrategyResponse;
+  onRefinementApplied: (data: {
+    estrategia_actualizada: StrategyResponse["estrategia"];
+    compliance_report: StrategyResponse["compliance_report"];
+    refinamientos: RefinementItem[];
+  }) => void;
+  onRedirectMatter?: (matterId: string, contextText: string, canton: string) => void;
 }
 
-type TabKey = "resumen" | "normativa" | "jurisprudencia" | "estrategia" | "auditoria";
+type TabKey =
+  | "resumen"
+  | "normativa"
+  | "jurisprudencia"
+  | "estrategia"
+  | "consultas"
+  | "auditoria";
 
-export function StrategyViewer({ result }: StrategyViewerProps) {
+export function StrategyViewer({
+  result,
+  onRefinementApplied,
+  onRedirectMatter,
+}: StrategyViewerProps) {
   const [activeTab, setActiveTab] = useState<TabKey>("resumen");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -39,6 +56,8 @@ export function StrategyViewer({ result }: StrategyViewerProps) {
     }
   };
 
+  const refCount = result.refinamientos?.length ?? 0;
+
   const tabs: Array<{ key: TabKey; label: string }> = [
     { key: "resumen", label: "Resumen y Teoría del Caso" },
     { key: "normativa", label: `Normativa (${result.estrategia.normativa_citable.length})` },
@@ -47,6 +66,7 @@ export function StrategyViewer({ result }: StrategyViewerProps) {
       label: `Jurisprudencia CCE/CNJ (${result.estrategia.jurisprudencia_citable.length})`,
     },
     { key: "estrategia", label: `Estrategia ${result.postura}` },
+    { key: "consultas", label: `Preguntas y Afinamiento (${refCount})` },
     { key: "auditoria", label: "Auditoría y Telemetría" },
   ];
 
@@ -65,15 +85,24 @@ export function StrategyViewer({ result }: StrategyViewerProps) {
           <p className="mt-1 text-xs text-slate-300">{result.problema_juridico}</p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExport}
-          disabled={exporting}
-          className="inline-flex items-center gap-2 rounded-lg bg-amber-400 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-amber-300 disabled:opacity-60"
-        >
-          <Download className="h-4 w-4" />
-          {exporting ? "Generando Word..." : "Exportar Word (.docx)"}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab("consultas")}
+            className="inline-flex items-center gap-2 rounded-lg border border-blue-400/50 bg-blue-600/20 px-4 py-2.5 text-sm font-semibold text-blue-100 transition hover:bg-blue-600/40"
+          >
+            Preguntar y Afinar Defensa
+          </button>
+          <button
+            type="button"
+            onClick={handleExport}
+            disabled={exporting}
+            className="inline-flex items-center gap-2 rounded-lg bg-amber-400 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-amber-300 disabled:opacity-60"
+          >
+            <Download className="h-4 w-4" />
+            {exporting ? "Generando Word..." : "Exportar Word (.docx)"}
+          </button>
+        </div>
       </div>
 
       {/* Tabs */}
@@ -378,6 +407,17 @@ export function StrategyViewer({ result }: StrategyViewerProps) {
               );
             })()}
           </div>
+        )}
+
+        {activeTab === "consultas" && (
+          <CaseRefinementChat
+            caseId={result.case_id}
+            materiaId={result.materia_id}
+            canton={result.canton}
+            refinamientos={result.refinamientos || []}
+            onRefinementAdded={onRefinementApplied}
+            onRedirectMatter={onRedirectMatter}
+          />
         )}
 
         {activeTab === "auditoria" && (
