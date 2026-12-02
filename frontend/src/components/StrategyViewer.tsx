@@ -296,11 +296,19 @@ export function StrategyViewer({ result }: StrategyViewerProps) {
               </>
             )}
 
-            {result.estrategia.bloque_accionado && (
+            {result.estrategia.bloque_accionado && (() => {
+              const isCoip =
+                result.materia_id === "transito" || result.materia_id === "penal_vif";
+              const isConstitucional = result.materia_id === "constitucional";
+              return (
               <>
                 <div className="rounded-lg border border-slate-200 p-4">
                   <h4 className="mb-1.5 font-semibold text-slate-900">
-                    Excepciones Previas Aplicables (Art. 153 COGEP)
+                    {isCoip
+                      ? "Objeciones de Competencia, Término y Procedimiento (COIP)"
+                      : isConstitucional
+                      ? "Causales de Improcedencia (Art. 42 LOGJCC)"
+                      : "Excepciones Previas Aplicables (Art. 153 COGEP)"}
                   </h4>
                   <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
                     {result.estrategia.bloque_accionado.excepciones_previas.map((e, i) => (
@@ -310,7 +318,9 @@ export function StrategyViewer({ result }: StrategyViewerProps) {
                 </div>
                 <div className="rounded-lg border border-slate-200 p-4">
                   <h4 className="mb-1.5 font-semibold text-slate-900">
-                    Nulidades Procesales
+                    {isCoip
+                      ? "Vicios del Debido Proceso, Legalidad y Motivación"
+                      : "Nulidades Procesales"}
                   </h4>
                   <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
                     {result.estrategia.bloque_accionado.nulidades_procesales.map((n, i) => (
@@ -320,7 +330,7 @@ export function StrategyViewer({ result }: StrategyViewerProps) {
                 </div>
                 <div className="rounded-lg border border-slate-200 p-4">
                   <h4 className="mb-1.5 font-semibold text-slate-900">
-                    Defensa de Fondo
+                    {isCoip ? "Defensa de Fondo (Atipicidad / Sustento COIP)" : "Defensa de Fondo"}
                   </h4>
                   <p className="text-sm text-slate-700">
                     {result.estrategia.bloque_accionado.defensa_de_fondo}
@@ -328,7 +338,9 @@ export function StrategyViewer({ result }: StrategyViewerProps) {
                 </div>
                 <div className="rounded-lg border border-slate-200 p-4">
                   <h4 className="mb-1.5 font-semibold text-slate-900">
-                    Ataque a la Prueba y Motivación
+                    {isCoip
+                      ? "Contradicción de la Prueba y Carga Estatal (Arts. 453-455 COIP)"
+                      : "Ataque a la Prueba y Motivación"}
                   </h4>
                   <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
                     {result.estrategia.bloque_accionado.ataque_prueba_motivacion.map(
@@ -340,7 +352,9 @@ export function StrategyViewer({ result }: StrategyViewerProps) {
                 </div>
                 <div className="rounded-lg border border-slate-200 p-4">
                   <h4 className="mb-1.5 font-semibold text-slate-900">
-                    Neutralización de Precedentes Adversos y Salidas Alternativas
+                    {isCoip
+                      ? "Neutralización de Precedentes y Pretensión Defensiva (COIP)"
+                      : "Neutralización de Precedentes Adversos y Salidas Alternativas"}
                   </h4>
                   <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
                     {result.estrategia.bloque_accionado.neutralizacion_precedentes_adversos.map(
@@ -350,12 +364,19 @@ export function StrategyViewer({ result }: StrategyViewerProps) {
                     )}
                   </ul>
                   <p className="mt-2 text-sm text-slate-700">
-                    <strong>Reconvención / Mediación:</strong>{" "}
+                    <strong>
+                      {isCoip
+                        ? "Pretensión Defensiva (Inocencia y Devolución Vehicular):"
+                        : isConstitucional
+                        ? "Resolución Solicitada:"
+                        : "Reconvención / Mediación:"}
+                    </strong>{" "}
                     {result.estrategia.bloque_accionado.reconvencion_o_salidas_alternativas}
                   </p>
                 </div>
               </>
-            )}
+              );
+            })()}
           </div>
         )}
 
@@ -374,6 +395,10 @@ export function StrategyViewer({ result }: StrategyViewerProps) {
                   </strong>
                 </li>
                 <li>
+                  Régimen procesal:{" "}
+                  <strong>{result.compliance_report.regimen_procesal || "N/A"}</strong>
+                </li>
+                <li>
                   Normas derogadas bloqueadas:{" "}
                   {result.compliance_report.normas_derogadas_bloqueadas.length}
                 </li>
@@ -385,6 +410,10 @@ export function StrategyViewer({ result }: StrategyViewerProps) {
                   Sentencias no verificadas bloqueadas:{" "}
                   {result.compliance_report.sentencias_no_verificadas_bloqueadas.length}
                 </li>
+                <li>
+                  Violaciones de régimen procesal:{" "}
+                  {result.compliance_report.violaciones_regimen_procesal?.length ?? 0}
+                </li>
               </ul>
             </div>
 
@@ -393,6 +422,7 @@ export function StrategyViewer({ result }: StrategyViewerProps) {
                 Telemetría del Caso
               </h4>
               <ul className="space-y-1.5 text-sm text-slate-700">
+                <li>Modelo usado: {result.telemetria.model_used || result.telemetria.provider_mode}</li>
                 <li>Latencia total: {result.telemetria.total_latency_ms} ms</li>
                 <li>Tokens consumidos: {result.telemetria.total_tokens}</li>
                 <li>Cache hits (15d TTL): {result.telemetria.cache_hits}</li>

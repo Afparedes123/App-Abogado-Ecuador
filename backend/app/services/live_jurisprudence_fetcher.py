@@ -1,7 +1,12 @@
+import hashlib
+import logging
+import re
 from dataclasses import dataclass
-from typing import Dict, List
-import fitz  # PyMuPDF
+from typing import Dict, List, Optional
+from urllib.parse import urlparse
+
 import httpx
+import pymupdf
 from tavily import TavilyClient
 
 from app.core.config import get_settings
@@ -9,7 +14,9 @@ from app.core.telemetry import CaseTelemetry
 from app.domain.legal_catalog import get_matter_or_default
 from app.schemas.strategy import SentenciaVerificada
 from app.services.auto_cache_service import AutoCacheService
+from app.services.live_norm_researcher import BLOCKED_DOMAINS, BLOCKED_URL_SEGMENTS, clean_legal_text
 
+logger = logging.getLogger("app.live_jurisprudence_fetcher")
 
 JURISPRUDENCE_OFFICIAL_DOMAINS = [
     "corteconstitucional.gob.ec",
@@ -17,6 +24,18 @@ JURISPRUDENCE_OFFICIAL_DOMAINS = [
     "cortenacional.gob.ec",
     "funcionjudicial.gob.ec",
 ]
+
+
+def _is_official_jurisprudence_url(url: str) -> bool:
+    if not url:
+        return False
+    low = url.lower()
+    if any(seg in low for seg in BLOCKED_URL_SEGMENTS):
+        return False
+    host = urlparse(low).netloc
+    if any(bad in host for bad in BLOCKED_DOMAINS):
+        return False
+    return any(dom in host for dom in JURISPRUDENCE_OFFICIAL_DOMAINS)
 
 
 @dataclass
@@ -134,21 +153,30 @@ FALLBACK_RULINGS_BY_MATTER: Dict[str, List[RawRulingCandidate]] = {
     "transito": [
         RawRulingCandidate(
             organo="Corte Constitucional del Ecuador (CCE)",
+            numero_sentencia="Sentencia No. 106-20-IN/24 (Art. 386 COIP, Legalidad y Mínima Intervención Penal en Tránsito)",
+            fecha_sentencia="2024-05-02",
+            url_oficial="https://www.corteconstitucional.gob.ec/",
+            texto_completo="La Corte Constitucional analiza la constitucionalidad y alcance sancionatorio del Art. 386 del COIP en materia de contravenciones de tránsito, reiterando la sujeción estricta al principio de legalidad, tipicidad, proporcionalidad y mínima intervención penal, exigiendo que los elementos objetivos y normativos del tipo contravencional estén plenamente acreditados.",
+            fuente_tipo="PRECEDENTE_CCE",
+            clasificacion_sugerida="ADVERSO_CRITICO",  # En postura ACCIONADO se invierte o evalúa por contenido
+        ),
+        RawRulingCandidate(
+            organo="Corte Constitucional del Ecuador (CCE)",
+            numero_sentencia="Sentencia No. 1158-17-EP/21 (Garantía de la Motivación Fáctica y Normativa)",
+            fecha_sentencia="2021-10-20",
+            url_oficial="https://www.corteconstitucional.gob.ec/",
+            texto_completo="Estándar de motivación suficiente: toda decisión o resolución sancionatoria debe explicar la pertinencia de las normas jurídicas aplicables (tipicidad Art. 386 COIP / Art. 57 LOTTTSV) a los antecedentes de hecho acreditados en el expediente; la omisión o contradicción con la prueba recabada acarrea vulneración a la garantía de motivación del Art. 76.7.l CRE.",
+            fuente_tipo="PRECEDENTE_CCE",
+            clasificacion_sugerida="ADVERSO_CRITICO",
+        ),
+        RawRulingCandidate(
+            organo="Corte Constitucional del Ecuador (CCE)",
             numero_sentencia="Sentencia No. 71-14-CN/19 (Notificación de Citaciones y Fotorradares)",
             fecha_sentencia="2019-06-04",
             url_oficial="https://www.corteconstitucional.gob.ec/",
-            texto_completo="La falta de notificación efectiva y oportuna de una citación de tránsito impide el ejercicio del derecho a la defensa e impugnación dentro del término de 3 días previsto en el Art. 644 del COIP.",
+            texto_completo="La falta de notificación efectiva y oportuna de una citación de tránsito por fotorradar impide el ejercicio del derecho a la defensa e impugnación dentro del término de 3 días previsto en el Art. 644 del COIP.",
             fuente_tipo="PRECEDENTE_CCE",
             clasificacion_sugerida="FAVORABLE",
-        ),
-        RawRulingCandidate(
-            organo="Corte Nacional de Justicia - Sala Penal y Tránsito",
-            numero_sentencia="Resolución No. 02-2016 (Inimpugnabilidad Extemporánea)",
-            fecha_sentencia="2016-02-10",
-            url_oficial="https://www.cortenacional.gob.ec/",
-            texto_completo="Si el presunto contraventor fue legalmente notificado y deja transcurrir el término perentorio de 3 días sin impugnar la boleta, la sanción queda en firme sin que quepa revisión ordinaria posterior.",
-            fuente_tipo="PRECEDENTE_CNJ",
-            clasificacion_sugerida="ADVERSO_CRITICO",
         ),
     ],
     "civil_sucesiones": [
@@ -195,10 +223,37 @@ FALLBACK_RULINGS_BY_MATTER: Dict[str, List[RawRulingCandidate]] = {
 
 
 class LiveJurisprudenceFetcher:
-    """Motor de Capa 4B: busca sentencias en portales CCE y CNJ y lee PDFs con PyMuPDF."""
+    """Motor de Capa 4B: busca sentencias CCE/CNJ por artículo y núcleo jurídico y lee PDFs con PyMuPDF."""
 
-    def __init__(self) -> None:
-        self.settings = get_settings()
+    @property
+    def settings(self):
+        return get_settings()
+
+    def _build_queries(
+        self,
+        materia_id: str,
+        problema_juridico: str,
+        articulos_clave: Optional[List[str]] = None,
+        terminos_busqueda: Optional[List[str]] = None,
+    ) -> List[str]:
+        if terminos_busqueda:
+            cleaned = [q.strip() for q in terminos_busqueda if q.strip()]
+            if cleaned:
+                return cleaned[:3]
+
+        matter = get_matter_or_default(materia_id)
+        if articulos_clave:
+            return [f'sentencia "{art}" Ecuador' for art in articulos_clave[:2]]
+
+        found_arts = re.findall(r"Art\.?\s*\d+(?:\s*(?:COIP|COGEP|LOTTTSV|CRE|LOGJCC|COA|CT|CC|CONA))?", problema_juridico, re.IGNORECASE)
+        if found_arts:
+            return [f'sentencia "{art.strip()}" {matter.normativa_principal[0]}' for art in found_arts[:2]]
+
+        return [f"sentencia {matter.normativa_principal[0]} {problema_juridico[:100]}"]
+
+    def _cache_scope(self, materia_id: str, queries: List[str]) -> str:
+        sig = hashlib.sha1("||".join(queries).lower().encode("utf-8")).hexdigest()[:12]
+        return f"{materia_id}::{sig}"
 
     async def fetch_candidates(
         self,
@@ -206,72 +261,75 @@ class LiveJurisprudenceFetcher:
         problema_juridico: str,
         cache_service: AutoCacheService,
         telemetry: CaseTelemetry,
-    ) -> tuple[List[SentenciaVerificada], List[RawRulingCandidate]]:
-        # 1. Revisar caché vigente (TTL 15 días)
-        cached = cache_service.get_jurisprudencia_by_materia(materia_id)
+        articulos_clave: Optional[List[str]] = None,
+        terminos_busqueda: Optional[List[str]] = None,
+    ) -> tuple[List[SentenciaVerificada], List[RawRulingCandidate], str]:
+        queries = self._build_queries(materia_id, problema_juridico, articulos_clave, terminos_busqueda)
+        cache_scope = self._cache_scope(materia_id, queries)
+
+        cached = cache_service.get_jurisprudencia_by_materia(cache_scope)
         if cached:
             telemetry.cache_hits += len(cached)
-            return cached, []
+            return cached, [], cache_scope
 
         telemetry.cache_misses += 1
-        matter = get_matter_or_default(materia_id)
 
-        # 2. Si hay TAVILY_API_KEY, buscar en vivo en portales CCE/CNJ y extraer PDFs con PyMuPDF
         if self.settings.use_live_search:
             try:
-                candidates = await self._search_and_download(matter.nombre, problema_juridico)
+                candidates = await self._search_and_download(queries)
                 if candidates:
-                    return [], candidates
-            except Exception:
-                pass
+                    return [], candidates, cache_scope
+            except Exception as exc:
+                logger.warning("Tavily Capa 4B falló (%s); usando precedentes base.", exc)
 
-        # 3. Respaldo determinista ecuatoriano
         fallback = FALLBACK_RULINGS_BY_MATTER.get(materia_id, FALLBACK_RULINGS_BY_MATTER["civil_sucesiones"])
-        return [], fallback
+        return [], fallback, cache_scope
 
-    async def _search_and_download(
-        self, materia_nombre: str, problema_juridico: str
-    ) -> List[RawRulingCandidate]:
+    async def _search_and_download(self, queries: List[str]) -> List[RawRulingCandidate]:
         client = TavilyClient(api_key=self.settings.TAVILY_API_KEY)
-        query = (
-            f"sentencia Corte Constitucional Corte Nacional Justicia Ecuador "
-            f"{materia_nombre} {problema_juridico[:100]}"
-        )
-        response = client.search(
-            query=query,
-            search_depth="advanced",
-            include_domains=JURISPRUDENCE_OFFICIAL_DOMAINS,
-            max_results=5,
-        )
         candidates: List[RawRulingCandidate] = []
+        seen_urls = set()
+
         async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as http:
-            for item in response.get("results", []):
-                url = item.get("url", "")
-                title = item.get("title", "Sentencia Oficial Ecuador")
-                snippet = item.get("content", "")
-                organo = (
-                    "Corte Constitucional del Ecuador (CCE)"
-                    if "corteconstitucional" in url.lower()
-                    else "Corte Nacional de Justicia (CNJ)"
+            for query in queries[:3]:
+                response = client.search(
+                    query=query,
+                    search_depth="advanced",
+                    include_domains=JURISPRUDENCE_OFFICIAL_DOMAINS,
+                    exclude_domains=BLOCKED_DOMAINS,
+                    max_results=4,
                 )
-                full_text = snippet
-                fuente_tipo = "FICHA_OFICIAL"
-                if url.lower().endswith(".pdf"):
-                    pdf_text = await self._extract_pdf_text(http, url)
-                    if pdf_text:
-                        full_text = pdf_text
-                        fuente_tipo = "PDF_OFICIAL"
-                if full_text.strip():
-                    candidates.append(
-                        RawRulingCandidate(
-                            organo=organo,
-                            numero_sentencia=title[:120],
-                            fecha_sentencia="",
-                            url_oficial=url,
-                            texto_completo=full_text[:6000],
-                            fuente_tipo=fuente_tipo,
-                        )
+                for item in response.get("results", []):
+                    url = item.get("url", "")
+                    if url in seen_urls or not _is_official_jurisprudence_url(url):
+                        continue
+                    seen_urls.add(url)
+
+                    title = clean_legal_text(item.get("title", "Sentencia Oficial Ecuador"))
+                    snippet = clean_legal_text(item.get("content", ""))
+                    organo = (
+                        "Corte Constitucional del Ecuador (CCE)"
+                        if "corteconstitucional" in url.lower()
+                        else "Corte Nacional de Justicia (CNJ)"
                     )
+                    full_text = snippet
+                    fuente_tipo = "FICHA_OFICIAL"
+                    if url.lower().endswith(".pdf"):
+                        pdf_text = await self._extract_pdf_text(http, url)
+                        if pdf_text:
+                            full_text = pdf_text
+                            fuente_tipo = "PDF_OFICIAL"
+                    if len(full_text.strip()) >= 50:
+                        candidates.append(
+                            RawRulingCandidate(
+                                organo=organo,
+                                numero_sentencia=title[:140],
+                                fecha_sentencia="",
+                                url_oficial=url,
+                                texto_completo=full_text[:6500],
+                                fuente_tipo=fuente_tipo,
+                            )
+                        )
         return candidates
 
     async def _extract_pdf_text(self, http: httpx.AsyncClient, url: str) -> str:
@@ -280,7 +338,7 @@ class LiveJurisprudenceFetcher:
             resp.raise_for_status()
             if len(resp.content) > 15_000_000:
                 return ""
-            doc = fitz.open(stream=resp.content, filetype="pdf")
+            doc = pymupdf.open(stream=resp.content, filetype="pdf")
             pages_text = [page.get_text("text") for page in doc[:12]]
             doc.close()
             return "\n".join(pages_text).strip()

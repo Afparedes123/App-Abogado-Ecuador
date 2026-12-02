@@ -1,4 +1,5 @@
 import asyncio
+from typing import List, Optional
 from sqlalchemy.orm import Session
 
 from app.core.telemetry import CaseTelemetry
@@ -24,6 +25,9 @@ class ResearchOrchestrator:
         problema_juridico: str,
         postura: str,
         telemetry: CaseTelemetry,
+        articulos_clave: Optional[List[str]] = None,
+        terminos_busqueda_normativa: Optional[List[str]] = None,
+        terminos_busqueda_jurisprudencia: Optional[List[str]] = None,
     ) -> VerifiedLegalResearchBundle:
         cache_service = AutoCacheService(db)
 
@@ -34,15 +38,19 @@ class ResearchOrchestrator:
                     problema_juridico=problema_juridico,
                     cache_service=cache_service,
                     telemetry=telemetry,
+                    articulos_clave=articulos_clave,
+                    terminos_busqueda=terminos_busqueda_normativa,
                 )
 
         async def run_jurisprudence():
             with telemetry.track_stage("capa_4b_jurisprudencia_fetch"):
-                cached_ruling_list, raw_candidates = await self.juris_fetcher.fetch_candidates(
+                cached_ruling_list, raw_candidates, cache_scope = await self.juris_fetcher.fetch_candidates(
                     materia_id=materia_id,
                     problema_juridico=problema_juridico,
                     cache_service=cache_service,
                     telemetry=telemetry,
+                    articulos_clave=articulos_clave,
+                    terminos_busqueda=terminos_busqueda_jurisprudencia,
                 )
             if cached_ruling_list:
                 favorables = [r for r in cached_ruling_list if r.clasificacion == "FAVORABLE"]
@@ -58,7 +66,7 @@ class ResearchOrchestrator:
                 )
             all_verified = favorables + adversos
             if all_verified:
-                cache_service.upsert_jurisprudencia(materia_id, all_verified)
+                cache_service.upsert_jurisprudencia(cache_scope, all_verified)
             return favorables, adversos, descartadas
 
         normativa_verificada, (favorables, adversos, descartadas) = await asyncio.gather(

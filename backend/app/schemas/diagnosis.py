@@ -28,6 +28,9 @@ class DiagnosisPayload(BaseModel):
     materia_corresponde: bool = Field(default=True)
     materia_sugerida_id: Optional[str] = Field(default=None)
     justificacion_materia: str = Field(..., min_length=5)
+    articulos_clave: List[str] = Field(default_factory=list)
+    terminos_busqueda_normativa: List[str] = Field(default_factory=list)
+    terminos_busqueda_jurisprudencia: List[str] = Field(default_factory=list)
 
 
 class DiagnosisResponse(BaseModel):
@@ -38,6 +41,7 @@ class DiagnosisResponse(BaseModel):
     diagnostico: DiagnosisPayload
     problema_juridico_actual: str
     provider_mode: str
+    model_used: str = ""
 
 
 class DiagnosisUpdateRequest(BaseModel):

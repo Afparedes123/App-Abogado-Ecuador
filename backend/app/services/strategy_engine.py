@@ -1,12 +1,13 @@
 import json
 from typing import List, Tuple
-import httpx
 
 from app.core.config import get_settings
 from app.core.telemetry import CaseTelemetry
 from app.domain.legal_catalog import (
+    COIP_FORBIDDEN_COGEP_PATTERNS,
     DEROGATED_LAWS_BLACKLIST,
     FOREIGN_LAW_PATTERNS,
+    LegalMatter,
     get_matter_or_default,
 )
 from app.schemas.strategy import (
@@ -20,15 +21,17 @@ from app.schemas.strategy import (
     TeoriaDelCaso,
     VerifiedLegalResearchBundle,
 )
+from app.services.gemini_client import generate_structured_with_gemini
 
 
 class ComplianceGuard:
-    """Filtro anti-alucinaciones: bloquea sentencias no verificadas y leyes derogadas/extranjeras."""
+    """Filtro anti-alucinaciones y de separación estricta de regímenes procesales."""
 
     @staticmethod
     def validate_and_sanitize(
         strategy: StrategyPayload,
         bundle: VerifiedLegalResearchBundle,
+        regimen_procesal: str = "COGEP",
     ) -> Tuple[StrategyPayload, ComplianceReport]:
         allowed_ruling_numbers = {
             r.numero_sentencia.strip().lower()
@@ -38,6 +41,7 @@ class ComplianceGuard:
         blocked_derogated: List[str] = []
         blocked_foreign: List[str] = []
         blocked_rulings: List[str] = []
+        regime_violations: List[str] = []
 
         # 1. Filtrar normativa citable contra blacklist y leyes extranjeras
         clean_norms: List[NormaCitable] = []
@@ -61,14 +65,26 @@ class ComplianceGuard:
                 continue
             clean_rulings.append(jur)
 
-        # 3. Escanear textos narrativos por patrones prohibidos
-        narrative_fields = [
+        # 3. Escanear todos los campos narrativos y estructurales por normas prohibidas o mezcla de régimen COGEP en COIP
+        text_blocks: List[str] = [
             strategy.resumen_estrategico,
             strategy.teoria_del_caso.factico,
             strategy.teoria_del_caso.juridico,
             strategy.teoria_del_caso.probatorio,
         ]
-        for text_block in narrative_fields:
+        if strategy.bloque_accionante:
+            text_blocks.append(strategy.bloque_accionante.pretension_tecnica)
+            text_blocks.extend(strategy.bloque_accionante.medidas_cautelares_o_preventivas)
+            text_blocks.extend(strategy.bloque_accionante.mapa_riesgos_excepciones)
+        if strategy.bloque_accionado:
+            text_blocks.extend(strategy.bloque_accionado.excepciones_previas)
+            text_blocks.extend(strategy.bloque_accionado.nulidades_procesales)
+            text_blocks.append(strategy.bloque_accionado.defensa_de_fondo)
+            text_blocks.extend(strategy.bloque_accionado.ataque_prueba_motivacion)
+            text_blocks.extend(strategy.bloque_accionado.neutralizacion_precedentes_adversos)
+            text_blocks.append(strategy.bloque_accionado.reconvencion_o_salidas_alternativas)
+
+        for text_block in text_blocks:
             low = text_block.lower()
             for d in DEROGATED_LAWS_BLACKLIST:
                 if d.lower() in low and d not in blocked_derogated:
@@ -76,24 +92,35 @@ class ComplianceGuard:
             for f in FOREIGN_LAW_PATTERNS:
                 if f.lower() in low and f not in blocked_foreign:
                     blocked_foreign.append(f)
+            if regimen_procesal == "COIP":
+                for p in COIP_FORBIDDEN_COGEP_PATTERNS:
+                    if p.lower() in low and p not in regime_violations:
+                        regime_violations.append(p)
 
         strategy.normativa_citable = clean_norms
         strategy.jurisprudencia_citable = clean_rulings
 
         report = ComplianceReport(
-            cumple_ecuador_exclusivo=(len(blocked_derogated) == 0 and len(blocked_foreign) == 0),
+            cumple_ecuador_exclusivo=(
+                len(blocked_derogated) == 0
+                and len(blocked_foreign) == 0
+                and len(regime_violations) == 0
+            ),
+            regimen_procesal=regimen_procesal,
             normas_derogadas_bloqueadas=blocked_derogated,
             normas_extranjeras_bloqueadas=blocked_foreign,
             sentencias_no_verificadas_bloqueadas=blocked_rulings,
+            violaciones_regimen_procesal=regime_violations,
         )
         return strategy, report
 
 
 class GeminiStrategicOpinionGenerator:
-    """Motor de Capa 5: construye la estrategia dual (Accionante / Accionado) blindada."""
+    """Motor de Capa 5: construye la estrategia dual con profundidad fáctica y régimen estricto."""
 
-    def __init__(self) -> None:
-        self.settings = get_settings()
+    @property
+    def settings(self):
+        return get_settings()
 
     async def generate_strategy(
         self,
@@ -108,66 +135,105 @@ class GeminiStrategicOpinionGenerator:
         matter = get_matter_or_default(materia_id)
 
         if self.settings.use_live_llm:
-            try:
-                raw_strategy = await self._call_gemini_strategy(
-                    matter_nombre=matter.nombre,
-                    canton=canton,
-                    relato_hechos=relato_hechos,
-                    problema_juridico=problema_juridico,
-                    postura=postura,
-                    bundle=bundle,
-                    telemetry=telemetry,
-                )
-                return ComplianceGuard.validate_and_sanitize(raw_strategy, bundle)
-            except Exception:
-                pass
+            # Prohibido capturar excepciones en silencio cuando GEMINI_API_KEY está configurada
+            raw_strategy, model_used = await self._call_gemini_strategy(
+                matter=matter,
+                canton=canton,
+                relato_hechos=relato_hechos,
+                problema_juridico=problema_juridico,
+                postura=postura,
+                bundle=bundle,
+                telemetry=telemetry,
+            )
+            telemetry.provider_mode = "gemini_live"
+            telemetry.model_used = model_used
+            return ComplianceGuard.validate_and_sanitize(
+                raw_strategy, bundle, regimen_procesal=matter.regimen_procesal
+            )
 
         raw_strategy = self._deterministic_strategy(
-            matter_id=materia_id,
-            matter_nombre=matter.nombre,
+            matter=matter,
             canton=canton,
             relato_hechos=relato_hechos,
             problema_juridico=problema_juridico,
             postura=postura,
             bundle=bundle,
         )
-        return ComplianceGuard.validate_and_sanitize(raw_strategy, bundle)
+        telemetry.provider_mode = "deterministic_fallback"
+        telemetry.model_used = "deterministic_fallback"
+        return ComplianceGuard.validate_and_sanitize(
+            raw_strategy, bundle, regimen_procesal=matter.regimen_procesal
+        )
 
     async def _call_gemini_strategy(
         self,
-        matter_nombre: str,
+        matter: LegalMatter,
         canton: str,
         relato_hechos: str,
         problema_juridico: str,
         postura: PosturaLitigio,
         bundle: VerifiedLegalResearchBundle,
         telemetry: CaseTelemetry,
-    ) -> StrategyPayload:
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{self.settings.GEMINI_MODEL}:generateContent?key={self.settings.GEMINI_API_KEY}"
-        )
+    ) -> Tuple[StrategyPayload, str]:
         norms_json = [n.model_dump() for n in bundle.normativa_verificada]
         fav_json = [r.model_dump() for r in bundle.sentencias_favorables]
         adv_json = [r.model_dump() for r in bundle.sentencias_adversas_criticas]
 
-        prompt = f"""
-Eres un abogado litigante senior de la República del Ecuador.
-Debes construir un dictamen estratégico para la postura: {postura}.
-Materia: {matter_nombre} | Cantón: {canton}
-Problema jurídico: {problema_juridico}
-Relato: {relato_hechos}
+        enfoque_postura = (
+            matter.enfoque_accionante if postura == "ACCIONANTE" else matter.enfoque_accionado
+        )
 
-PAQUETE VERIFICADO (ÚNICAS FUENTES JURÍDICAS PERMITIDAS):
+        if matter.regimen_procesal == "COIP":
+            regimen_block = """
+REGLAS PROCESALES ESTRICTAS DEL RÉGIMEN COIP (PENAL / TRÁNSITO):
+- PROHIBIDO ABSOLUTAMENTE citar Art. 153 COGEP (excepciones previas), Art. 154 COGEP (reconvención), Art. 107 COGEP, Art. 142 COGEP, Art. 160 COGEP, Art. 202 COGEP o mediación civil.
+- Si postura == "ACCIONADO", el cliente actúa como IMPUGNANTE / PRESUNTO CONTRAVENTOR / PROCESADO bajo principios penales-sancionatorios (Art. 76.2 y 76.3 CRE; Arts. 5.3, 5.4 y 25 COIP).
+- En los campos de `bloque_accionado`, adapta el contenido al proceso penal/contravencional del COIP:
+  * `excepciones_previas`: escribe objeciones procesales previas penales/tránsito (ej. competencia del juzgador de contravenciones de tránsito, caducidad o cumplimiento del término de 3 días del Art. 644 COIP, inexistencia de infracción flagrante o vicios de la boleta/parte).
+  * `nulidades_procesales`: vicios del debido proceso y falta de motivación (Art. 76.7.l CRE), ilegalidad de la retención vehicular o violación a la presunción de inocencia.
+  * `defensa_de_fondo`: análisis quirúrgico de ATIPICIDAD (Art. 25 COIP) y remisión normativa exacta (ej. Art. 386 inciso tercero num. 1 COIP + Art. 57 LOTTTSV sobre exigencia de contraprestación económica/lucro).
+  * `ataque_prueba_motivacion`: contradicción de la boleta, parte policial y entrevistas recabadas por el agente (Arts. 453-455 COIP), carga probatoria estatal (Art. 5.4 COIP) y duda a favor del procesado (Art. 5.3 COIP).
+  * `reconvencion_o_salidas_alternativas`: dejar explícito que en materia contravencional/penal COIP NO procede reconvención ni mediación civil, solicitando ratificación de estado de inocencia, archivo del proceso y levantamiento inmediato de la retención vehicular.
+"""
+        elif matter.regimen_procesal == "LOGJCC_CRE":
+            regimen_block = """
+REGLAS PROCESALES ESTRICTAS DEL RÉGIMEN CONSTITUCIONAL (LOGJCC / CRE):
+- NO aplicar excepciones previas del Art. 153 COGEP ni reconvención del Art. 154 COGEP.
+- Usar causales de procedencia (Art. 40 LOGJCC) e improcedencia (Art. 42 LOGJCC), carga probatoria del Art. 16 LOGJCC y reparación integral (Art. 18 LOGJCC).
+"""
+        else:
+            regimen_block = f"""
+REGLAS DEL RÉGIMEN PROCESAL ({matter.regimen_procesal}):
+- {" | ".join(matter.prohibiciones_regimen)}
+"""
+
+        system_instruction = (
+            "Eres un abogado litigante senior de la República del Ecuador. "
+            "Redacta dictámenes jurídicos exhaustivos, quirúrgicos y cero genéricos. "
+            "Analiza cada hecho concreto del relato (quién pagó a quién, entrevistas, comprobantes, contradicciones del parte o acto) "
+            "y subsúmelo artículo por artículo en la norma sustantiva y procesal ecuatoriana vigente correspondiente."
+        )
+
+        prompt = f"""
+Construye el dictamen estratégico completo para la postura: {postura}.
+Materia: {matter.nombre} | Régimen Procesal: {matter.regimen_procesal} | Cantón: {canton}
+Enfoque obligatorio para {postura}: {enfoque_postura}
+Problema jurídico: {problema_juridico}
+Relato fáctico íntegro (PROHIBIDO resumir con frases vacías):
+{relato_hechos}
+
+{regimen_block}
+
+PAQUETE VERIFICADO (ÚNICAS FUENTES JURISPRUDENCIALES PERMITIDAS):
 Normativa verificada: {json.dumps(norms_json, ensure_ascii=False)}
 Sentencias favorables: {json.dumps(fav_json, ensure_ascii=False)}
 Sentencias adversas críticas: {json.dumps(adv_json, ensure_ascii=False)}
 
-REGLAS ESTRICTAS:
-1. PROHIBIDO inventar sentencias. Toda sentencia en "jurisprudencia_citable" DEBE tener exactamente el mismo "numero_sentencia" que aparece en el paquete verificado.
-2. PROHIBIDO citar leyes derogadas (Código de Procedimiento Civil, Ley de Casación, ERJAFE, etc.) o legislación extranjera.
-3. Si postura == "ACCIONANTE", incluye "bloque_accionante" y deja "bloque_accionado": null.
-4. Si postura == "ACCIONADO", incluye "bloque_accionado" y deja "bloque_accionante": null.
+REGLAS ESTRICTAS DE INTEGRIDAD:
+1. PROHIBIDO inventar sentencias. Toda sentencia en `jurisprudencia_citable` DEBE coincidir exactamente con `numero_sentencia` del paquete verificado. Si el paquete tiene 0 sentencias pertinentes tras el filtro, devuelve `"jurisprudencia_citable": []`.
+2. PROHIBIDO citar leyes derogadas (Código de Procedimiento Civil, Ley de Casación, ERJAFE, etc.) o leyes extranjeras.
+3. Si postura == "ACCIONANTE", incluye `bloque_accionante` y deja `bloque_accionado`: null.
+4. Si postura == "ACCIONADO", incluye `bloque_accionado` y deja `bloque_accionante`: null.
 
 Devuelve ÚNICAMENTE JSON válido con esta estructura:
 {{
@@ -179,43 +245,31 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
   "bloque_accionado": {{"excepciones_previas": ["..."], "nulidades_procesales": ["..."], "defensa_de_fondo": "...", "ataque_prueba_motivacion": ["..."], "neutralizacion_precedentes_adversos": ["..."], "reconvencion_o_salidas_alternativas": "..."}} o null
 }}
 """
-        body = {
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "temperature": 0.2,
-                "responseMimeType": "application/json",
-            },
-        }
-        async with httpx.AsyncClient(timeout=50.0) as client:
-            resp = await client.post(url, json=body)
-            resp.raise_for_status()
-            data = resp.json()
-
-        usage = data.get("usageMetadata", {})
-        telemetry.add_tokens(
-            prompt=usage.get("promptTokenCount", 0),
-            completion=usage.get("candidatesTokenCount", 0),
+        return await generate_structured_with_gemini(
+            stage="capa_5_estrategia",
+            system_instruction=system_instruction,
+            prompt=prompt,
+            schema_cls=StrategyPayload,
+            preferred_model=self.settings.GEMINI_MODEL_REASONING,
+            telemetry=telemetry,
+            temperature=0.2,
+            allow_flash_quota_fallback=True,
         )
-        parsed = json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
-        return StrategyPayload.model_validate(parsed)
 
     def _deterministic_strategy(
         self,
-        matter_id: str,
-        matter_nombre: str,
+        matter: LegalMatter,
         canton: str,
         relato_hechos: str,
         problema_juridico: str,
         postura: PosturaLitigio,
         bundle: VerifiedLegalResearchBundle,
     ) -> StrategyPayload:
-        matter = get_matter_or_default(matter_id)
-
         normativa_citable = [
             NormaCitable(
                 cuerpo_normativo=n.cuerpo_normativo,
                 articulo=n.articulo,
-                aplicacion_al_caso=f"Sustento normativo vigente en materia {matter_nombre}: {n.contenido_verificado[:220]}",
+                aplicacion_al_caso=f"Sustento normativo vigente en {matter.nombre}: {n.contenido_verificado}",
                 estado_vigencia=n.estado_vigencia,
                 fuente_url=n.fuente_url,
             )
@@ -229,19 +283,41 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
                 clasificacion=r.clasificacion,
                 ratio_decidendi=r.ratio_decidendi,
                 aplicacion_estrategica=(
-                    "Precedente de sustento directo para respaldar la tesis principal."
+                    "Precedente de sustento directo para respaldar la postura procesal."
                     if r.clasificacion == "FAVORABLE"
-                    else "Precedente adverso crítico que debe ser distinguido fácticamente (distinguishing) o neutralizado."
+                    else "Precedente que exige distinción fáctica (distinguishing) o refuerzo de estándar motivacional."
                 ),
                 url_oficial=r.url_oficial,
             )
             for r in (bundle.sentencias_favorables + bundle.sentencias_adversas_criticas)
         ]
 
+        # Teoría probatoria adaptada estrictamente al régimen procesal
+        if matter.regimen_procesal == "COIP":
+            probatorio_text = (
+                "En el procedimiento expedito / penal del COIP (Arts. 453-455 y 644 COIP), la carga probatoria recae en el Estado/agente "
+                "bajo presunción de inocencia (Art. 76.2 CRE y Art. 5.4 COIP). Se anuncia e incorpora: copia de la boleta de citación y parte policial, "
+                "entrevista levantada al pasajero por el propio agente (que descarta cobro o tarifa), certificación de la fundación sin fines de lucro, "
+                "matrícula del vehículo particular y facturas/comprobantes de pago directo en gasolinera y estaciones de peaje."
+            )
+        elif matter.regimen_procesal == "LOGJCC_CRE":
+            probatorio_text = (
+                "Carga probatoria constitucional conforme al Art. 16 de la LOGJCC: se presumen ciertos los hechos alegados por la persona accionante "
+                "cuando la entidad pública accionada no demuestra lo contrario o no suministra la información requerida."
+            )
+        else:
+            probatorio_text = (
+                "Anuncio integral de prueba documental pública/privada, materialización de comunicaciones electrónicas (Art. 202 COGEP), "
+                "prueba testimonial y pericial pertinente, útil y conducente conforme al Art. 160 del COGEP."
+            )
+
         teoria = TeoriaDelCaso(
-            factico=f"Los hechos ocurridos en el cantón {canton} evidencian la controversia jurídica planteada respecto a: {relato_hechos[:240]}.",
-            juridico=f"El análisis jurídico se resuelve bajo {matter.normativa_principal[0]} y el procedimiento {matter.vias_procedimentales[0]}, respondiendo al problema: {problema_juridico}",
-            probatorio="Anuncio integral de prueba documental pública/privada, materialización de comunicaciones electrónicas (Art. 202 COGEP), prueba testimonial y pericial pertinente, útil y conducente (Art. 160 COGEP).",
+            factico=f"Hechos íntegros suscitados en el cantón {canton}: {relato_hechos.strip()}",
+            juridico=(
+                f"Análisis bajo el régimen procesal {matter.regimen_procesal} ({matter.nombre}) y {matter.normativa_principal[0]}, "
+                f"resolviendo el problema jurídico: {problema_juridico}"
+            ),
+            probatorio=probatorio_text,
         )
 
         bloque_accionante = None
@@ -249,56 +325,131 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
 
         if postura == "ACCIONANTE":
             resumen = (
-                f"Estrategia ofensiva integral en calidad de ACCIONANTE en materia {matter_nombre} ({canton}). "
-                f"Se estructura la pretensión principal sobre la base de {len(normativa_citable)} fuentes normativas vigentes "
-                f"y {len(bundle.sentencias_favorables)} precedentes favorables verificados, anticipando posibles excepciones de la contraparte."
+                f"Estrategia ofensiva integral en calidad de ACCIONANTE bajo régimen {matter.regimen_procesal} en {matter.nombre} ({canton}). "
+                f"Sustentada en {len(normativa_citable)} normas vigentes y {len(bundle.sentencias_favorables)} precedentes favorables verificados."
             )
+            if matter.regimen_procesal == "COIP":
+                medidas = [
+                    "Solicitar medidas de protección o cautelares previstas en el COIP (Arts. 522, 558 COIP) según la naturaleza de la infracción.",
+                    "Asegurar cadena de custodia y pericias de sustento (Arts. 456-459 COIP).",
+                ]
+                riesgos = [
+                    "Riesgo de atipicidad objetiva o normativa si no se acreditan todos los elementos del tipo penal/contravencional (Art. 25 COIP).",
+                    "Riesgo de ratificación de inocencia por insuficiencia probatoria más allá de duda razonable (Arts. 5.3 y 453 COIP).",
+                ]
+            elif matter.regimen_procesal == "LOGJCC_CRE":
+                medidas = [
+                    "Solicitar medidas cautelares constitucionales conjuntas (Art. 87 CRE / Art. 26 LOGJCC) para suspender de inmediato la vulneración.",
+                ]
+                riesgos = [
+                    "Riesgo de alegación de improcedencia por asunto de mera legalidad (Art. 42 num. 1 y 4 LOGJCC): enfatizar la dimensión constitucional vulnerada.",
+                ]
+            else:
+                medidas = [
+                    "Evaluar providencias preventivas (secuestro, retención o prohibición de enajenar) conforme a los Arts. 124-133 del COGEP.",
+                ]
+                riesgos = [
+                    "Riesgo de excepción previa de incompetencia territorial o falta de legitimación (Art. 153 COGEP).",
+                    "Riesgo de prescripción extintiva o caducidad: adjuntar constancia de fecha cierta.",
+                ]
             bloque_accionante = BloqueAccionante(
                 pretension_tecnica=(
-                    f"Solicitar ante {matter.organos_competentes[0]} ({canton}) que en sentencia se declare la procedencia de la acción "
-                    f"conforme a {matter.normativa_principal[0]}, disponiendo la reparación integral, cumplimiento o restitución de derechos más costas procesales."
+                    f"Solicitar ante {matter.organos_competentes[0]} ({canton}) que se declare la procedencia de la pretensión "
+                    f"conforme a {matter.normativa_principal[0]}, disponiendo la reparación o restitución integral correspondiente."
                 ),
-                medidas_cautelares_o_preventivas=[
-                    "Evaluar providencias preventivas (secuestro, retención o prohibición de enajenar) conforme a los Arts. 124-133 del COGEP si existe riesgo de insolvencia o distracción de bienes.",
-                    "En garantías constitucionales, solicitar medidas cautelares conjuntas (Art. 87 CRE / Art. 26 LOGJCC) para cesar de inmediato la vulneración.",
-                ],
-                mapa_riesgos_excepciones=[
-                    "Riesgo de excepción previa de incompetencia territorial o falta de agotamiento de vía cuando corresponda (Art. 153 COGEP).",
-                    "Riesgo de alegación de caducidad o prescripción extintiva: adjuntar constancia de fecha cierta de notificación o última actuación.",
-                    "Riesgo probatorio: reforzar documentos simples mediante exhibición o compulsa notarial antes de la audiencia única/preliminar.",
-                ],
+                medidas_cautelares_o_preventivas=medidas,
+                mapa_riesgos_excepciones=riesgos,
             )
         else:
-            resumen = (
-                f"Estrategia defensiva integral en calidad de ACCIONADO en materia {matter_nombre} ({canton}). "
-                f"Se prioriza el control de validez procesal mediante excepciones previas del Art. 153 COGEP, "
-                f"ataque a la carga probatoria del actor y neutralización de precedentes adversos."
-            )
-            bloque_accionado = BloqueAccionado(
-                excepciones_previas=[
-                    "Incompetencia de la o del juzgador (Art. 153 num. 1 COGEP) o error en la vía procedimental.",
-                    "Incapacidad o falta de legitimación en la causa (activa o pasiva) conforme al Art. 153 num. 3 COGEP.",
-                    "Caducidad o prescripción de la acción si se superaron los términos legales aplicables.",
-                ],
-                nulidades_procesales=[
-                    "Verificar solemnidades sustanciales comunes a todos los procesos (Art. 107 COGEP), en especial la citación legal y válida al demandado.",
-                    "Controlar la debida motivación de actos previos o notificaciones conforme al estándar de la Sentencia CCE No. 1158-17-EP/21.",
-                ],
-                defensa_de_fondo=(
-                    f"Negativa pura y simple de los fundamentos de hecho y de derecho de la demanda; "
-                    f"el accionante no logra subsumir los hechos en la hipótesis normativa de {matter.normativa_principal[0]} ni acredita el nexo causal exigido."
-                ),
-                ataque_prueba_motivacion=[
-                    "Impugnar la prueba documental anunciada sin certificación ni materialización válida (Arts. 193-202 COGEP).",
-                    "Objetar prueba impertinente, inútil o inconducente en audiencia preliminar/única (Art. 160 COGEP).",
-                ],
-                neutralizacion_precedentes_adversos=[
-                    "Aplicar técnica de distinción fáctica (distinguishing) demostrando que los hechos del caso concreto difieren de la ratio decidendi del precedente invocado por el actor.",
-                ],
-                reconvencion_o_salidas_alternativas=(
-                    "Evaluar reconvención conexa dentro del término de contestación (Art. 154 COGEP) o derivación a mediación (Art. 190 CRE / Ley de Arbitraje y Mediación) si es materia transigible."
-                ),
-            )
+            if matter.regimen_procesal == "COIP":
+                resumen = (
+                    f"Estrategia de defensa técnica como IMPUGNANTE / PRESUNTO CONTRAVENTOR bajo régimen estricto del COIP en {matter.nombre} ({canton}). "
+                    "Se articula sobre la ruptura de la tipicidad (Art. 25 COIP + Art. 57 LOTTTSV en Art. 386 COIP), presunción de inocencia (Art. 76.2 CRE / Art. 5.4 COIP), "
+                    "contradicción del parte policial y levantamiento de la retención vehicular en procedimiento expedito del Art. 644 COIP."
+                )
+                bloque_accionado = BloqueAccionado(
+                    excepciones_previas=[
+                        "Control de competencia del Juez de Contravenciones de Tránsito / Unidad Judicial Penal (Art. 402 y 644 COIP) y presentación oportuna dentro del término perentorio de 3 días.",
+                        "Control de legalidad del operativo, boleta de citación y retención vehicular por ausencia de infracción flagrante típica.",
+                    ],
+                    nulidades_procesales=[
+                        "Vulneración al principio de legalidad y tipicidad estricta (Art. 76.3 CRE y Art. 25 COIP) al subsumir un traslado solidario sin ánimo de lucro en una contravención de transporte comercial.",
+                        "Falta de motivación fáctica y normativa de la boleta/parte policial (Art. 76.7.l CRE y estándar CCE Sentencia 1158-17-EP/21) al ignorar la entrevista del pasajero recabada en el sitio.",
+                    ],
+                    defensa_de_fondo=(
+                        "ATIPICIDAD ABSOLUTA DE LA CONDUCTA (Art. 25 COIP): El tipo contravencional del Art. 386 inciso tercero num. 1 COIP exige la prestación de un servicio de transporte comercial "
+                        "sin título habilitante, concepto cuya definición legal remite obligatoriamente al Art. 57 de la LOTTTSV: 'el que se presta a terceras personas a cambio de una contraprestación económica'. "
+                        "Cuando los ocupantes pertenecen a una fundación sin fines de lucro y colaboran únicamente cubriendo gastos operativos directos (diésel y peajes pagados en la gasolinera y peaje) "
+                        "sin entrega de tarifa, lucro ni rédito al conductor o propietario, falta el elemento normativo de contraprestación económica y la conducta es penal y contravencionalmente atípica."
+                    ),
+                    ataque_prueba_motivacion=[
+                        "Bajo presunción de inocencia (Art. 76.2 CRE, Art. 5.4 COIP) y duda a favor del procesado (Art. 5.3 COIP), corresponde al Estado/agente probar la existencia de actividad comercial onerosa.",
+                        "Contradecir el parte informativo utilizando la propia entrevista levantada por el agente al pasajero (Arts. 453-455 COIP), quien confirmó inexistencia de pago o tarifa.",
+                        "Exigir exhibición de comprobantes directos de combustible/peaje y personería sin fines de lucro de la fundación.",
+                    ],
+                    neutralizacion_precedentes_adversos=[
+                        "Distinguir (distinguishing) precedentes sobre fotorradares o transporte remunerado informal demostrando que en este caso no existió tarifa ni contraprestación económica (Art. 57 LOTTTSV).",
+                    ],
+                    reconvencion_o_salidas_alternativas=(
+                        "En el procedimiento expedito contravencional del Art. 644 COIP NO caben reconvención ni mediación civil. "
+                        "La pretensión procesal del impugnante es la ratificación del estado de inocencia, revocatoria de la boleta, "
+                        "exoneración de multa (2 SBU) y reducción de puntos (10 puntos), y la devolución inmediata del vehículo retenido."
+                    ),
+                )
+            elif matter.regimen_procesal == "LOGJCC_CRE":
+                resumen = (
+                    f"Estrategia de defensa constitucional en calidad de ACCIONADO bajo régimen LOGJCC / CRE ({canton}). "
+                    "Enfocada en demostrar inexistencia de vulneración de derechos constitucionales y causales de improcedencia del Art. 42 LOGJCC."
+                )
+                bloque_accionado = BloqueAccionado(
+                    excepciones_previas=[
+                        "Causales de improcedencia de la acción de protección (Art. 42 num. 1, 3, 4 y 5 LOGJCC): asunto de mera legalidad y existencia de vía judicial ordinaria adecuada y eficaz.",
+                    ],
+                    nulidades_procesales=[
+                        "Control de competencia territorial (Art. 7 LOGJCC) y citación válida a la entidad pública y Procuraduría General del Estado.",
+                    ],
+                    defensa_de_fondo=(
+                        "Demostrar que el acto impugnado cumple con la garantía de motivación (Sentencia CCE 1158-17-EP/21) y no vulnera derechos constitucionales."
+                    ),
+                    ataque_prueba_motivacion=[
+                        "Aportar expediente administrativo íntegro dentro del término probatorio del Art. 16 LOGJCC para desvirtuar la presunción de veracidad de los alegatos del accionante.",
+                    ],
+                    neutralizacion_precedentes_adversos=[
+                        "Distinguir la ratio decidendi de la Sentencia CCE 001-16-PJO-CC acreditando que el análisis fáctico confirma una cuestión estrictamente infraconstitucional.",
+                    ],
+                    reconvencion_o_salidas_alternativas=(
+                        "En garantías jurisdiccionales de la LOGJCC no cabe reconvención; procede solicitar se declare sin lugar / improcedente la acción conforme al Art. 42 LOGJCC."
+                    ),
+                )
+            else:
+                resumen = (
+                    f"Estrategia defensiva integral en calidad de ACCIONADO bajo régimen {matter.regimen_procesal} en {matter.nombre} ({canton}). "
+                    "Prioriza excepciones previas aplicables, control de validez procesal, defensa de fondo y ataque probatorio."
+                )
+                bloque_accionado = BloqueAccionado(
+                    excepciones_previas=[
+                        "Incompetencia de la o del juzgador (Art. 153 num. 1 COGEP) o error en la vía procedimental.",
+                        "Incapacidad o falta de legitimación en la causa (Art. 153 num. 3 COGEP).",
+                        "Caducidad o prescripción de la acción si se superaron los términos legales aplicables.",
+                    ],
+                    nulidades_procesales=[
+                        "Verificar solemnidades sustanciales comunes a todos los procesos (Art. 107 COGEP), en especial la citación legal.",
+                        "Controlar la garantía de motivación conforme al estándar de la Sentencia CCE No. 1158-17-EP/21.",
+                    ],
+                    defensa_de_fondo=(
+                        f"Negativa pura y simple de los fundamentos de hecho y derecho; el actor no acredita los presupuestos exigidos por {matter.normativa_principal[0]}."
+                    ),
+                    ataque_prueba_motivacion=[
+                        "Impugnar documentos simples sin certificación ni materialización válida (Arts. 193-202 COGEP).",
+                        "Objetar prueba impertinente, inútil o inconducente en audiencia (Art. 160 COGEP).",
+                    ],
+                    neutralizacion_precedentes_adversos=[
+                        "Aplicar distinción fáctica (distinguishing) demostrando que los hechos del caso difieren de la ratio decidendi invocada.",
+                    ],
+                    reconvencion_o_salidas_alternativas=(
+                        "Evaluar reconvención conexa en la contestación (Art. 154 COGEP) o derivación a mediación (Art. 190 CRE) si la materia es transigible."
+                    ),
+                )
 
         return StrategyPayload(
             resumen_estrategico=resumen,

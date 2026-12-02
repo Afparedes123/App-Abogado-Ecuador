@@ -6,7 +6,7 @@ from typing import Dict, Iterator
 
 @dataclass
 class CaseTelemetry:
-    """Registra latencia por etapa y consumo de tokens por caso analizado."""
+    """Registra latencia por etapa, modelo usado y consumo de tokens por caso analizado."""
 
     stage_timings_ms: Dict[str, float] = field(default_factory=dict)
     prompt_tokens: int = 0
@@ -14,6 +14,7 @@ class CaseTelemetry:
     cache_hits: int = 0
     cache_misses: int = 0
     provider_mode: str = "fallback"
+    model_used: str = ""
 
     @property
     def total_tokens(self) -> int:
@@ -48,4 +49,5 @@ class CaseTelemetry:
             "cache_hits": self.cache_hits,
             "cache_misses": self.cache_misses,
             "provider_mode": self.provider_mode,
+            "model_used": self.model_used,
         }

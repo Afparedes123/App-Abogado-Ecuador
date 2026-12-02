@@ -119,9 +119,11 @@ export interface StrategyResponse {
   };
   compliance_report: {
     cumple_ecuador_exclusivo: boolean;
+    regimen_procesal?: string;
     normas_derogadas_bloqueadas: string[];
     normas_extranjeras_bloqueadas: string[];
     sentencias_no_verificadas_bloqueadas: string[];
+    violaciones_regimen_procesal?: string[];
   };
   telemetria: {
     stage_timings_ms: Record<string, number>;
@@ -130,6 +132,7 @@ export interface StrategyResponse {
     cache_hits: number;
     cache_misses: number;
     provider_mode: string;
+    model_used?: string;
   };
 }
 

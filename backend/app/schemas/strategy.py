@@ -24,6 +24,7 @@ class SentenciaVerificada(BaseModel):
     resumen_factico: str
     clasificacion: Literal["FAVORABLE", "ADVERSO_CRITICO"]
     relevancia_score: float = Field(ge=0.0, le=1.0)
+    score_factico: int = Field(default=80, ge=0, le=100)
     fuente_tipo: str = Field(default="PDF_OFICIAL")
     desde_cache: bool = Field(default=False)
 
@@ -84,9 +85,11 @@ class BloqueAccionado(BaseModel):
 
 class ComplianceReport(BaseModel):
     cumple_ecuador_exclusivo: bool = True
+    regimen_procesal: str = ""
     normas_derogadas_bloqueadas: List[str] = Field(default_factory=list)
     normas_extranjeras_bloqueadas: List[str] = Field(default_factory=list)
     sentencias_no_verificadas_bloqueadas: List[str] = Field(default_factory=list)
+    violaciones_regimen_procesal: List[str] = Field(default_factory=list)
 
 
 class StrategyPayload(BaseModel):

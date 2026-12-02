@@ -1,12 +1,12 @@
 import json
 import uuid
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy.orm import Session
 
 from app.core.telemetry import CaseTelemetry
 from app.db.models import CasoUsuario, get_db
-from app.domain.legal_catalog import MATTERS_BY_ID, get_matter_or_default
+from app.domain.legal_catalog import MATTERS_BY_ID, get_matter_or_default, resolve_matter_id
 from app.schemas.diagnosis import (
     DiagnosisRequest,
     DiagnosisResponse,
@@ -22,6 +22,7 @@ from app.schemas.strategy import (
 )
 from app.services.diagnosis_engine import GeminiStructuredGenerator
 from app.services.docx_exporter import build_strategy_docx
+from app.services.gemini_client import GeminiExecutionError
 from app.services.research_orchestrator import ResearchOrchestrator
 from app.services.strategy_engine import GeminiStrategicOpinionGenerator
 
@@ -32,31 +33,50 @@ research_orchestrator = ResearchOrchestrator()
 strategy_engine = GeminiStrategicOpinionGenerator()
 
 
+def _llm_error_response(exc: GeminiExecutionError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.http_status,
+        content={
+            "detail": f"Error en motor Gemini ({exc.stage}, modelo {exc.model}): {exc.message}",
+            "error_llm": exc.message,
+            "stage": exc.stage,
+            "model": exc.model,
+        },
+    )
+
+
 @router.post("/diagnosticar", response_model=DiagnosisResponse)
 async def diagnosticar_caso(
     payload: DiagnosisRequest,
     db: Session = Depends(get_db),
-) -> DiagnosisResponse:
-    if payload.materia_id not in MATTERS_BY_ID:
+):
+    resolved_id = resolve_matter_id(payload.materia_id)
+    if resolved_id not in MATTERS_BY_ID:
         raise HTTPException(
             status_code=400,
             detail=f"Materia '{payload.materia_id}' no válida en el catálogo ecuatoriano.",
         )
 
+    normalized_payload = payload.model_copy(update={"materia_id": resolved_id})
     telemetry = CaseTelemetry()
-    with telemetry.track_stage("capa_3_diagnostico"):
-        diagnostico, provider_mode = await diagnosis_engine.generate_diagnosis(payload, telemetry)
+    try:
+        with telemetry.track_stage("capa_3_diagnostico"):
+            diagnostico, provider_mode = await diagnosis_engine.generate_diagnosis(
+                normalized_payload, telemetry
+            )
+    except GeminiExecutionError as exc:
+        return _llm_error_response(exc)
 
     case_id = str(uuid.uuid4())
-    matter = get_matter_or_default(payload.materia_id)
+    matter = get_matter_or_default(resolved_id)
 
     caso = CasoUsuario(
         id=case_id,
-        materia_id=payload.materia_id,
-        canton=payload.canton,
-        relato_original=payload.relato_hechos,
-        fechas_clave=payload.fechas_clave,
-        documentos_disponibles=payload.documentos_disponibles,
+        materia_id=matter.id,
+        canton=normalized_payload.canton,
+        relato_original=normalized_payload.relato_hechos,
+        fechas_clave=normalized_payload.fechas_clave,
+        documentos_disponibles=normalized_payload.documentos_disponibles,
         diagnostico_json=diagnostico.model_dump_json(),
         problema_juridico_editado=diagnostico.problema_juridico_principal,
         telemetria_json=json.dumps(telemetry.to_dict(), ensure_ascii=False),
@@ -68,10 +88,11 @@ async def diagnosticar_caso(
         case_id=case_id,
         materia_id=matter.id,
         materia_nombre=matter.nombre,
-        canton=payload.canton,
+        canton=normalized_payload.canton,
         diagnostico=diagnostico,
         problema_juridico_actual=diagnostico.problema_juridico_principal,
         provider_mode=provider_mode,
+        model_used=telemetry.model_used,
     )
 
 
@@ -98,7 +119,7 @@ async def construir_estrategia(
     case_id: str,
     payload: StrategyRequest,
     db: Session = Depends(get_db),
-) -> StrategyResponse:
+):
     caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
     if not caso:
         raise HTTPException(status_code=404, detail="Caso no encontrado.")
@@ -106,29 +127,36 @@ async def construir_estrategia(
     if payload.problema_juridico_confirmado:
         caso.problema_juridico_editado = payload.problema_juridico_confirmado.strip()
 
-    problema_final = caso.problema_juridico_editado or json.loads(caso.diagnostico_json).get(
+    diag_data = json.loads(caso.diagnostico_json) if caso.diagnostico_json else {}
+    problema_final = caso.problema_juridico_editado or diag_data.get(
         "problema_juridico_principal", ""
     )
 
     telemetry = CaseTelemetry()
-    bundle = await research_orchestrator.execute(
-        db=db,
-        materia_id=caso.materia_id,
-        problema_juridico=problema_final,
-        postura=payload.postura,
-        telemetry=telemetry,
-    )
-
-    with telemetry.track_stage("capa_5_estrategia"):
-        estrategia, compliance = await strategy_engine.generate_strategy(
+    try:
+        bundle = await research_orchestrator.execute(
+            db=db,
             materia_id=caso.materia_id,
-            canton=caso.canton,
-            relato_hechos=caso.relato_original,
             problema_juridico=problema_final,
             postura=payload.postura,
-            bundle=bundle,
             telemetry=telemetry,
+            articulos_clave=diag_data.get("articulos_clave") or [],
+            terminos_busqueda_normativa=diag_data.get("terminos_busqueda_normativa") or [],
+            terminos_busqueda_jurisprudencia=diag_data.get("terminos_busqueda_jurisprudencia") or [],
         )
+
+        with telemetry.track_stage("capa_5_estrategia"):
+            estrategia, compliance = await strategy_engine.generate_strategy(
+                materia_id=caso.materia_id,
+                canton=caso.canton,
+                relato_hechos=caso.relato_original,
+                problema_juridico=problema_final,
+                postura=payload.postura,
+                bundle=bundle,
+                telemetry=telemetry,
+            )
+    except GeminiExecutionError as exc:
+        return _llm_error_response(exc)
 
     caso.postura = payload.postura
     caso.investigacion_json = bundle.model_dump_json()

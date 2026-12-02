@@ -12,11 +12,17 @@ class Settings(BaseSettings):
     )
 
     APP_NAME: str = "App Abogado Ecuador API"
-    APP_VERSION: str = "1.0.0"
+    APP_VERSION: str = "1.1.0"
 
     GEMINI_API_KEY: str = ""
     TAVILY_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-2.5-flash"
+
+    # Modelos Gemini por capa: Pro para razonamiento complejo (Capas 3 y 5), Flash para Capa 4A/4B/4C
+    GEMINI_MODEL: str = "gemini-2.5-pro"
+    GEMINI_MODEL_REASONING: str = "gemini-2.5-pro"
+    GEMINI_MODEL_FAST: str = "gemini-2.5-flash"
+    GEMINI_TIMEOUT_SECONDS: float = 60.0
+    GEMINI_MAX_RETRIES: int = 3
 
     DATABASE_URL: str = "sqlite:///./legaltech_local.db"
 
@@ -45,16 +51,12 @@ class Settings(BaseSettings):
     def use_live_llm(self) -> bool:
         if self.LLM_PROVIDER.lower() == "fallback":
             return False
-        if self.LLM_PROVIDER.lower() == "gemini":
-            return bool(self.GEMINI_API_KEY.strip())
         return bool(self.GEMINI_API_KEY.strip())
 
     @property
     def use_live_search(self) -> bool:
         if self.SEARCH_PROVIDER.lower() == "fallback":
             return False
-        if self.SEARCH_PROVIDER.lower() == "tavily":
-            return bool(self.TAVILY_API_KEY.strip())
         return bool(self.TAVILY_API_KEY.strip())
 
 

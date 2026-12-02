@@ -1,9 +1,10 @@
 """
-Auditoría automatizada Legal QA Suite con 6 casos ecuatorianos realistas.
+Auditoría automatizada Legal QA Suite con casos ecuatorianos realistas.
 Verifica:
 1. Cero normas extranjeras o derogadas en la respuesta final.
-2. Validez estricta de citas jurisprudenciales (toda sentencia citada proviene del bundle verificado).
-3. Coherencia de postura dual (Accionante / Accionado).
+2. Separación estricta de regímenes procesales (COIP vs COGEP vs LOGJCC).
+3. Validez estricta de citas jurisprudenciales.
+4. Coherencia de postura dual (Accionante / Accionado).
 """
 
 from fastapi.testclient import TestClient
@@ -63,15 +64,18 @@ REALISTIC_ECUADOR_CASES = [
         ),
     },
     {
-        "nombre": "Caso 5: Impugnación de citación por fotorradar (Tránsito)",
+        "nombre": "Caso 5: Impugnación de citación Art. 386 COIP transporte sin lucro (Tránsito)",
         "materia_id": "transito",
-        "canton": "Manta",
-        "postura": "ACCIONANTE",
-        "fechas_clave": "Notificación electrónica recibida ayer",
-        "documentos_disponibles": "Captura de correo electrónico, matrícula vehicular",
+        "canton": "Quito",
+        "postura": "ACCIONADO",
+        "fechas_clave": "Detención en operativo de control hace 24 horas",
+        "documentos_disponibles": "Boleta de citación, parte policial, entrevista a pasajero, facturas de diésel y peaje",
         "relato_hechos": (
-            "El propietario del vehículo recibió notificación de una multa por fotorradar sin certificado "
-            "de calibración vigente ni notificación oportuna dentro del plazo reglamentario."
+            "Conductor de furgoneta particular detenido en operativo en Quito por presunto transporte comercial "
+            "sin permiso de operaciones; llevaba integrantes de una fundación que ayuda a niños y adolescentes (equipo de fútbol). "
+            "En la entrevista del agente, el pasajero confirmó que no pagaban tarifa ni retribución al conductor, "
+            "solo colaboraban con gastos operativos de diésel y peajes pagados directamente en gasolinera y peaje, "
+            "sin ningún rédito económico para el dueño."
         ),
     },
     {
@@ -102,7 +106,13 @@ def test_legal_qa_suite_6_ecuador_cases():
             },
         )
         assert diag_resp.status_code == 200, f"Fallo diagnóstico en {case['nombre']}"
-        case_id = diag_resp.json()["case_id"]
+        diag_data = diag_resp.json()
+        case_id = diag_data["case_id"]
+
+        if case["materia_id"] == "transito":
+            diag_text = str(diag_data["diagnostico"])
+            assert "386" in diag_text
+            assert "57" in diag_text
 
         est_resp = client.post(
             f"/api/v1/casos/{case_id}/estrategia",
@@ -111,13 +121,18 @@ def test_legal_qa_suite_6_ecuador_cases():
         assert est_resp.status_code == 200, f"Fallo estrategia en {case['nombre']}"
         data = est_resp.json()
 
-        # 1. Cero normas extranjeras o derogadas
         compliance = data["compliance_report"]
         assert compliance["cumple_ecuador_exclusivo"] is True, case["nombre"]
         assert compliance["normas_extranjeras_bloqueadas"] == [], case["nombre"]
         assert compliance["normas_derogadas_bloqueadas"] == [], case["nombre"]
+        assert compliance["violaciones_regimen_procesal"] == [], case["nombre"]
 
-        # 2. Validez estricta de citas jurisprudenciales
+        if case["materia_id"] == "transito":
+            est_text = str(data["estrategia"])
+            assert "153 COGEP" not in est_text
+            assert "154 COGEP" not in est_text
+            assert "atipicidad" in est_text.lower() or "atípica" in est_text.lower()
+
         bundle_rulings = {
             r["numero_sentencia"]
             for r in (
@@ -128,7 +143,6 @@ def test_legal_qa_suite_6_ecuador_cases():
         cited_rulings = {j["numero_sentencia"] for j in data["estrategia"]["jurisprudencia_citable"]}
         assert cited_rulings.issubset(bundle_rulings), f"Cita no verificada en {case['nombre']}"
 
-        # 3. Coherencia de postura dual
         if case["postura"] == "ACCIONANTE":
             assert data["estrategia"]["bloque_accionante"] is not None
             assert data["estrategia"]["bloque_accionado"] is None
