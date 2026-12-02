@@ -1,14 +1,20 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
   Download,
   FileSignature,
   Loader2,
   Save,
   Sparkles,
+  UserCheck,
 } from "lucide-react";
 import {
   actualizarEscritoProcesal,
@@ -28,6 +34,15 @@ interface CasePleadingsGeneratorProps {
   postura: PosturaLitigio;
 }
 
+const LAWYER_STORAGE_KEY = "app_abogado_ecuador_patrocinio_v1";
+
+interface SavedLawyerInfo {
+  nombre_abogado?: string;
+  matricula_abogado?: string;
+  casillero_judicial?: string;
+  correo_abogado?: string;
+}
+
 export function CasePleadingsGenerator({
   caseId,
   materiaId,
@@ -43,19 +58,42 @@ export function CasePleadingsGenerator({
   const [instrucciones, setInstrucciones] = useState("");
   const [showDatosOpcionales, setShowDatosOpcionales] = useState(false);
 
+  const [loadingTipos, setLoadingTipos] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedBanner, setSavedBanner] = useState(false);
 
+  // Cargar datos del abogado patrocinador desde localStorage
   useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(LAWYER_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as SavedLawyerInfo;
+        setDatos((prev) => ({
+          ...prev,
+          nombre_abogado: parsed.nombre_abogado || "",
+          matricula_abogado: parsed.matricula_abogado || "",
+          casillero_judicial: parsed.casillero_judicial || "",
+          correo_abogado: parsed.correo_abogado || "",
+        }));
+      }
+    } catch {
+      // Ignorar errores de almacenamiento local
+    }
+  }, []);
+
+  useEffect(() => {
+    setLoadingTipos(true);
     fetchTiposEscrito(materiaId, postura)
       .then((list) => {
         setTipos(list);
         if (list.length > 0) setSelectedTipo(list[0].tipo_escrito);
       })
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err instanceof Error ? err.message : "Error cargando tipos de escrito."))
+      .finally(() => setLoadingTipos(false));
 
     fetchEscritosCaso(caseId)
       .then((list) => {
@@ -67,6 +105,34 @@ export function CasePleadingsGenerator({
       })
       .catch(() => {});
   }, [caseId, materiaId, postura]);
+
+  const updateDatos = (patch: Partial<DatosPartesYAbogado>) => {
+    setDatos((prev) => {
+      const next = { ...prev, ...patch };
+      const lawyerData: SavedLawyerInfo = {
+        nombre_abogado: next.nombre_abogado || "",
+        matricula_abogado: next.matricula_abogado || "",
+        casillero_judicial: next.casillero_judicial || "",
+        correo_abogado: next.correo_abogado || "",
+      };
+      try {
+        window.localStorage.setItem(LAWYER_STORAGE_KEY, JSON.stringify(lawyerData));
+      } catch {
+        // Ignorar errores de almacenamiento local
+      }
+      return next;
+    });
+  };
+
+  // Auditor de placeholders pendientes en tiempo real sobre el editor
+  const livePlaceholders = useMemo(() => {
+    if (!editedMarkdown) return [];
+    const matches = editedMarkdown.match(/\[COMPLETAR:[^\]]*\]/gi) || [];
+    return Array.from(new Set(matches.map((m) => m.trim())));
+  }, [editedMarkdown]);
+
+  const hasUnsavedChanges =
+    Boolean(activeEscrito) && editedMarkdown !== activeEscrito?.contenido_markdown;
 
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -89,8 +155,8 @@ export function CasePleadingsGenerator({
     }
   };
 
-  const handleSaveEdits = async () => {
-    if (!activeEscrito || saving) return;
+  const handleSaveEdits = async (): Promise<PleadingOut | null> => {
+    if (!activeEscrito || saving) return activeEscrito;
     setError(null);
     setSaving(true);
     setSavedBanner(false);
@@ -102,18 +168,39 @@ export function CasePleadingsGenerator({
       setEscritos((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
       setSavedBanner(true);
       setTimeout(() => setSavedBanner(false), 2200);
+      return updated;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error guardando escrito.");
+      return null;
     } finally {
       setSaving(false);
     }
   };
 
+  const handleCopyFullText = async () => {
+    if (!editedMarkdown) return;
+    try {
+      await navigator.clipboard.writeText(editedMarkdown);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError("No se pudo copiar al portapapeles desde el navegador.");
+    }
+  };
+
   const handleExport = async () => {
     if (!activeEscrito || exporting) return;
+    setError(null);
     setExporting(true);
     try {
-      await exportarEscritoDocx(caseId, activeEscrito.id);
+      let target = activeEscrito;
+      if (hasUnsavedChanges) {
+        const saved = await handleSaveEdits();
+        if (saved) target = saved;
+      }
+      await exportarEscritoDocx(caseId, target.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error exportando a Word.");
     } finally {
       setExporting(false);
     }
@@ -132,37 +219,54 @@ export function CasePleadingsGenerator({
           <div>
             <h3 className="flex items-center gap-2 text-base font-semibold text-slate-900">
               <FileSignature className="h-5 w-5 text-blue-600" />
-              Motor Generador de Escritos Procesales (Capa 9)
+              Generar Escrito Judicial / Fiscal (Capa 9)
             </h3>
             <p className="text-xs text-slate-600">
-              Solo muestra formatos procesalmente compatibles con {materiaId} y postura {postura}. Lo que falte se marca con [COMPLETAR: ...] resaltado en amarillo en el Word A4.
+              Solo muestra formatos procesalmente compatibles con <strong>{materiaId}</strong> y postura <strong>{postura}</strong>. Los datos faltantes quedan marcados con [COMPLETAR: ...].
             </p>
           </div>
           <button
             type="button"
             onClick={() => setShowDatosOpcionales((v) => !v)}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
           >
-            {showDatosOpcionales ? "Ocultar datos de partes/abogado" : "+ Completar datos de partes / abogado"}
+            {showDatosOpcionales ? (
+              <>
+                <ChevronUp className="h-3.5 w-3.5" />
+                Ocultar Datos del Patrocinio y Partes
+              </>
+            ) : (
+              <>
+                <ChevronDown className="h-3.5 w-3.5" />
+                Datos del Patrocinio y Partes
+              </>
+            )}
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">
-              Tipo de Escrito Procesal
+              Tipo de Escrito Compatible
             </label>
-            <select
-              value={selectedTipo}
-              onChange={(e) => setSelectedTipo(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
-            >
-              {tipos.map((t) => (
-                <option key={t.tipo_escrito} value={t.tipo_escrito}>
-                  {t.nombre} {t.recomendado ? "(Recomendado)" : ""}
-                </option>
-              ))}
-            </select>
+            {loadingTipos ? (
+              <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-500">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Cargando formatos compatibles...
+              </div>
+            ) : (
+              <select
+                value={selectedTipo}
+                onChange={(e) => setSelectedTipo(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
+              >
+                {tipos.map((t) => (
+                  <option key={t.tipo_escrito} value={t.tipo_escrito}>
+                    {t.nombre} {t.recomendado ? "(Recomendado)" : ""}
+                  </option>
+                ))}
+              </select>
+            )}
             {currentTypeInfo && (
               <p className="mt-1 text-[11px] text-slate-600">
                 {currentTypeInfo.fundamento_procesal} — {currentTypeInfo.descripcion}
@@ -172,87 +276,161 @@ export function CasePleadingsGenerator({
 
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">
-              Instrucciones Adicionales (Opcional)
+              Instrucciones específicas para este escrito (Opcional)
             </label>
             <input
               type="text"
               value={instrucciones}
               onChange={(e) => setInstrucciones(e.target.value)}
-              placeholder="Ej. Enfatizar contradicción de boleta y pedir devolución inmediata del vehículo"
+              placeholder="Ej. Solicitar devolución inmediata del vehículo retenido o medida cautelar..."
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
             />
           </div>
         </div>
 
+        {/* Formulario colapsable opcional: Datos del Patrocinio y Partes */}
         {showDatosOpcionales && (
-          <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-white p-4 md:grid-cols-3">
-            <input
-              type="text"
-              placeholder="Nombre completo compareciente"
-              value={datos.nombre_compareciente || ""}
-              onChange={(e) => setDatos({ ...datos, nombre_compareciente: e.target.value })}
-              className="rounded border border-slate-300 px-2.5 py-1.5 text-xs"
-            />
-            <input
-              type="text"
-              placeholder="Cédula / RUC compareciente"
-              value={datos.cedula_compareciente || ""}
-              onChange={(e) => setDatos({ ...datos, cedula_compareciente: e.target.value })}
-              className="rounded border border-slate-300 px-2.5 py-1.5 text-xs"
-            />
-            <input
-              type="text"
-              placeholder="N.° Boleta / Proceso SATJE / NDD"
-              value={datos.numero_proceso_satje || datos.numero_boleta || ""}
-              onChange={(e) =>
-                setDatos({
-                  ...datos,
-                  numero_proceso_satje: e.target.value,
-                  numero_boleta: e.target.value,
-                  numero_ndd: e.target.value,
-                })
-              }
-              className="rounded border border-slate-300 px-2.5 py-1.5 text-xs"
-            />
-            <input
-              type="text"
-              placeholder="Nombre del Abogado Patrocinador"
-              value={datos.nombre_abogado || ""}
-              onChange={(e) => setDatos({ ...datos, nombre_abogado: e.target.value })}
-              className="rounded border border-slate-300 px-2.5 py-1.5 text-xs"
-            />
-            <input
-              type="text"
-              placeholder="Matrícula Profesional / Foro"
-              value={datos.matricula_abogado || ""}
-              onChange={(e) => setDatos({ ...datos, matricula_abogado: e.target.value })}
-              className="rounded border border-slate-300 px-2.5 py-1.5 text-xs"
-            />
-            <input
-              type="text"
-              placeholder="Casillero Judicial / Correo Abogado"
-              value={datos.correo_abogado || ""}
-              onChange={(e) => setDatos({ ...datos, correo_abogado: e.target.value })}
-              className="rounded border border-slate-300 px-2.5 py-1.5 text-xs"
-            />
+          <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-4">
+            <div>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                  <UserCheck className="h-4 w-4 text-emerald-600" />
+                  Datos del Abogado Patrocinador
+                </span>
+                <span className="rounded bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+                  Guardado automático en este navegador
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-4">
+                <input
+                  type="text"
+                  placeholder="Nombre del Abogado/a"
+                  value={datos.nombre_abogado || ""}
+                  onChange={(e) => updateDatos({ nombre_abogado: e.target.value })}
+                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  placeholder="Matrícula Foro / Colegio"
+                  value={datos.matricula_abogado || ""}
+                  onChange={(e) => updateDatos({ matricula_abogado: e.target.value })}
+                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  placeholder="Casillero Judicial"
+                  value={datos.casillero_judicial || ""}
+                  onChange={(e) => updateDatos({ casillero_judicial: e.target.value })}
+                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  placeholder="Correo de notificaciones"
+                  value={datos.correo_abogado || ""}
+                  onChange={(e) => updateDatos({ correo_abogado: e.target.value })}
+                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="border-t border-slate-100 pt-3">
+              <p className="mb-2 text-xs font-semibold text-slate-900">
+                Identificación de Partes y Proceso
+              </p>
+              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+                <input
+                  type="text"
+                  placeholder="Nombre compareciente / cliente"
+                  value={datos.nombre_compareciente || ""}
+                  onChange={(e) => updateDatos({ nombre_compareciente: e.target.value })}
+                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  placeholder="Cédula / RUC compareciente"
+                  value={datos.cedula_compareciente || ""}
+                  onChange={(e) => updateDatos({ cedula_compareciente: e.target.value })}
+                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  placeholder="Correo compareciente"
+                  value={datos.correo_compareciente || ""}
+                  onChange={(e) => updateDatos({ correo_compareciente: e.target.value })}
+                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  placeholder="Domicilio compareciente"
+                  value={datos.domicilio_compareciente || ""}
+                  onChange={(e) => updateDatos({ domicilio_compareciente: e.target.value })}
+                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  placeholder="Nombre contraparte / demandado / denunciado"
+                  value={datos.nombre_contraparte || ""}
+                  onChange={(e) => updateDatos({ nombre_contraparte: e.target.value })}
+                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  placeholder="Cédula / RUC contraparte"
+                  value={datos.cedula_ruc_contraparte || ""}
+                  onChange={(e) => updateDatos({ cedula_ruc_contraparte: e.target.value })}
+                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  placeholder="Dirección de citación / notificación contraparte"
+                  value={datos.direccion_citacion_contraparte || ""}
+                  onChange={(e) => updateDatos({ direccion_citacion_contraparte: e.target.value })}
+                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  placeholder="N.° Proceso SATJE / NDD Fiscalía"
+                  value={datos.numero_proceso_satje || ""}
+                  onChange={(e) =>
+                    updateDatos({
+                      numero_proceso_satje: e.target.value,
+                      numero_ndd: e.target.value,
+                    })
+                  }
+                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  placeholder="N.° Boleta / Cuantía (ej. USD 5,000)"
+                  value={datos.numero_boleta || datos.cuantia || ""}
+                  onChange={(e) =>
+                    updateDatos({
+                      numero_boleta: e.target.value,
+                      cuantia: e.target.value,
+                    })
+                  }
+                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+            </div>
           </div>
         )}
 
         <div className="flex justify-end">
           <button
             type="submit"
-            disabled={generating || !selectedTipo}
-            className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            disabled={generating || !selectedTipo || loadingTipos}
+            className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {generating ? (
               <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Redactando Escrito Forense...
+                <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
+                Redactando Escrito Sustentado...
               </>
             ) : (
               <>
                 <Sparkles className="h-4 w-4 text-amber-400" />
-                Generar Escrito Procesal
+                Redactar Escrito Sustentado
               </>
             )}
           </button>
@@ -266,9 +444,10 @@ export function CasePleadingsGenerator({
         )}
       </form>
 
-      {/* Selector de escritos generados + Editor */}
+      {/* Visor, Auditor de Pendientes y Descarga */}
       {escritos.length > 0 && activeEscrito && (
         <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          {/* Selector de borradores generados y acciones principales */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
             <div className="flex flex-wrap items-center gap-2">
               {escritos.map((esc) => (
@@ -298,42 +477,90 @@ export function CasePleadingsGenerator({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
               >
                 <Save className="h-3.5 w-3.5" />
-                {saving ? "Guardando..." : savedBanner ? "¡Guardado!" : "Guardar Edición"}
+                {saving
+                  ? "Guardando..."
+                  : savedBanner
+                  ? "¡Guardado!"
+                  : hasUnsavedChanges
+                  ? "Guardar cambios*"
+                  : "Guardar cambios"}
               </button>
+
+              <button
+                type="button"
+                onClick={handleCopyFullText}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                {copied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    ¡Copiado!
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    Copiar texto completo
+                  </>
+                )}
+              </button>
+
               <button
                 type="button"
                 onClick={handleExport}
                 disabled={exporting}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-300 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-slate-950 shadow-sm hover:bg-amber-300 disabled:opacity-50"
               >
                 <Download className="h-3.5 w-3.5" />
-                {exporting ? "Generando Word A4..." : "Descargar Escrito (.docx A4)"}
+                {exporting ? "Generando Word (.docx)..." : "Descargar Escrito en Word (.docx)"}
               </button>
             </div>
           </div>
 
-          {activeEscrito.placeholders_pendientes.length > 0 && (
-            <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
-              <div className="mb-1 flex items-center gap-1.5 font-semibold">
-                <AlertTriangle className="h-4 w-4 text-amber-600" />
-                Campos por completar antes de firmar ({activeEscrito.placeholders_pendientes.length}):
+          {/* Alerta superior con contador vivo de campos [COMPLETAR: ...] pendientes */}
+          {livePlaceholders.length > 0 ? (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <AlertTriangle className="h-4 w-4 text-amber-600" />
+                  Auditor de Pendientes: faltan datos verificados antes de firmar
+                </span>
+                <span className="rounded-full bg-amber-200 px-2.5 py-0.5 text-[11px] font-bold text-amber-950">
+                  {livePlaceholders.length} campo(s) [COMPLETAR]
+                </span>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {activeEscrito.placeholders_pendientes.map((ph, i) => (
-                  <span key={i} className="rounded bg-yellow-200 px-2 py-0.5 font-mono text-[11px] font-semibold">
+                {livePlaceholders.map((ph, i) => (
+                  <span
+                    key={i}
+                    className="rounded bg-yellow-200 px-2 py-0.5 font-mono text-[11px] font-semibold"
+                  >
                     {ph}
                   </span>
                 ))}
               </div>
             </div>
+          ) : (
+            <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-900">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+              <span>
+                Auditor de Pendientes: 0 campos [COMPLETAR] pendientes. El escrito está listo para firma y descarga.
+              </span>
+            </div>
           )}
 
-          <textarea
-            rows={20}
-            value={editedMarkdown}
-            onChange={(e) => setEditedMarkdown(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 p-4 font-serif text-sm leading-relaxed text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-          />
+          {/* Editor de texto limpio para ajustar párrafos */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-500">
+              <span>Editor de párrafos en pantalla (los cambios se incluyen en el Word A4)</span>
+              <span>Modelo: {activeEscrito.model_used}</span>
+            </div>
+            <textarea
+              rows={22}
+              value={editedMarkdown}
+              onChange={(e) => setEditedMarkdown(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 p-4 font-serif text-sm leading-relaxed text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+            />
+          </div>
         </div>
       )}
     </div>

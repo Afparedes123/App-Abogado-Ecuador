@@ -3,12 +3,21 @@
 import { useEffect, useState } from "react";
 import { FileText, Loader2, MapPin, Calendar, Send } from "lucide-react";
 import type { LegalMatter } from "@/lib/api";
+import { CaseDocumentsVault } from "@/components/CaseDocumentsVault";
 
 interface CaseIntakeFormProps {
   matter: LegalMatter;
   loading: boolean;
   initialRelato?: string;
   initialCanton?: string;
+  draftCaseId: string | null;
+  onEnsureDraftCaseId: (draftInfo: {
+    materia_id: string;
+    canton: string;
+    relato_hechos: string;
+    fechas_clave: string;
+    documentos_disponibles: string;
+  }) => Promise<string>;
   onSubmit: (data: {
     materia_id: string;
     relato_hechos: string;
@@ -23,6 +32,8 @@ export function CaseIntakeForm({
   loading,
   initialRelato = "",
   initialCanton = "Quito",
+  draftCaseId,
+  onEnsureDraftCaseId,
   onSubmit,
 }: CaseIntakeFormProps) {
   const [relato, setRelato] = useState(initialRelato);
@@ -119,6 +130,22 @@ export function CaseIntakeForm({
           onChange={(e) => setRelato(e.target.value)}
           placeholder="Describa los hechos cronológicamente con claridad: quién, qué ocurrió, cuándo, dónde y qué actuación pública o privada generó el conflicto..."
           className="w-full rounded-lg border border-slate-300 p-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+        />
+      </div>
+
+      <div className="mt-5">
+        <CaseDocumentsVault
+          caseId={draftCaseId}
+          onEnsureCaseId={() =>
+            onEnsureDraftCaseId({
+              materia_id: matter.id,
+              canton: canton.trim() || "Quito",
+              relato_hechos: relato.trim(),
+              fechas_clave: fechas.trim(),
+              documentos_disponibles: documentos.trim(),
+            })
+          }
+          compact
         />
       </div>
 

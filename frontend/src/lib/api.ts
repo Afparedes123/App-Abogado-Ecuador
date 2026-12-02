@@ -196,12 +196,32 @@ export async function fetchMaterias(): Promise<LegalMatter[]> {
   return res.json();
 }
 
+export async function crearCasoBorrador(payload: {
+  materia_id: string;
+  canton?: string;
+  relato_hechos?: string;
+  fechas_clave?: string;
+  documentos_disponibles?: string;
+}): Promise<{ case_id: string; materia_id: string; canton: string }> {
+  const res = await fetch(`${API_BASE}/api/v1/casos/borrador`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "No se pudo inicializar el expediente borrador.");
+  }
+  return res.json();
+}
+
 export async function diagnosticarCaso(payload: {
   materia_id: string;
   relato_hechos: string;
   fechas_clave: string;
   canton: string;
   documentos_disponibles: string;
+  case_id?: string;
 }): Promise<DiagnosisResponse> {
   const res = await fetch(`${API_BASE}/api/v1/casos/diagnosticar`, {
     method: "POST",

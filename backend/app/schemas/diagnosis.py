@@ -2,12 +2,24 @@ from typing import List, Optional
 from pydantic import BaseModel, Field
 
 
+class DraftCaseRequest(BaseModel):
+    materia_id: str = Field(..., min_length=2, description="ID de una de las 8 ramas del derecho ecuatoriano")
+    canton: str = Field(default="Quito", description="Cantón o jurisdicción territorial en Ecuador")
+    relato_hechos: str = Field(default="", description="Borrador del relato fáctico")
+    fechas_clave: str = Field(default="", description="Fechas relevantes")
+    documentos_disponibles: str = Field(default="", description="Documentos o pruebas")
+
+
 class DiagnosisRequest(BaseModel):
     materia_id: str = Field(..., min_length=2, description="ID de una de las 8 ramas del derecho ecuatoriano")
     relato_hechos: str = Field(..., min_length=20, description="Relato fáctico del caso")
     fechas_clave: str = Field(default="", description="Fechas relevantes (ej. notificación, despido, contrato)")
     canton: str = Field(default="Quito", description="Cantón o jurisdicción territorial en Ecuador")
     documentos_disponibles: str = Field(default="", description="Documentos o pruebas con las que cuenta el cliente")
+    case_id: Optional[str] = Field(
+        default=None,
+        description="ID de caso borrador previo si ya se subieron documentos en Paso 2",
+    )
 
 
 class HechoRelevante(BaseModel):

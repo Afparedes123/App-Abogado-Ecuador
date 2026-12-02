@@ -12,6 +12,7 @@ from app.schemas.diagnosis import (
     DiagnosisRequest,
     DiagnosisResponse,
     DiagnosisUpdateRequest,
+    DraftCaseRequest,
 )
 from app.schemas.strategy import (
     CaseDetailResponse,
@@ -96,6 +97,35 @@ def _build_dossier_context(caso: CasoUsuario, db: Session) -> str:
     return "\n".join(parts)
 
 
+@router.post("/borrador")
+def crear_caso_borrador(
+    payload: DraftCaseRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    resolved_id = resolve_matter_id(payload.materia_id)
+    if resolved_id not in MATTERS_BY_ID:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Materia '{payload.materia_id}' no válida en el catálogo ecuatoriano.",
+        )
+    matter = get_matter_or_default(resolved_id)
+    case_id = str(uuid.uuid4())
+    caso = CasoUsuario(
+        id=case_id,
+        materia_id=matter.id,
+        canton=payload.canton.strip() or "Quito",
+        relato_original=payload.relato_hechos.strip(),
+        fechas_clave=payload.fechas_clave.strip(),
+        documentos_disponibles=payload.documentos_disponibles.strip(),
+        diagnostico_json="{}",
+        problema_juridico_editado="",
+        telemetria_json="{}",
+    )
+    db.add(caso)
+    db.commit()
+    return {"case_id": case_id, "materia_id": matter.id, "canton": caso.canton}
+
+
 @router.post("/diagnosticar", response_model=DiagnosisResponse)
 async def diagnosticar_caso(
     payload: DiagnosisRequest,
@@ -108,32 +138,51 @@ async def diagnosticar_caso(
             detail=f"Materia '{payload.materia_id}' no válida en el catálogo ecuatoriano.",
         )
 
+    existing_caso = None
+    dossier_context = ""
+    if payload.case_id:
+        existing_caso = db.query(CasoUsuario).filter(CasoUsuario.id == payload.case_id).first()
+        if existing_caso:
+            dossier_context = _build_dossier_context(existing_caso, db)
+
     normalized_payload = payload.model_copy(update={"materia_id": resolved_id})
     telemetry = CaseTelemetry()
     try:
         with telemetry.track_stage("capa_3_diagnostico"):
             diagnostico, provider_mode = await diagnosis_engine.generate_diagnosis(
-                normalized_payload, telemetry
+                normalized_payload, telemetry, dossier_summary=dossier_context
             )
     except GeminiExecutionError as exc:
         return _llm_error_response(exc)
 
-    case_id = str(uuid.uuid4())
     matter = get_matter_or_default(resolved_id)
 
-    caso = CasoUsuario(
-        id=case_id,
-        materia_id=matter.id,
-        canton=normalized_payload.canton,
-        relato_original=normalized_payload.relato_hechos,
-        fechas_clave=normalized_payload.fechas_clave,
-        documentos_disponibles=normalized_payload.documentos_disponibles,
-        diagnostico_json=diagnostico.model_dump_json(),
-        problema_juridico_editado=diagnostico.problema_juridico_principal,
-        telemetria_json=json.dumps(telemetry.to_dict(), ensure_ascii=False),
-    )
-    db.add(caso)
-    db.commit()
+    if existing_caso:
+        case_id = existing_caso.id
+        existing_caso.materia_id = matter.id
+        existing_caso.canton = normalized_payload.canton
+        existing_caso.relato_original = normalized_payload.relato_hechos
+        existing_caso.fechas_clave = normalized_payload.fechas_clave
+        existing_caso.documentos_disponibles = normalized_payload.documentos_disponibles
+        existing_caso.diagnostico_json = diagnostico.model_dump_json()
+        existing_caso.problema_juridico_editado = diagnostico.problema_juridico_principal
+        existing_caso.telemetria_json = json.dumps(telemetry.to_dict(), ensure_ascii=False)
+        db.commit()
+    else:
+        case_id = str(uuid.uuid4())
+        caso = CasoUsuario(
+            id=case_id,
+            materia_id=matter.id,
+            canton=normalized_payload.canton,
+            relato_original=normalized_payload.relato_hechos,
+            fechas_clave=normalized_payload.fechas_clave,
+            documentos_disponibles=normalized_payload.documentos_disponibles,
+            diagnostico_json=diagnostico.model_dump_json(),
+            problema_juridico_editado=diagnostico.problema_juridico_principal,
+            telemetria_json=json.dumps(telemetry.to_dict(), ensure_ascii=False),
+        )
+        db.add(caso)
+        db.commit()
 
     return DiagnosisResponse(
         case_id=case_id,

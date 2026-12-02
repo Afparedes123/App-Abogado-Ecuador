@@ -72,7 +72,7 @@ export function StrategyViewer({
     { key: "estrategia", label: `Estrategia ${result.postura}` },
     { key: "boveda", label: "Bóveda Documental (Capa 8)" },
     { key: "consultas", label: `Preguntas y Afinamiento (${refCount})` },
-    { key: "escritos", label: "Escritos Procesales (Capa 9)" },
+    { key: "escritos", label: "Generar Escrito Judicial / Fiscal" },
     { key: "auditoria", label: "Auditoría y Telemetría" },
   ];
 

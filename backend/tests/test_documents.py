@@ -196,3 +196,76 @@ def test_document_upload_rejects_invalid_extension():
         data={"origen": "PROPIO", "categoria_documental": "OTRO"},
     )
     assert bad.status_code == 400
+
+
+def test_draft_case_with_documents_feeds_initial_diagnosis():
+    # 1. Inicializar caso borrador desde Paso 2
+    draft_resp = client.post(
+        "/api/v1/casos/borrador",
+        json={
+            "materia_id": "transito",
+            "canton": "Quito",
+            "relato_hechos": "",
+        },
+    )
+    assert draft_resp.status_code == 200
+    draft_case_id = draft_resp.json()["case_id"]
+
+    # 2. Subir documento PROPIO y CONTRAPARTE antes de diagnosticar
+    propio_bytes = _build_docx_bytes(
+        paragraphs=[
+            "COMPROBANTE DE COMBUSTIBLE - REPOSICION DE GASTOS",
+            "Fecha: 10/05/2026. Monto: USD 45.00. Sin lucro.",
+        ]
+    )
+    up_p = client.post(
+        f"/api/v1/casos/{draft_case_id}/documentos",
+        files={
+            "file": (
+                "combustible_paso2.docx",
+                propio_bytes,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        },
+        data={"origen": "PROPIO", "categoria_documental": "PRUEBA_DOCUMENTAL"},
+    )
+    assert up_p.status_code == 200
+
+    contra_pdf = _build_digital_pdf_bytes(
+        [
+            "BOLETA DE CITACION ANT-2026-9999",
+            "Fecha infraccion: 12/05/2026 en Quito.",
+            "Supuesto cobro comercial de USD 180.00 sin titulo habilitante.",
+        ]
+    )
+    up_c = client.post(
+        f"/api/v1/casos/{draft_case_id}/documentos",
+        files={"file": ("boleta_paso2.pdf", contra_pdf, "application/pdf")},
+        data={"origen": "CONTRAPARTE", "categoria_documental": "BOLETA_O_PARTE"},
+    )
+    assert up_c.status_code == 200
+
+    # 3. Ejecutar diagnóstico inicial pasando case_id del borrador
+    diag_resp = client.post(
+        "/api/v1/casos/diagnosticar",
+        json={
+            "case_id": draft_case_id,
+            "materia_id": "transito",
+            "canton": "Quito",
+            "fechas_clave": "10/05/2026",
+            "relato_hechos": (
+                "Conductor detenido en Quito por presunta contravención de transporte sin título habilitante, "
+                "cuando trasladaba voluntarios sin fines de lucro."
+            ),
+        },
+    )
+    assert diag_resp.status_code == 200
+    data = diag_resp.json()
+    assert data["case_id"] == draft_case_id
+    assert "combustible_paso2.docx" in data["diagnostico"]["justificacion_materia"]
+    assert "Bóveda Documental" in " ".join(data["diagnostico"]["subproblemas_conexos"])
+
+    listed = client.get(f"/api/v1/casos/{draft_case_id}/documentos")
+    assert listed.status_code == 200
+    assert listed.json()["total_documentos"] == 2
+

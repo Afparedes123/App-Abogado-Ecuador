@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertCircle, RefreshCw, Scale } from "lucide-react";
 import {
   construirEstrategia,
+  crearCasoBorrador,
   diagnosticarCaso,
   fetchMaterias,
   rediagnosticarConDocumentos,
@@ -25,6 +26,8 @@ export default function HomePage() {
   const [strategy, setStrategy] = useState<StrategyResponse | null>(null);
   const [draftRelato, setDraftRelato] = useState("");
   const [draftCanton, setDraftCanton] = useState("Quito");
+  const [draftCaseId, setDraftCaseId] = useState<string | null>(null);
+  const draftPromiseRef = useRef<Promise<string> | null>(null);
 
   const [loadingMaterias, setLoadingMaterias] = useState(true);
   const [loadingDiagnosis, setLoadingDiagnosis] = useState(false);
@@ -47,7 +50,31 @@ export default function HomePage() {
     setDiagnosis(null);
     setStrategy(null);
     setDraftRelato("");
+    setDraftCaseId(null);
+    draftPromiseRef.current = null;
     setError(null);
+  };
+
+  const handleEnsureDraftCaseId = async (draftInfo: {
+    materia_id: string;
+    canton: string;
+    relato_hechos: string;
+    fechas_clave: string;
+    documentos_disponibles: string;
+  }): Promise<string> => {
+    if (draftCaseId) return draftCaseId;
+    if (draftPromiseRef.current) return draftPromiseRef.current;
+
+    const promise = crearCasoBorrador(draftInfo)
+      .then((res) => {
+        setDraftCaseId(res.case_id);
+        return res.case_id;
+      })
+      .finally(() => {
+        draftPromiseRef.current = null;
+      });
+    draftPromiseRef.current = promise;
+    return promise;
   };
 
   const handleDiagnose = async (payload: {
@@ -61,7 +88,10 @@ export default function HomePage() {
     setLoadingDiagnosis(true);
     setStrategy(null);
     try {
-      const res = await diagnosticarCaso(payload);
+      const res = await diagnosticarCaso({
+        ...payload,
+        case_id: draftCaseId || undefined,
+      });
       setDiagnosis(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error inesperado en diagnóstico.");
@@ -134,6 +164,8 @@ export default function HomePage() {
     setStrategy(null);
     setDraftRelato(contextText);
     setDraftCanton(canton || "Quito");
+    setDraftCaseId(null);
+    draftPromiseRef.current = null;
     setError(null);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -142,6 +174,8 @@ export default function HomePage() {
     setDiagnosis(null);
     setStrategy(null);
     setDraftRelato("");
+    setDraftCaseId(null);
+    draftPromiseRef.current = null;
     setError(null);
   };
 
@@ -202,6 +236,8 @@ export default function HomePage() {
             loading={loadingDiagnosis}
             initialRelato={draftRelato}
             initialCanton={draftCanton}
+            draftCaseId={draftCaseId}
+            onEnsureDraftCaseId={handleEnsureDraftCaseId}
             onSubmit={handleDiagnose}
           />
         )}
