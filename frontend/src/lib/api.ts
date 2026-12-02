@@ -425,6 +425,121 @@ export async function rediagnosticarConDocumentos(
   return res.json();
 }
 
+export interface PleadingTypeInfo {
+  tipo_escrito: string;
+  nombre: string;
+  descripcion: string;
+  fundamento_procesal: string;
+  recomendado: boolean;
+  secciones_obligatorias: string[];
+}
+
+export interface DatosPartesYAbogado {
+  nombre_compareciente?: string;
+  cedula_compareciente?: string;
+  domicilio_compareciente?: string;
+  correo_compareciente?: string;
+  nombre_contraparte?: string;
+  cedula_ruc_contraparte?: string;
+  direccion_citacion_contraparte?: string;
+  numero_proceso_satje?: string;
+  numero_ndd?: string;
+  numero_boleta?: string;
+  fecha_boleta?: string;
+  cuantia?: string;
+  nombre_abogado?: string;
+  matricula_abogado?: string;
+  casillero_judicial?: string;
+  correo_abogado?: string;
+}
+
+export interface PleadingOut {
+  id: string;
+  case_id: string;
+  tipo_escrito: string;
+  titulo: string;
+  contenido_markdown: string;
+  placeholders_pendientes: string[];
+  compliance_report: Record<string, unknown>;
+  model_used: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function fetchTiposEscrito(
+  materiaId: string,
+  postura?: PosturaLitigio
+): Promise<PleadingTypeInfo[]> {
+  const qs = new URLSearchParams({ materia_id: materiaId });
+  if (postura) qs.set("postura", postura);
+  const res = await fetch(`${API_BASE}/api/v1/escritos/tipos?${qs.toString()}`, {
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error("No se pudieron cargar los tipos de escrito compatibles.");
+  return res.json();
+}
+
+export async function fetchEscritosCaso(caseId: string): Promise<PleadingOut[]> {
+  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/escritos`, {
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error("No se pudieron cargar los escritos del caso.");
+  return res.json();
+}
+
+export async function generarEscritoProcesal(
+  caseId: string,
+  payload: {
+    tipo_escrito: string;
+    datos_partes_y_abogado?: DatosPartesYAbogado;
+    instrucciones_adicionales?: string;
+  }
+): Promise<PleadingOut> {
+  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/escritos/generar`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error_llm || err.detail || "No se pudo generar el escrito procesal.");
+  }
+  return res.json();
+}
+
+export async function actualizarEscritoProcesal(
+  caseId: string,
+  escritoId: string,
+  payload: { titulo?: string; contenido_markdown: string }
+): Promise<PleadingOut> {
+  const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/escritos/${escritoId}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error("No se pudieron guardar los cambios del escrito.");
+  return res.json();
+}
+
+export async function exportarEscritoDocx(
+  caseId: string,
+  escritoId: string
+): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}/api/v1/casos/${caseId}/escritos/${escritoId}/exportar-docx`
+  );
+  if (!res.ok) throw new Error("No se pudo exportar el escrito a Word.");
+  const blob = await res.blob();
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `escrito_${escritoId.slice(0, 8)}.docx`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
+}
+
 export async function exportarDocx(caseId: string): Promise<void> {
   const res = await fetch(`${API_BASE}/api/v1/casos/${caseId}/exportar-docx`);
   if (!res.ok) throw new Error("No se pudo exportar el documento Word.");

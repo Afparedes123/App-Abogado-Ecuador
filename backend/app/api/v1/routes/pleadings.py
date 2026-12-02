@@ -1,0 +1,259 @@
+import json
+import uuid
+from typing import List, Optional
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse, Response
+from sqlalchemy.orm import Session
+
+from app.core.telemetry import CaseTelemetry
+from app.db.models import CasoDocumento, CasoEscrito, CasoUsuario, get_db
+from app.domain.legal_catalog import get_matter_or_default, resolve_matter_id
+from app.domain.pleading_templates import TEMPLATES_BY_ID, suggest_pleading_types
+from app.schemas.pleadings import (
+    GeneratedPleadingStructure,
+    PleadingGenerateRequest,
+    PleadingOut,
+    PleadingTypeInfo,
+    PleadingUpdateRequest,
+)
+from app.schemas.strategy import VerifiedLegalResearchBundle
+from app.services.gemini_client import GeminiExecutionError
+from app.services.pleading_docx_exporter import build_pleading_docx
+from app.services.pleading_generator import (
+    PleadingGenerator,
+    _audit_pleading_compliance,
+    extract_placeholders,
+)
+
+router = APIRouter(tags=["Escritos Procesales (Capa 9)"])
+
+pleading_generator = PleadingGenerator()
+
+
+def _row_to_pleading_out(row: CasoEscrito, regimen_procesal: str = "") -> PleadingOut:
+    struct = GeneratedPleadingStructure.model_validate_json(row.contenido_json)
+    placeholders = json.loads(row.placeholders_pendientes_json or "[]")
+    compliance = _audit_pleading_compliance(
+        row.contenido_markdown,
+        tipo_escrito=row.tipo_escrito,
+        regimen_procesal=regimen_procesal,
+    )
+    return PleadingOut(
+        id=row.id,
+        case_id=row.case_id,
+        tipo_escrito=row.tipo_escrito,  # type: ignore[arg-type]
+        titulo=row.titulo,
+        contenido_markdown=row.contenido_markdown,
+        contenido_json=struct,
+        placeholders_pendientes=placeholders,
+        compliance_report=compliance,
+        model_used=row.model_used or "",
+        created_at=row.created_at.isoformat() if row.created_at else "",
+        updated_at=row.updated_at.isoformat() if row.updated_at else "",
+    )
+
+
+@router.get("/api/v1/escritos/tipos", response_model=List[PleadingTypeInfo])
+def listar_tipos_escrito(
+    materia_id: str = Query(..., description="ID de la materia jurídica"),
+    postura: Optional[str] = Query(default=None, description="ACCIONANTE o ACCIONADO"),
+) -> List[PleadingTypeInfo]:
+    resolved = resolve_matter_id(materia_id)
+    suggestions = suggest_pleading_types(resolved, postura=postura)
+    return [
+        PleadingTypeInfo(
+            tipo_escrito=tpl.tipo_escrito,
+            nombre=tpl.nombre,
+            descripcion=tpl.descripcion,
+            fundamento_procesal=tpl.fundamento_procesal,
+            recomendado=recomendado,
+            secciones_obligatorias=list(tpl.secciones_obligatorias),
+        )
+        for tpl, recomendado in suggestions
+    ]
+
+
+@router.post("/api/v1/casos/{case_id}/escritos/generar", response_model=PleadingOut)
+async def generar_escrito(
+    case_id: str,
+    payload: PleadingGenerateRequest,
+    db: Session = Depends(get_db),
+):
+    caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
+    if not caso:
+        raise HTTPException(status_code=404, detail="Caso no encontrado.")
+
+    matter = get_matter_or_default(caso.materia_id)
+    tpl = TEMPLATES_BY_ID.get(payload.tipo_escrito)
+    if not tpl:
+        raise HTTPException(status_code=400, detail="Tipo de escrito no válido.")
+
+    if matter.id not in tpl.materias_compatibles:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"El tipo de escrito '{tpl.tipo_escrito}' no es compatible con la materia '{matter.nombre}' "
+                f"(régimen {matter.regimen_procesal}). Consulta GET /api/v1/escritos/tipos?materia_id={matter.id}."
+            ),
+        )
+
+    bundle = (
+        VerifiedLegalResearchBundle.model_validate_json(caso.investigacion_json)
+        if caso.investigacion_json
+        else VerifiedLegalResearchBundle(materia_id=caso.materia_id)
+    )
+    estrategia = (
+        json.loads(caso.estrategia_json).get("estrategia", {})
+        if caso.estrategia_json
+        else {}
+    )
+    diagnostico = json.loads(caso.diagnostico_json) if caso.diagnostico_json else {}
+    refinamientos = json.loads(caso.refinamientos_json) if caso.refinamientos_json else []
+    cruce = json.loads(caso.cruce_expediente_json) if caso.cruce_expediente_json else None
+
+    doc_rows_orm = (
+        db.query(CasoDocumento)
+        .filter(CasoDocumento.case_id == caso.id)
+        .order_by(CasoDocumento.created_at.asc())
+        .all()
+    )
+    docs_rows = []
+    for d in doc_rows_orm:
+        ent = json.loads(d.entidades_extraidas_json or "{}")
+        if isinstance(ent, dict):
+            ent = {k: v for k, v in ent.items() if not k.startswith("_")}
+        docs_rows.append(
+            {
+                "id": d.id,
+                "nombre_archivo": d.nombre_archivo,
+                "origen": d.origen,
+                "categoria_documental": d.categoria_documental,
+                "resumen_probatorio": d.resumen_probatorio,
+                "entidades_extraidas": ent,
+            }
+        )
+
+    telemetry = CaseTelemetry()
+    try:
+        with telemetry.track_stage("capa_9_escrito_procesal"):
+            struct, markdown, placeholders, _compliance, model_used = await pleading_generator.generate_pleading(
+                materia_id=caso.materia_id,
+                canton=caso.canton,
+                postura=caso.postura or ("ACCIONADO" if "CONTESTACION" in tpl.tipo_escrito or "IMPUGNACION" in tpl.tipo_escrito else "ACCIONANTE"),
+                relato_hechos=caso.relato_original,
+                fechas_clave=caso.fechas_clave,
+                problema_juridico=caso.problema_juridico_editado,
+                diagnostico=diagnostico,
+                bundle=bundle,
+                estrategia=estrategia,
+                refinamientos=refinamientos,
+                docs_rows=docs_rows,
+                cruce_expediente=cruce,
+                request=payload,
+                telemetry=telemetry,
+            )
+    except GeminiExecutionError as exc:
+        return JSONResponse(
+            status_code=exc.http_status,
+            content={
+                "detail": f"Error en motor Gemini ({exc.stage}, modelo {exc.model}): {exc.message}",
+                "error_llm": exc.message,
+                "stage": exc.stage,
+                "model": exc.model,
+            },
+        )
+
+    escrito_id = str(uuid.uuid4())
+    row = CasoEscrito(
+        id=escrito_id,
+        case_id=caso.id,
+        tipo_escrito=payload.tipo_escrito,
+        titulo=struct.titulo_documento[:250],
+        contenido_markdown=markdown,
+        contenido_json=struct.model_dump_json(),
+        placeholders_pendientes_json=json.dumps(placeholders, ensure_ascii=False),
+        model_used=model_used,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+
+    return _row_to_pleading_out(row, regimen_procesal=matter.regimen_procesal)
+
+
+@router.get("/api/v1/casos/{case_id}/escritos", response_model=List[PleadingOut])
+def listar_escritos_caso(
+    case_id: str,
+    db: Session = Depends(get_db),
+) -> List[PleadingOut]:
+    caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
+    if not caso:
+        raise HTTPException(status_code=404, detail="Caso no encontrado.")
+
+    matter = get_matter_or_default(caso.materia_id)
+    rows = (
+        db.query(CasoEscrito)
+        .filter(CasoEscrito.case_id == case_id)
+        .order_by(CasoEscrito.created_at.desc())
+        .all()
+    )
+    return [_row_to_pleading_out(r, regimen_procesal=matter.regimen_procesal) for r in rows]
+
+
+@router.put("/api/v1/casos/{case_id}/escritos/{escrito_id}", response_model=PleadingOut)
+def actualizar_escrito(
+    case_id: str,
+    escrito_id: str,
+    payload: PleadingUpdateRequest,
+    db: Session = Depends(get_db),
+) -> PleadingOut:
+    caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
+    if not caso:
+        raise HTTPException(status_code=404, detail="Caso no encontrado.")
+
+    row = (
+        db.query(CasoEscrito)
+        .filter(CasoEscrito.id == escrito_id, CasoEscrito.case_id == case_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Escrito no encontrado.")
+
+    if payload.titulo:
+        row.titulo = payload.titulo.strip()[:250]
+    row.contenido_markdown = payload.contenido_markdown
+    row.placeholders_pendientes_json = json.dumps(
+        extract_placeholders(payload.contenido_markdown), ensure_ascii=False
+    )
+    db.commit()
+    db.refresh(row)
+
+    matter = get_matter_or_default(caso.materia_id)
+    return _row_to_pleading_out(row, regimen_procesal=matter.regimen_procesal)
+
+
+@router.get("/api/v1/casos/{case_id}/escritos/{escrito_id}/exportar-docx")
+def exportar_escrito_docx(
+    case_id: str,
+    escrito_id: str,
+    db: Session = Depends(get_db),
+) -> Response:
+    row = (
+        db.query(CasoEscrito)
+        .filter(CasoEscrito.id == escrito_id, CasoEscrito.case_id == case_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Escrito no encontrado.")
+
+    struct = GeneratedPleadingStructure.model_validate_json(row.contenido_json)
+    docx_bytes = build_pleading_docx(
+        structure=struct,
+        markdown_text=row.contenido_markdown,
+    )
+    filename = f"escrito_{row.tipo_escrito.lower()}_{row.id[:8]}.docx"
+    return Response(
+        content=docx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

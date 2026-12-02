@@ -14,6 +14,7 @@ import {
 import { exportarDocx, type RefinementItem, type StrategyResponse } from "@/lib/api";
 import { CaseRefinementChat } from "@/components/CaseRefinementChat";
 import { CaseDocumentsVault } from "@/components/CaseDocumentsVault";
+import { CasePleadingsGenerator } from "@/components/CasePleadingsGenerator";
 
 interface StrategyViewerProps {
   result: StrategyResponse;
@@ -32,6 +33,7 @@ type TabKey =
   | "estrategia"
   | "boveda"
   | "consultas"
+  | "escritos"
   | "auditoria";
 
 export function StrategyViewer({
@@ -70,6 +72,7 @@ export function StrategyViewer({
     { key: "estrategia", label: `Estrategia ${result.postura}` },
     { key: "boveda", label: "Bóveda Documental (Capa 8)" },
     { key: "consultas", label: `Preguntas y Afinamiento (${refCount})` },
+    { key: "escritos", label: "Escritos Procesales (Capa 9)" },
     { key: "auditoria", label: "Auditoría y Telemetría" },
   ];
 
@@ -424,6 +427,14 @@ export function StrategyViewer({
             refinamientos={result.refinamientos || []}
             onRefinementAdded={onRefinementApplied}
             onRedirectMatter={onRedirectMatter}
+          />
+        )}
+
+        {activeTab === "escritos" && (
+          <CasePleadingsGenerator
+            caseId={result.case_id}
+            materiaId={result.materia_id}
+            postura={result.postura}
           />
         )}
 

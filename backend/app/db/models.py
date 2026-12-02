@@ -98,6 +98,26 @@ class CasoDocumento(Base):
     created_at = Column(DateTime, nullable=False, default=utc_now)
 
 
+class CasoEscrito(Base):
+    __tablename__ = "caso_escritos"
+
+    id = Column(String(64), primary_key=True, index=True)
+    case_id = Column(
+        String(64),
+        ForeignKey("casos_usuarios.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    tipo_escrito = Column(String(64), nullable=False)
+    titulo = Column(String(255), nullable=False)
+    contenido_markdown = Column(Text, nullable=False)
+    contenido_json = Column(Text, nullable=False)
+    placeholders_pendientes_json = Column(Text, nullable=False, default="[]")
+    model_used = Column(String(64), nullable=False, default="")
+    created_at = Column(DateTime, nullable=False, default=utc_now)
+    updated_at = Column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)
+
+
 def get_db() -> Generator[Session, None, None]:
     db = SessionLocal()
     try:

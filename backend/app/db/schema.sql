@@ -76,3 +76,19 @@ CREATE TABLE IF NOT EXISTS caso_documentos (
 );
 
 CREATE INDEX IF NOT EXISTS idx_caso_documentos_case_id ON caso_documentos(case_id);
+
+CREATE TABLE IF NOT EXISTS caso_escritos (
+    id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL,
+    tipo_escrito TEXT NOT NULL,
+    titulo TEXT NOT NULL,
+    contenido_markdown TEXT NOT NULL,
+    contenido_json TEXT NOT NULL,
+    placeholders_pendientes_json TEXT DEFAULT '[]',
+    model_used TEXT DEFAULT '',
+    created_at TIMESTAMP NOT NULL,
+    updated_at TIMESTAMP NOT NULL,
+    FOREIGN KEY (case_id) REFERENCES casos_usuarios(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_caso_escritos_case_id ON caso_escritos(case_id);
