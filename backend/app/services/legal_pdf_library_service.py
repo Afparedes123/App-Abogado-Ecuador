@@ -63,13 +63,72 @@ HIGH_REFORM_SLUGS = {
     "ley-companias",
 }
 
+MAJOR_CODIFIED_MIN_PAGES: Dict[str, int] = {
+    "coip": 60,
+    "cogep": 35,
+    "codigo-civil": 70,
+    "cre": 30,
+    "cootad": 50,
+    "codigo-trabajo": 25,
+    "cona": 25,
+    "coa": 25,
+    "lottstv": 20,
+    "losep": 20,
+    "logjcc": 15,
+    "codigo-comercio": 25,
+    "ley-companias": 25,
+}
+
 BLOCKED_EXPANDED_DOMAINS = (
     "scribd.com",
     "studocu.com",
     "coursehero.com",
     "wikipedia.org",
     "slideshare.net",
+    "scielo.",
+    "redalyc.org",
+    "dialnet.unirioja",
+    "dspace.",
+    "repositorio.",
 )
+
+NON_STATUTE_URL_TITLE_MARKERS = (
+    "revista",
+    "journal",
+    "tesis",
+    "monograf",
+    "ensayo",
+    "articulo-cientifico",
+    "boletin",
+    "gaceta",
+    "proyecto-de-ley",
+    "proyecto de ley",
+    "proyecto_de_ley",
+    "proyecto reformatorio",
+    "proyecto-reformatorio",
+    "anteproyecto",
+    "primer-debate",
+    "segundo-debate",
+    "primer debate",
+    "segundo debate",
+    "exposicion-de-motivos",
+    "exposicion de motivos",
+    "ley-organica-reformatoria",
+    "ley organica reformatoria",
+    "ley-reformatoria",
+    "ley reformatoria a",
+    "sentencia",
+    "dictamen",
+    "resolucion-cnj",
+)
+
+
+def _is_non_statute_hit(url: str, title: str, slug: str = "") -> bool:
+    """Detecta rápidamente por URL o título si el candidato es una revista, tesis, sentencia o proyecto de ley."""
+    if slug.startswith("ley-reformatoria"):
+        return False
+    blob = _strip_accents(f"{url} {title}").lower()
+    return any(marker in blob for marker in NON_STATUTE_URL_TITLE_MARKERS)
 
 MONTHS_ES: Dict[str, int] = {
     "enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6,
@@ -262,8 +321,9 @@ def validate_real_ecuadorian_pdf(
     resolved: ResolvedCodeQuery,
     min_pages: int = 3,
     cand_url: str = "",
+    min_distinct_articles: int = 1,
 ) -> ValidatedPdfResult:
-    """Valida %PDF-, PyMuPDF >= min_pages, texto interno ecuatoriano y extrae última reforma."""
+    """Valida %PDF-, PyMuPDF >= min_pages, cuerpo legal codificado ecuatoriano (no revista ni proyecto) y fecha de reforma."""
     if not pdf_bytes or not pdf_bytes.lstrip().startswith(b"%PDF-"):
         raise ValueError("El archivo descargado no comienza con cabecera %PDF- válida (posible HTML/error).")
 
@@ -278,7 +338,7 @@ def validate_real_ecuadorian_pdf(
             raise ValueError(f"PDF rechazado: solo tiene {total_pages} páginas (mínimo {min_pages}).")
 
         first_chunks: List[str] = []
-        for idx in range(min(3, total_pages)):
+        for idx in range(min(4, total_pages)):
             txt = doc[idx].get_text("text") or ""
             if txt.strip():
                 first_chunks.append(txt)
@@ -287,6 +347,61 @@ def validate_real_ecuadorian_pdf(
         if len(head_norm.strip()) < 80:
             raise ValueError("El PDF no contiene texto legible en las primeras páginas (o es imagen vacía).")
 
+        # 1. Rechazo estricto de revistas jurídicas, tesis, artículos académicos o sentencias
+        journal_markers = (
+            "revista juridica",
+            "revista de derecho",
+            "revista ecuatoriana",
+            "articulo cientifico",
+            "issn",
+            "doi:",
+            "palabras clave:",
+            "keywords:",
+            "abstract",
+            "resumen:",
+            "tesis previa",
+            "trabajo de titulacion",
+            "facultad de jurisprudencia",
+            "monografia",
+            "boletin jurisprudencial",
+        )
+        for jm in journal_markers:
+            if jm in head_norm[:3200]:
+                raise ValueError(
+                    f"PDF rechazado: corresponde a revista jurídica o publicación académica ('{jm}'), no al cuerpo legal."
+                )
+
+        # 2. Rechazo estricto de proyectos de ley, informes legislativos y reformas sueltas
+        cover_norm = head_norm[:2200]
+        draft_markers = (
+            "proyecto de ley",
+            "proyecto de codigo",
+            "proyecto reformatorio",
+            "exposicion de motivos",
+            "informe para primer debate",
+            "informe para segundo debate",
+            "asambleista proponente",
+            "anteproyecto",
+        )
+        for dm in draft_markers:
+            if dm in cover_norm:
+                raise ValueError(
+                    f"PDF rechazado: corresponde a un proyecto de ley o informe de debate ('{dm}'), no a la norma codificada."
+                )
+
+        if not resolved.slug.startswith("ley-reformatoria"):
+            # Si la portada abre declarando "LEY ORGÁNICA REFORMATORIA A...", es una reforma parcial, no el código completo
+            first_800 = head_norm[:900]
+            if re.search(r"ley\s+(?:org[áa]nica\s+)?reformatoria\s+(?:a|al|de)\b", first_800):
+                raise ValueError(
+                    "PDF rechazado: corresponde a una ley reformatoria parcial y no al texto codificado integral."
+                )
+
+        # Rechazar sentencias sueltas cuando se pide un código o ley
+        if re.search(r"^\s*(?:sentencia|dictamen)\s+no\.?\s*\d+", head_norm[:500]):
+            raise ValueError("PDF rechazado: corresponde a una sentencia judicial y no al cuerpo legal solicitado.")
+
+        # 3. Verificación de país (República del Ecuador)
         has_ec_anchor = any(
             k in head_norm
             for k in (
@@ -305,6 +420,7 @@ def validate_real_ecuadorian_pdf(
                     raise ValueError(f"PDF rechazado por corresponder a legislación extranjera ({f_marker}).")
             raise ValueError("PDF rechazado: no contiene mención verificable a República del Ecuador / Registro Oficial.")
 
+        # 4. Coincidencia con el título del cuerpo legal
         required_terms = [t for t in resolved.terminos_validacion_titulo if len(t) >= 3]
         sigla_norm = _strip_accents(resolved.sigla).lower()
         matched_terms = sum(1 for t in required_terms if _strip_accents(t).lower() in head_norm)
@@ -312,6 +428,20 @@ def validate_real_ecuadorian_pdf(
         if matched_terms == 0 and not sigla_hit:
             raise ValueError(
                 f"El contenido de las primeras páginas no corresponde a '{resolved.nombre_oficial}'."
+            )
+
+        # 5. Verificación positiva de estructura codificada (articulado real)
+        sample_indices = list(
+            dict.fromkeys([*range(min(10, total_pages)), total_pages // 2, min(total_pages - 1, total_pages // 2 + 1)])
+        )
+        sample_text = "\n".join((doc[i].get_text("text") or "") for i in sample_indices)
+        art_nums = {
+            m.group(1)
+            for m in re.finditer(r"\bArt(?:[íi]culo|\.)\s*\.?\s*(\d+)\b", sample_text, re.IGNORECASE)
+        }
+        if len(art_nums) < min_distinct_articles:
+            raise ValueError(
+                f"PDF rechazado: carece de articulado codificado suficiente ({len(art_nums)} artículos detectados, mínimo {min_distinct_articles})."
             )
 
         fecha_pdf, ultima_reforma = extract_latest_reform_date(doc)
@@ -469,6 +599,9 @@ class LegalPdfLibraryService:
         dl_results = await asyncio.gather(*dl_tasks, return_exceptions=True)
 
         valids: List[ValidatedPdfResult] = []
+        strict_live_mode = self._custom_download_fn is None
+        min_pages_req = MAJOR_CODIFIED_MIN_PAGES.get(resolved.slug, 8) if strict_live_mode else 3
+        min_arts_req = 6 if strict_live_mode else 1
         for hit, dl in zip(selected, dl_results):
             if isinstance(dl, Exception):
                 continue
@@ -477,7 +610,13 @@ class LegalPdfLibraryService:
             if not raw_bytes:
                 continue
             try:
-                val = validate_real_ecuadorian_pdf(raw_bytes, resolved, min_pages=3, cand_url=cand_url)
+                val = validate_real_ecuadorian_pdf(
+                    raw_bytes,
+                    resolved,
+                    min_pages=min_pages_req,
+                    cand_url=cand_url,
+                    min_distinct_articles=min_arts_req,
+                )
                 valids.append(val)
             except ValueError as val_exc:
                 logger.info("Candidato PDF descartado en torneo (%s): %s", cand_url, val_exc)
@@ -609,7 +748,20 @@ class LegalPdfLibraryService:
             local_path = Path(cached.ruta_pdf_local)
             cached_date = cached.fecha_ultima_reforma_pdf
             cache_not_obsolete = not (is_high_reform and cached_date and cached_date < obsolete_cutoff)
-            if local_path.exists() and local_path.stat().st_size > 1024 and cached.expira_en > now and cache_not_obsolete:
+            cache_is_statute = not _is_non_statute_hit(
+                cached.url_pdf_oficial, cached.ultima_reforma_detectada, resolved.slug
+            )
+            min_live_pages = MAJOR_CODIFIED_MIN_PAGES.get(resolved.slug, 3)
+            if "OFFLINE" not in (cached.estado_vigencia or "") and self._custom_download_fn is None:
+                if cached.total_paginas < min_live_pages:
+                    cache_is_statute = False
+            if (
+                local_path.exists()
+                and local_path.stat().st_size > 1024
+                and cached.expira_en > now
+                and cache_not_obsolete
+                and cache_is_statute
+            ):
                 alerta_obj = None
                 if cached.alerta_reforma_json:
                     try:
@@ -656,12 +808,12 @@ class LegalPdfLibraryService:
 
         if has_live_or_mock:
             queries_r1 = [
-                f'"{resolved.nombre_oficial}" "{resolved.sigla}" Ecuador "Última modificación" OR "Última reforma" {current_year} OR {prev_year} filetype:pdf',
-                f'"{resolved.nombre_oficial}" Ecuador codificado actualizado {current_year} OR {prev_year} pdf',
-                f'site:registroficial.gob.ec OR site:asambleanacional.gob.ec OR site:funcionjudicial.gob.ec OR site:cortenacional.gob.ec OR site:defensa.gob.ec OR site:oas.org "{resolved.nombre_oficial}" pdf',
+                f'"{resolved.nombre_oficial}" "{resolved.sigla}" "Estado: Vigente" "Última modificación" Ecuador filetype:pdf -proyecto -revista -tesis',
+                f'"{resolved.nombre_oficial}" "LEXIS" OR "Silec" "Art. 1" {current_year} OR {prev_year} filetype:pdf -proyecto -revista',
+                f'site:gob.ec OR site:lexis.com.ec OR site:funcionjudicial.gob.ec OR site:cortenacional.gob.ec OR site:defensa.gob.ec "{resolved.nombre_oficial}" "Art. 1" vigente filetype:pdf -proyecto -reformatoria',
             ]
             r1_results = await asyncio.gather(
-                *[asyncio.to_thread(self._tavily_search, q, ECUADOR_PDF_DOMAINS, 5) for q in queries_r1],
+                *[asyncio.to_thread(self._tavily_search, q, ECUADOR_PDF_DOMAINS, 6) for q in queries_r1],
                 return_exceptions=True,
             )
 
@@ -672,13 +824,20 @@ class LegalPdfLibraryService:
                     continue
                 for item in res:
                     u = str(item.get("url") or "").strip()
-                    if u and u not in seen_urls and _is_trusted_ecuador_pdf_url(u, allow_expanded=False):
+                    title_txt = str(item.get("title") or "").strip()
+                    if (
+                        u
+                        and u not in seen_urls
+                        and _is_trusted_ecuador_pdf_url(u, allow_expanded=False)
+                        and not _is_non_statute_hit(u, title_txt, resolved.slug)
+                    ):
                         seen_urls.add(u)
                         r1_hits.append(item)
 
             r1_hits.sort(
                 key=lambda h: (
                     0 if str(h.get("url", "")).lower().split("?")[0].endswith(".pdf") else 1,
+                    0 if any(dom in _domain_of(str(h.get("url", ""))) for dom in ("lexis.com.ec", "defensa.gob.ec", "cortenacional.gob.ec", "funcionjudicial.gob.ec")) else 1,
                     0 if ".gob.ec" in _domain_of(str(h.get("url", ""))) else 1,
                 )
             )
@@ -698,11 +857,11 @@ class LegalPdfLibraryService:
             # Ronda ampliada sin restricción de dominio si todos los de Ronda 1 eran obsoletos o vacíos
             if not fresh_candidates:
                 queries_r2 = [
-                    f'"{resolved.nombre_oficial}" "{resolved.sigla}" Ecuador "Última modificación" {current_year} OR {prev_year} filetype:pdf',
-                    f'"{resolved.nombre_oficial}" Ecuador texto actualizado {current_year} {prev_year} pdf',
+                    f'"{resolved.nombre_oficial}" "{resolved.sigla}" "Estado: Vigente" "Última modificación" {current_year} OR {prev_year} filetype:pdf -proyecto -revista -tesis',
+                    f'"{resolved.nombre_oficial}" "Art. 1.-" "Registro Oficial" {current_year} OR {prev_year} OR {current_year - 2} filetype:pdf -proyecto -revista',
                 ]
                 r2_results = await asyncio.gather(
-                    *[asyncio.to_thread(self._tavily_search, q, [], 5) for q in queries_r2],
+                    *[asyncio.to_thread(self._tavily_search, q, [], 6) for q in queries_r2],
                     return_exceptions=True,
                 )
                 r2_hits: List[Dict[str, Any]] = []
@@ -711,7 +870,13 @@ class LegalPdfLibraryService:
                         continue
                     for item in res:
                         u = str(item.get("url") or "").strip()
-                        if u and u not in seen_urls and _is_trusted_ecuador_pdf_url(u, allow_expanded=True):
+                        title_txt = str(item.get("title") or "").strip()
+                        if (
+                            u
+                            and u not in seen_urls
+                            and _is_trusted_ecuador_pdf_url(u, allow_expanded=True)
+                            and not _is_non_statute_hit(u, title_txt, resolved.slug)
+                        ):
                             seen_urls.add(u)
                             r2_hits.append(item)
 
@@ -729,8 +894,17 @@ class LegalPdfLibraryService:
 
             # Regla de selección estricta: ordenar de mayor a menor fecha_ultima_reforma
             pool = fresh_candidates
-            if not pool and older_candidates and not is_high_reform:
-                pool = older_candidates
+            used_older_codified = False
+            if not pool and older_candidates:
+                if not is_high_reform:
+                    pool = older_candidates
+                elif self._custom_tavily_fn is None:
+                    # En producción en vivo: si el cuerpo legal codificado auténtico (>= 2022) existe aunque sea anterior a cutoff,
+                    # servirlo con radar de reformas en lugar de devolver error (rechazando siempre <= 2021).
+                    recent_older = [v for v in older_candidates if v.fecha_pdf and v.fecha_pdf >= date(2022, 1, 1)]
+                    if recent_older:
+                        pool = recent_older
+                        used_older_codified = True
 
             if pool:
                 pool.sort(
@@ -746,7 +920,11 @@ class LegalPdfLibraryService:
                 reformas_posteriores, ro_alert = await self._run_posterior_reforms_radar(
                     resolved, winner.fecha_pdf
                 )
-                estado_vigencia = "VIGENTE"
+                estado_vigencia = (
+                    "VIGENTE CON REFORMAS POSTERIORES (VER RADAR)"
+                    if (used_older_codified or reformas_posteriores)
+                    else "VIGENTE"
+                )
             else:
                 if self._custom_tavily_fn is not None or self.settings.SEARCH_PROVIDER.lower() != "fallback":
                     if obsoletos_descartados > 0 and is_high_reform:
@@ -755,7 +933,7 @@ class LegalPdfLibraryService:
                             f"(anteriores a {obsolete_cutoff.year}). Usa la búsqueda directa en Registro Oficial."
                         )
                     raise RuntimeError(
-                        f"No se pudo descargar ni validar un PDF oficial vigente para '{resolved.nombre_oficial}'."
+                        f"No se pudo descargar ni validar un PDF codificado vigente (excluyendo revistas y proyectos de ley) para '{resolved.nombre_oficial}'."
                     )
 
         # 3. Modo fallback offline explícito (tests sin Tavily live)

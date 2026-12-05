@@ -321,3 +321,86 @@ def test_tournament_selects_newest_pdf_discards_2019_obsolete_and_runs_cce_ro_ra
     finally:
         db.close()
 
+
+def test_rejects_law_journals_and_draft_bills_in_favor_of_real_codified_statute():
+    init_db()
+    db = SessionLocal()
+    try:
+        db.query(NormativaPdfCache).filter(NormativaPdfCache.slug == "coip").delete()
+        db.query(NormativaPdfCache).filter(NormativaPdfCache.slug == "cogep").delete()
+        db.commit()
+
+        revista_coip_2026 = _make_custom_dated_pdf(
+            "Revista Jurídica de Derecho Penal Ecuatoriano — Análisis del COIP",
+            "ISSN: 1390-7789 | Palabras clave: COIP, tipicidad | Fecha: 10 de febrero de 2026",
+            extra_last_page="Conclusiones académicas de la revista.",
+        )
+        proyecto_cogep_2025 = _make_custom_dated_pdf(
+            "Proyecto de Ley Orgánica Reformatoria al Código Orgánico General de Procesos (COGEP)",
+            "Informe para primer debate — Exposición de motivos | 14 de noviembre de 2025",
+            extra_last_page="Asambleísta proponente.",
+        )
+        reforma_parcial_coip = _make_custom_dated_pdf(
+            "Ley Orgánica Reformatoria al Código Orgánico Integral Penal",
+            "Registro Oficial Suplemento | 02 de agosto de 2025",
+        )
+        real_coip_2025 = _make_custom_dated_pdf(
+            "Código Orgánico Integral Penal (COIP)",
+            "Estado: Vigente | Última modificación: 22-dic-2025",
+        )
+
+        # 1. Validador directo debe rechazar revista, proyecto de ley y ley reformatoria parcial
+        resolved_coip = resolve_code_query("COIP")
+        resolved_cogep = resolve_code_query("COGEP")
+
+        for bad_bytes, spec in (
+            (revista_coip_2026, resolved_coip),
+            (proyecto_cogep_2025, resolved_cogep),
+            (reforma_parcial_coip, resolved_coip),
+        ):
+            try:
+                validate_real_ecuadorian_pdf(bad_bytes, spec)
+                assert False, f"Debió rechazar PDF no codificado para {spec.sigla}"
+            except ValueError:
+                pass
+
+        # 2. En torneo, aunque aparezcan primero URLs de revistas/proyectos (incluso en dominios gob.ec), gana el código real
+        def fake_tavily(query: str, domains: List[str], max_results: int) -> List[Dict[str, Any]]:
+            if list(domains) in (["registroficial.gob.ec"], ["corteconstitucional.gob.ec"]):
+                return []
+            return [
+                {
+                    "url": "https://www.gob.ec/revista-juridica-analisis-coip.pdf",
+                    "title": "Revista Jurídica análisis del COIP 2026",
+                },
+                {
+                    "url": "https://www.asambleanacional.gob.ec/proyecto-de-ley-reformatoria-coip.pdf",
+                    "title": "Proyecto de Ley Orgánica Reformatoria al COIP",
+                },
+                {
+                    # URL engañosa sin palabra "revista" ni "proyecto", pero el PDF interno sí es revista jurídica -> rechazado al abrir PyMuPDF!
+                    "url": "https://www.funcionjudicial.gob.ec/documento-academico-coip-2026.pdf",
+                    "title": "Documento COIP 2026",
+                },
+                {
+                    "url": "https://www.defensa.gob.ec/codigo-organico-integral-penal-vigente.pdf",
+                    "title": "Código Orgánico Integral Penal COIP Estado Vigente",
+                },
+            ]
+
+        def fake_download(url: str) -> Tuple[bytes, str]:
+            if "documento-academico" in url or "revista" in url:
+                return revista_coip_2026, url
+            if "proyecto" in url:
+                return proyecto_cogep_2025, url
+            return real_coip_2025, url
+
+        svc = LegalPdfLibraryService(tavily_search_fn=fake_tavily, download_bytes_fn=fake_download)
+        res = asyncio.run(svc.resolve_and_fetch_updated_pdf(db, "COIP", force_refresh=True))
+
+        assert "codigo-organico-integral-penal-vigente.pdf" in res.url_pdf_oficial
+        assert res.fecha_ultima_reforma_pdf == "2025-12-22"
+    finally:
+        db.close()
+
+
