@@ -69,6 +69,7 @@ class CasoUsuario(Base):
     estrategia_json = Column(Text, nullable=False, default="")
     refinamientos_json = Column(Text, nullable=False, default="")
     cruce_expediente_json = Column(Text, nullable=False, default="")
+    dossier_consolidado_json = Column(Text, nullable=False, default="")
     telemetria_json = Column(Text, nullable=False, default="")
     created_at = Column(DateTime, nullable=False, default=utc_now)
     updated_at = Column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)

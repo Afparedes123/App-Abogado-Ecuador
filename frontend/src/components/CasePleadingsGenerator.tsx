@@ -19,9 +19,11 @@ import {
 import {
   actualizarEscritoProcesal,
   exportarEscritoDocx,
+  fetchDossierConsolidado,
   fetchEscritosCaso,
   fetchTiposEscrito,
   generarEscritoProcesal,
+  type ConsolidatedDossierData,
   type DatosPartesYAbogado,
   type PleadingOut,
   type PleadingTypeInfo,
@@ -59,6 +61,7 @@ export function CasePleadingsGenerator({
   const [showDatosOpcionales, setShowDatosOpcionales] = useState(false);
 
   const [loadingTipos, setLoadingTipos] = useState(true);
+  const [autoFilledDossier, setAutoFilledDossier] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -102,6 +105,48 @@ export function CasePleadingsGenerator({
           setActiveEscrito(list[0]);
           setEditedMarkdown(list[0].contenido_markdown);
         }
+      })
+      .catch(() => {});
+
+    fetchDossierConsolidado(caseId)
+      .then((dc: ConsolidatedDossierData) => {
+        const actor = dc.datos_accionante_o_actor || {};
+        const demandado = dc.datos_accionado_o_demandado || {};
+        const proc = dc.datos_proceso || {};
+        const comp =
+          postura === "ACCIONADO" && !actor.nombres_completos && demandado.nombres_completos
+            ? demandado
+            : actor;
+        const contra = comp === actor ? demandado : actor;
+
+        const hasAny = Boolean(
+          comp.nombres_completos ||
+            comp.cedula_o_ruc ||
+            contra.nombres_completos ||
+            proc.numero_proceso_satje ||
+            proc.numero_boleta_o_acto ||
+            proc.cuantia_estimada
+        );
+        if (!hasAny) return;
+        setAutoFilledDossier(true);
+        setDatos((prev) => ({
+          ...prev,
+          nombre_compareciente: prev.nombre_compareciente || comp.nombres_completos || "",
+          cedula_compareciente: prev.cedula_compareciente || comp.cedula_o_ruc || "",
+          domicilio_compareciente: prev.domicilio_compareciente || comp.direccion_domicilio || "",
+          correo_compareciente: prev.correo_compareciente || comp.correo_electronico || "",
+          nombre_contraparte: prev.nombre_contraparte || contra.nombres_completos || "",
+          cedula_ruc_contraparte: prev.cedula_ruc_contraparte || contra.cedula_o_ruc || "",
+          direccion_citacion_contraparte:
+            prev.direccion_citacion_contraparte ||
+            demandado.lugar_citacion_o_notificacion ||
+            contra.direccion_domicilio ||
+            "",
+          numero_proceso_satje: prev.numero_proceso_satje || proc.numero_proceso_satje || "",
+          numero_ndd: prev.numero_ndd || proc.numero_ndd_fiscalia || "",
+          numero_boleta: prev.numero_boleta || proc.numero_boleta_o_acto || "",
+          cuantia: prev.cuantia || proc.cuantia_estimada || "",
+        }));
       })
       .catch(() => {});
   }, [caseId, materiaId, postura]);
@@ -334,9 +379,16 @@ export function CasePleadingsGenerator({
             </div>
 
             <div className="border-t border-slate-100 pt-3">
-              <p className="mb-2 text-xs font-semibold text-slate-900">
-                Identificación de Partes y Proceso
-              </p>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-900">
+                  Identificación de Partes y Proceso
+                </p>
+                {autoFilledDossier && (
+                  <span className="rounded bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-700">
+                    Auto-llenado desde adjuntos (Capa 11)
+                  </span>
+                )}
+              </div>
               <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
                 <input
                   type="text"

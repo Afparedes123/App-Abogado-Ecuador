@@ -182,7 +182,8 @@ def test_generate_demanda_cogep_edit_and_docx():
 
 def test_rehydrate_lost_case_and_generate_pleading_and_docx():
     # Simula un case_id que el frontend mantiene tras un reinicio/redeploy de Render Free Tier
-    lost_case_id = "deadbeef-1111-2222-3333-444455556666"
+    import uuid
+    lost_case_id = f"rehyd-{uuid.uuid4()}"
     rehyd = client.post(
         "/api/v1/casos/rehidratar",
         json={

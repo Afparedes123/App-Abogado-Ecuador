@@ -501,16 +501,84 @@ export interface DossierCrossExamination {
   model_used: string;
 }
 
+export interface ParteProcesalData {
+  nombres_completos?: string | null;
+  cedula_o_ruc?: string | null;
+  estado_civil?: string | null;
+  edad_o_fecha_nacimiento?: string | null;
+  profesion_ocupacion?: string | null;
+  direccion_domicilio?: string | null;
+  correo_electronico?: string | null;
+  telefono?: string | null;
+  calidad_comparecencia?: string | null;
+  fuente_documento?: string | null;
+}
+
+export interface ParteAccionadaData extends ParteProcesalData {
+  lugar_citacion_o_notificacion?: string | null;
+  representante_legal?: string | null;
+}
+
+export interface DatosProcesoDossier {
+  numero_proceso_satje?: string | null;
+  numero_ndd_fiscalia?: string | null;
+  numero_boleta_o_acto?: string | null;
+  unidad_judicial_o_fiscalia?: string | null;
+  juez_o_fiscal?: string | null;
+  canton?: string | null;
+  provincia?: string | null;
+  cuantia_estimada?: string | null;
+  fuente_documento?: string | null;
+}
+
+export interface EventoLineaTiempo {
+  fecha_exacta: string;
+  hora?: string | null;
+  hecho_verificado: string;
+  participantes: string[];
+  documento_respaldo: string;
+  relevancia_juridica: string;
+}
+
+export interface PruebaCatalogoItem {
+  numero_anexo: number;
+  nombre_archivo: string;
+  origen: string;
+  tipo_prueba: string;
+  fecha_documento?: string | null;
+  que_prueba_especificamente: string;
+  fundamento_admisibilidad: string;
+}
+
+export interface AnalisisTecnicoDocumental {
+  fortalezas_probatorias: string[];
+  debilidades_y_riesgos_detectados: string[];
+  vicios_y_contradicciones_contraparte: string[];
+  hoja_de_ataque_o_defensa_documental: string[];
+}
+
+export interface ConsolidatedDossierData {
+  datos_accionante_o_actor: ParteProcesalData;
+  datos_accionado_o_demandado: ParteAccionadaData;
+  datos_proceso: DatosProcesoDossier;
+  linea_tiempo_eventos: EventoLineaTiempo[];
+  catalogo_pruebas_y_anexos: PruebaCatalogoItem[];
+  analisis_tecnico_documental: AnalisisTecnicoDocumental;
+  model_used: string;
+}
+
 export interface DossierListResponse {
   case_id: string;
   total_documentos: number;
   documentos: DocumentOut[];
   cruce_expediente: DossierCrossExamination | null;
+  dossier_consolidado?: ConsolidatedDossierData | null;
 }
 
 export interface DocumentUploadResponse {
   documento: DocumentOut;
   cruce_expediente: DossierCrossExamination | null;
+  dossier_consolidado?: ConsolidatedDossierData | null;
   telemetria: StrategyResponse["telemetria"];
 }
 
@@ -521,6 +589,33 @@ export async function fetchDocumentosCaso(caseId: string): Promise<DossierListRe
     })
   );
   if (!res.ok) throw new Error("No se pudieron cargar los documentos del expediente.");
+  return res.json();
+}
+
+export async function fetchDossierConsolidado(
+  caseId: string
+): Promise<ConsolidatedDossierData> {
+  const res = await fetchWithCaseRehydrate(caseId, () =>
+    fetch(`${API_BASE}/api/v1/casos/${caseId}/dossier-consolidado`, {
+      cache: "no-store",
+    })
+  );
+  if (!res.ok) throw new Error("No se pudo cargar la ficha consolidada del expediente.");
+  return res.json();
+}
+
+export async function actualizarDossierConsolidado(
+  caseId: string,
+  payload: ConsolidatedDossierData
+): Promise<ConsolidatedDossierData> {
+  const res = await fetchWithCaseRehydrate(caseId, () =>
+    fetch(`${API_BASE}/api/v1/casos/${caseId}/dossier-consolidado`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    })
+  );
+  if (!res.ok) throw new Error("No se pudo actualizar la ficha consolidada del expediente.");
   return res.json();
 }
 
@@ -572,7 +667,11 @@ export async function subirDocumentoCaso(
 export async function eliminarDocumentoCaso(
   caseId: string,
   docId: string
-): Promise<{ deleted: boolean; cruce_expediente: DossierCrossExamination | null }> {
+): Promise<{
+  deleted: boolean;
+  cruce_expediente: DossierCrossExamination | null;
+  dossier_consolidado?: ConsolidatedDossierData | null;
+}> {
   const res = await fetchWithCaseRehydrate(caseId, () =>
     fetch(`${API_BASE}/api/v1/casos/${caseId}/documentos/${docId}`, {
       method: "DELETE",

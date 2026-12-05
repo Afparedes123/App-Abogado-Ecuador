@@ -106,9 +106,13 @@ class DocumentOut(BaseModel):
     created_at: str = ""
 
 
+from app.schemas.dossier import ConsolidatedDossierData
+
+
 class DocumentUploadResponse(BaseModel):
     documento: DocumentOut
     cruce_expediente: Optional[DossierCrossExamination] = None
+    dossier_consolidado: Optional[ConsolidatedDossierData] = None
     telemetria: dict = Field(default_factory=dict)
 
 
@@ -117,3 +121,4 @@ class DossierListResponse(BaseModel):
     total_documentos: int
     documentos: List[DocumentOut] = Field(default_factory=list)
     cruce_expediente: Optional[DossierCrossExamination] = None
+    dossier_consolidado: Optional[ConsolidatedDossierData] = None

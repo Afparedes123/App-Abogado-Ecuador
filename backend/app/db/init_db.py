@@ -18,6 +18,10 @@ def init_db() -> None:
                     conn.execute(
                         text("ALTER TABLE casos_usuarios ADD COLUMN cruce_expediente_json TEXT NOT NULL DEFAULT ''")
                     )
+                if "dossier_consolidado_json" not in cols:
+                    conn.execute(
+                        text("ALTER TABLE casos_usuarios ADD COLUMN dossier_consolidado_json TEXT NOT NULL DEFAULT ''")
+                    )
     except Exception:
         pass
 

@@ -17,18 +17,21 @@ from app.schemas.documents import (
     DossierListResponse,
     EntidadesExtraidas,
 )
+from app.schemas.dossier import ConsolidatedDossierData
 from app.services.case_dossier_analyzer import CaseDossierAnalyzer
 from app.services.document_processor import (
     DocumentValidationError,
     HybridDocumentProcessor,
     delete_stored_file,
 )
+from app.services.dossier_consolidator import DossierConsolidator
 from app.services.gemini_client import GeminiExecutionError
 
 router = APIRouter(prefix="/api/v1/casos", tags=["Bóveda Documental (Capa 8)"])
 
 doc_processor = HybridDocumentProcessor()
 dossier_analyzer = CaseDossierAnalyzer()
+dossier_consolidator = DossierConsolidator()
 
 VALID_ORIGENES = set(get_args(DocumentoOrigen))
 VALID_CATEGORIAS = set(get_args(CategoriaDocumental))
@@ -80,6 +83,7 @@ def _docs_rows_to_cross_input(rows: List[CasoDocumento]) -> List[dict]:
                 "nombre_archivo": row.nombre_archivo,
                 "origen": row.origen,
                 "categoria_documental": row.categoria_documental,
+                "nota_abogado": row.nota_abogado or "",
                 "texto_extraido": row.texto_extraido or "",
                 "entidades_extraidas": ent_raw,
                 "auditoria_adversaria": aud_raw,
@@ -91,7 +95,7 @@ def _docs_rows_to_cross_input(rows: List[CasoDocumento]) -> List[dict]:
 
 async def _recompute_cross_exam(
     caso: CasoUsuario, db: Session, telemetry: CaseTelemetry
-) -> Optional[DossierCrossExamination]:
+) -> tuple[Optional[DossierCrossExamination], Optional[ConsolidatedDossierData]]:
     rows = (
         db.query(CasoDocumento)
         .filter(CasoDocumento.case_id == caso.id)
@@ -100,8 +104,9 @@ async def _recompute_cross_exam(
     )
     if not rows:
         caso.cruce_expediente_json = ""
+        caso.dossier_consolidado_json = ""
         db.commit()
-        return None
+        return None, None
 
     docs_data = _docs_rows_to_cross_input(rows)
     with telemetry.track_stage("capa_8_cruce_expediente"):
@@ -113,8 +118,21 @@ async def _recompute_cross_exam(
             telemetry=telemetry,
         )
     caso.cruce_expediente_json = cruce.model_dump_json()
+
+    with telemetry.track_stage("capa_11_dossier_consolidado"):
+        consolidated = await dossier_consolidator.consolidate(
+            materia_id=caso.materia_id,
+            canton=caso.canton,
+            postura=caso.postura or "ACCIONADO",
+            relato_usuario=caso.relato_original,
+            fechas_clave=caso.fechas_clave,
+            docs_data=docs_data,
+            cruce_expediente=cruce.model_dump() if cruce else None,
+            telemetry=telemetry,
+        )
+    caso.dossier_consolidado_json = consolidated.model_dump_json()
     db.commit()
-    return cruce
+    return cruce, consolidated
 
 
 @router.post("/{case_id}/documentos", response_model=DocumentUploadResponse)
@@ -199,7 +217,7 @@ async def subir_documento_caso(
         db.commit()
         db.refresh(doc_row)
 
-        cruce = await _recompute_cross_exam(caso, db, telemetry)
+        cruce, consolidated = await _recompute_cross_exam(caso, db, telemetry)
     except DocumentValidationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message)
     except GeminiExecutionError as exc:
@@ -216,6 +234,7 @@ async def subir_documento_caso(
     return DocumentUploadResponse(
         documento=_row_to_doc_out(doc_row),
         cruce_expediente=cruce,
+        dossier_consolidado=consolidated,
         telemetria=telemetry.to_dict(),
     )
 
@@ -240,11 +259,17 @@ def listar_documentos_caso(
         if caso.cruce_expediente_json
         else None
     )
+    consolidated = (
+        ConsolidatedDossierData.model_validate_json(caso.dossier_consolidado_json)
+        if caso.dossier_consolidado_json
+        else None
+    )
     return DossierListResponse(
         case_id=case_id,
         total_documentos=len(rows),
         documentos=[_row_to_doc_out(r) for r in rows],
         cruce_expediente=cruce,
+        dossier_consolidado=consolidated,
     )
 
 
@@ -271,11 +296,12 @@ async def eliminar_documento_caso(
     db.commit()
 
     telemetry = CaseTelemetry()
-    cruce = await _recompute_cross_exam(caso, db, telemetry)
+    cruce, consolidated = await _recompute_cross_exam(caso, db, telemetry)
     return {
         "deleted": True,
         "doc_id": doc_id,
         "cruce_expediente": cruce.model_dump() if cruce else None,
+        "dossier_consolidado": consolidated.model_dump() if consolidated else None,
     }
 
 
@@ -290,7 +316,7 @@ async def recalcular_cruce_expediente(
 
     telemetry = CaseTelemetry()
     try:
-        cruce = await _recompute_cross_exam(caso, db, telemetry)
+        cruce, _consolidated = await _recompute_cross_exam(caso, db, telemetry)
     except GeminiExecutionError as exc:
         return JSONResponse(
             status_code=exc.http_status,
@@ -311,3 +337,72 @@ async def recalcular_cruce_expediente(
             model_used="sin_documentos",
         )
     return cruce
+
+
+@router.get("/{case_id}/dossier-consolidado", response_model=ConsolidatedDossierData)
+async def obtener_dossier_consolidado(
+    case_id: str,
+    db: Session = Depends(get_db),
+):
+    caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
+    if not caso:
+        raise HTTPException(status_code=404, detail="Caso no encontrado.")
+
+    if caso.dossier_consolidado_json:
+        return ConsolidatedDossierData.model_validate_json(caso.dossier_consolidado_json)
+
+    rows = (
+        db.query(CasoDocumento)
+        .filter(CasoDocumento.case_id == case_id)
+        .order_by(CasoDocumento.created_at.asc())
+        .all()
+    )
+    if not rows:
+        return ConsolidatedDossierData(model_used="sin_documentos")
+
+    telemetry = CaseTelemetry()
+    cruce = (
+        json.loads(caso.cruce_expediente_json)
+        if caso.cruce_expediente_json
+        else None
+    )
+    docs_data = _docs_rows_to_cross_input(rows)
+    try:
+        consolidated = await dossier_consolidator.consolidate(
+            materia_id=caso.materia_id,
+            canton=caso.canton,
+            postura=caso.postura or "ACCIONADO",
+            relato_usuario=caso.relato_original,
+            fechas_clave=caso.fechas_clave,
+            docs_data=docs_data,
+            cruce_expediente=cruce,
+            telemetry=telemetry,
+        )
+    except GeminiExecutionError as exc:
+        return JSONResponse(
+            status_code=exc.http_status,
+            content={
+                "detail": f"Error en motor Gemini ({exc.stage}, modelo {exc.model}): {exc.message}",
+                "error_llm": exc.message,
+                "stage": exc.stage,
+                "model": exc.model,
+            },
+        )
+    caso.dossier_consolidado_json = consolidated.model_dump_json()
+    db.commit()
+    return consolidated
+
+
+@router.put("/{case_id}/dossier-consolidado", response_model=ConsolidatedDossierData)
+def actualizar_dossier_consolidado(
+    case_id: str,
+    payload: ConsolidatedDossierData,
+    db: Session = Depends(get_db),
+) -> ConsolidatedDossierData:
+    caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
+    if not caso:
+        raise HTTPException(status_code=404, detail="Caso no encontrado.")
+
+    caso.dossier_consolidado_json = payload.model_dump_json()
+    db.commit()
+    return payload

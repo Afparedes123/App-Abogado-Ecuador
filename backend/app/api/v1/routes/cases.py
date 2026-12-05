@@ -95,6 +95,11 @@ def _build_dossier_context(caso: CasoUsuario, db: Session) -> str:
         if d.origen == "CONTRAPARTE" and d.auditoria_adversaria_json and d.auditoria_adversaria_json != "{}":
             parts.append(f"  Auditoría adversaria ({d.nombre_archivo}): {d.auditoria_adversaria_json}")
 
+    if caso.dossier_consolidado_json:
+        parts.append(
+            f"FICHA CONSOLIDADA Y ANÁLISIS TÉCNICO-FORENSE DEL EXPEDIENTE (CAPA 11):\n{caso.dossier_consolidado_json}"
+        )
+
     return "\n".join(parts)
 
 
@@ -156,6 +161,9 @@ def rehidratar_caso(
         if payload.estrategia
         else "",
         refinamientos_json=json.dumps(payload.refinamientos or [], ensure_ascii=False),
+        dossier_consolidado_json=json.dumps(payload.dossier_consolidado, ensure_ascii=False)
+        if payload.dossier_consolidado
+        else "",
         telemetria_json=json.dumps(payload.telemetria or {}, ensure_ascii=False),
     )
     db.add(caso)

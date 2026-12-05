@@ -219,7 +219,12 @@ REGLAS DEL RÉGIMEN PROCESAL ({matter.regimen_procesal}):
         )
 
         dossier_block = (
-            f"\nBÓVEDA DOCUMENTAL Y ANÁLISIS CONTRADICTORIO DEL EXPEDIENTE (CAPA 8 — INCORPORAR OBLIGATORIAMENTE CITANDO ARCHIVOS EXACTOS):\n{dossier_summary}\n"
+            "\nBÓVEDA DOCUMENTAL, FICHA CONSOLIDADA Y ANÁLISIS TÉCNICO-FORENSE (CAPAS 8 Y 11 — INCORPORAR OBLIGATORIAMENTE):\n"
+            "- Utiliza `linea_tiempo_eventos` para ordenar con precisión la teoría fáctica.\n"
+            "- Utiliza `analisis_tecnico_documental` (`fortalezas_probatorias`, `debilidades_y_riesgos_detectados`, "
+            "`vicios_y_contradicciones_contraparte` y `hoja_de_ataque_o_defensa_documental`) para blindar la teoría probatoria, "
+            "el ataque probatorio / defensa de fondo o la pretensión técnica citando los nombres exactos de los anexos:\n"
+            f"{dossier_summary}\n"
             if dossier_summary.strip()
             else ""
         )
@@ -322,11 +327,32 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
                 "prueba testimonial y pericial pertinente, útil y conducente conforme al Art. 160 del COGEP."
             )
 
+        timeline_note = ""
+        ataque_capa11: List[str] = []
+        fortalezas_capa11: List[str] = []
+        if "FICHA CONSOLIDADA Y ANÁLISIS TÉCNICO-FORENSE" in dossier_summary:
+            try:
+                raw_json_part = dossier_summary.split("FICHA CONSOLIDADA Y ANÁLISIS TÉCNICO-FORENSE DEL EXPEDIENTE (CAPA 11):\n", 1)[1].strip()
+                parsed_c11 = json.loads(raw_json_part)
+                eventos_c11 = parsed_c11.get("linea_tiempo_eventos") or []
+                if eventos_c11:
+                    timeline_note = " | Cronología verificada: " + "; ".join(
+                        f"{ev.get('fecha_exacta', '')}: {ev.get('hecho_verificado', '')} ({ev.get('documento_respaldo', '')})"
+                        for ev in eventos_c11[:6]
+                    )
+                analisis_c11 = parsed_c11.get("analisis_tecnico_documental") or {}
+                fortalezas_capa11 = list(analisis_c11.get("fortalezas_probatorias") or [])
+                ataque_capa11 = list(analisis_c11.get("vicios_y_contradicciones_contraparte") or []) + list(
+                    analisis_c11.get("hoja_de_ataque_o_defensa_documental") or []
+                )
+            except Exception:
+                pass
+
         if dossier_summary.strip():
-            probatorio_text = f"{probatorio_text}\n\n[Bóveda Documental y Cruce Contradictorio]: {dossier_summary[:3500]}"
+            probatorio_text = f"{probatorio_text}\n\n[Bóveda Documental y Ficha Técnica]: {dossier_summary[:3500]}"
 
         teoria = TeoriaDelCaso(
-            factico=f"Hechos íntegros suscitados en el cantón {canton}: {relato_hechos.strip()}",
+            factico=f"Hechos íntegros suscitados en el cantón {canton}: {relato_hechos.strip()}{timeline_note}",
             juridico=(
                 f"Análisis bajo el régimen procesal {matter.regimen_procesal} ({matter.nombre}) y {matter.normativa_principal[0]}, "
                 f"resolviendo el problema jurídico: {problema_juridico}"
@@ -370,9 +396,10 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
                 pretension_tecnica=(
                     f"Solicitar ante {matter.organos_competentes[0]} ({canton}) que se declare la procedencia de la pretensión "
                     f"conforme a {matter.normativa_principal[0]}, disponiendo la reparación o restitución integral correspondiente."
+                    + (" Fortalezas probatorias: " + "; ".join(fortalezas_capa11[:3]) if fortalezas_capa11 else "")
                 ),
                 medidas_cautelares_o_preventivas=medidas,
-                mapa_riesgos_excepciones=riesgos,
+                mapa_riesgos_excepciones=[*riesgos, *ataque_capa11[:3]],
             )
         else:
             if matter.regimen_procesal == "COIP":
@@ -400,6 +427,7 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
                         "Bajo presunción de inocencia (Art. 76.2 CRE, Art. 5.4 COIP) y duda a favor del procesado (Art. 5.3 COIP), corresponde al Estado/agente probar la existencia de actividad comercial onerosa.",
                         "Contradecir el parte informativo utilizando la propia entrevista levantada por el agente al pasajero (Arts. 453-455 COIP), quien confirmó inexistencia de pago o tarifa.",
                         "Exigir exhibición de comprobantes directos de combustible/peaje y personería sin fines de lucro de la fundación.",
+                        *ataque_capa11[:4],
                     ],
                     neutralizacion_precedentes_adversos=[
                         "Distinguir (distinguishing) precedentes sobre fotorradares o transporte remunerado informal demostrando que en este caso no existió tarifa ni contraprestación económica (Art. 57 LOTTTSV).",
@@ -424,9 +452,11 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
                     ],
                     defensa_de_fondo=(
                         "Demostrar que el acto impugnado cumple con la garantía de motivación (Sentencia CCE 1158-17-EP/21) y no vulnera derechos constitucionales."
+                        + (" Respaldo propio: " + "; ".join(fortalezas_capa11[:2]) if fortalezas_capa11 else "")
                     ),
                     ataque_prueba_motivacion=[
                         "Aportar expediente administrativo íntegro dentro del término probatorio del Art. 16 LOGJCC para desvirtuar la presunción de veracidad de los alegatos del accionante.",
+                        *ataque_capa11[:4],
                     ],
                     neutralizacion_precedentes_adversos=[
                         "Distinguir la ratio decidendi de la Sentencia CCE 001-16-PJO-CC acreditando que el análisis fáctico confirma una cuestión estrictamente infraconstitucional.",
@@ -452,10 +482,12 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
                     ],
                     defensa_de_fondo=(
                         f"Negativa pura y simple de los fundamentos de hecho y derecho; el actor no acredita los presupuestos exigidos por {matter.normativa_principal[0]}."
+                        + (" Respaldo propio: " + "; ".join(fortalezas_capa11[:2]) if fortalezas_capa11 else "")
                     ),
                     ataque_prueba_motivacion=[
                         "Impugnar documentos simples sin certificación ni materialización válida (Arts. 193-202 COGEP).",
                         "Objetar prueba impertinente, inútil o inconducente en audiencia (Art. 160 COGEP).",
+                        *ataque_capa11[:4],
                     ],
                     neutralizacion_precedentes_adversos=[
                         "Aplicar distinción fáctica (distinguishing) demostrando que los hechos del caso difieren de la ratio decidendi invocada.",

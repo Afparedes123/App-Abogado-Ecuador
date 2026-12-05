@@ -110,6 +110,11 @@ async def generar_escrito(
     diagnostico = json.loads(caso.diagnostico_json) if caso.diagnostico_json else {}
     refinamientos = json.loads(caso.refinamientos_json) if caso.refinamientos_json else []
     cruce = json.loads(caso.cruce_expediente_json) if caso.cruce_expediente_json else None
+    dossier_consolidado = (
+        json.loads(caso.dossier_consolidado_json)
+        if caso.dossier_consolidado_json
+        else None
+    )
 
     doc_rows_orm = (
         db.query(CasoDocumento)
@@ -149,6 +154,7 @@ async def generar_escrito(
                 refinamientos=refinamientos,
                 docs_rows=docs_rows,
                 cruce_expediente=cruce,
+                dossier_consolidado=dossier_consolidado,
                 request=payload,
                 telemetry=telemetry,
             )
