@@ -1025,3 +1025,128 @@ export async function buscarEnPdfBiblioteca(
   return res.json();
 }
 
+// ==========================================
+// CAPA 15/16 — CONSULTAS JURÍDICAS RÁPIDAS
+// ==========================================
+
+export type TipoConsultaRapida =
+  | "SANCION_O_ESCALA"
+  | "PROCEDIMIENTO_TRAMITE"
+  | "REGIMEN_DERECHOS"
+  | "PLAZO_PRESCRIPCION"
+  | "OTRO";
+
+export type EstadoVigenciaNorma = "VIGENTE" | "REFORMADO" | "MODULADO_CCE";
+
+export interface QuickConsultRequest {
+  pregunta: string;
+  materia_opcional?: string | null;
+  parent_id?: string | null;
+}
+
+export interface TablaEscalasComparativa {
+  titulo: string;
+  columnas: string[];
+  filas: string[][];
+}
+
+export interface PasoProcedimiento {
+  paso: number;
+  accion: string;
+  ante_quien: string;
+  plazo_o_requisito: string;
+}
+
+export interface BaseLegalExacta {
+  cuerpo_legal: string;
+  slug_biblioteca: string;
+  numero_articulo: string;
+  resumen_norma: string;
+  estado_vigencia: EstadoVigenciaNorma;
+  url_fuente?: string | null;
+}
+
+export interface QuickConsultResponse {
+  id: string;
+  parent_id?: string | null;
+  pregunta: string;
+  materia_detectada: string;
+  tipo_consulta: TipoConsultaRapida;
+  respuesta_directa: string;
+  regimenes_o_supuestos: string[];
+  tabla_escalas_o_comparativa?: TablaEscalasComparativa | null;
+  procedimiento_paso_a_paso: PasoProcedimiento[];
+  base_legal_exacta: BaseLegalExacta[];
+  requisitos_y_plazos_clave: string[];
+  alertas_practicas: string[];
+  verificado_en_vivo: boolean;
+  latencia_ms: number;
+  created_at: string;
+}
+
+export interface QuickConsultHistoryItem {
+  id: string;
+  parent_id?: string | null;
+  pregunta: string;
+  materia_detectada: string;
+  tipo_consulta: string;
+  respuesta_directa: string;
+  verificado_en_vivo: boolean;
+  latencia_ms: number;
+  created_at: string;
+}
+
+export async function ejecutarConsultaRapida(
+  payload: QuickConsultRequest
+): Promise<QuickConsultResponse> {
+  const res = await fetch(`${API_BASE}/api/v1/consultas-rapidas`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "No se pudo procesar la consulta jurídica rápida.");
+  }
+  return res.json();
+}
+
+export async function fetchHistorialConsultasRapidas(
+  q: string = "",
+  limit: number = 30
+): Promise<QuickConsultHistoryItem[]> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (q.trim()) params.set("q", q.trim());
+  const res = await fetch(`${API_BASE}/api/v1/consultas-rapidas?${params.toString()}`, {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new Error("No se pudo cargar el historial de consultas rápidas.");
+  }
+  return res.json();
+}
+
+export async function fetchConsultaRapidaDetalle(
+  consultId: string
+): Promise<QuickConsultResponse> {
+  const res = await fetch(
+    `${API_BASE}/api/v1/consultas-rapidas/${encodeURIComponent(consultId)}`,
+    { cache: "no-store" }
+  );
+  if (!res.ok) {
+    throw new Error("No se pudo recuperar la consulta seleccionada.");
+  }
+  return res.json();
+}
+
+export async function eliminarConsultaRapida(consultId: string): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}/api/v1/consultas-rapidas/${encodeURIComponent(consultId)}`,
+    { method: "DELETE" }
+  );
+  if (!res.ok) {
+    throw new Error("No se pudo eliminar la consulta del historial.");
+  }
+}
+
+

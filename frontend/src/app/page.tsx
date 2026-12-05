@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, ArrowLeft, BookOpen, RefreshCw, Scale } from "lucide-react";
+import { AlertCircle, BookOpen, RefreshCw, Scale, Zap } from "lucide-react";
 import {
   construirEstrategia,
   crearCasoBorrador,
@@ -12,6 +12,7 @@ import {
   type DiagnosisResponse,
   type LegalMatter,
   type PosturaLitigio,
+  type QuickConsultResponse,
   type RefinementItem,
   type StrategyResponse,
 } from "@/lib/api";
@@ -20,6 +21,38 @@ import { CaseIntakeForm } from "@/components/CaseIntakeForm";
 import { DiagnosisReviewPanel } from "@/components/DiagnosisReviewPanel";
 import { StrategyViewer } from "@/components/StrategyViewer";
 import { LegalLibraryViewer } from "@/components/LegalLibraryViewer";
+import { QuickConsultWorkspace } from "@/components/QuickConsultWorkspace";
+
+function matchMatterIdFromHint(hint: string, matters: LegalMatter[]): LegalMatter | null {
+  if (!matters.length) return null;
+  const low = hint.toLowerCase();
+  const findById = (id: string) => matters.find((m) => m.id === id) || null;
+  if (low.includes("transito") || low.includes("tránsito") || low.includes("lottstv")) {
+    return findById("transito");
+  }
+  if (low.includes("laboral") || low.includes("trabajo") || low.includes("losep") || low.includes("loei")) {
+    return findById("laboral");
+  }
+  if (low.includes("penal") || low.includes("coip") || low.includes("violencia")) {
+    return findById("penal_vif");
+  }
+  if (low.includes("familia") || low.includes("niñez") || low.includes("ninez") || low.includes("cona")) {
+    return findById("familia_ninez");
+  }
+  if (low.includes("administrativo") || low.includes("coa") || low.includes("losncp")) {
+    return findById("administrativo");
+  }
+  if (low.includes("constitucional") || low.includes("logjcc")) {
+    return findById("constitucional");
+  }
+  if (low.includes("mercantil") || low.includes("inquilinato") || low.includes("comercio")) {
+    return findById("mercantil_inquilinato");
+  }
+  if (low.includes("civil") || low.includes("cogep") || low.includes("sucesion")) {
+    return findById("civil_sucesiones");
+  }
+  return matters[0];
+}
 
 export default function HomePage() {
   const [materias, setMaterias] = useState<LegalMatter[]>([]);
@@ -29,7 +62,7 @@ export default function HomePage() {
   const [draftRelato, setDraftRelato] = useState("");
   const [draftCanton, setDraftCanton] = useState("Quito");
   const [draftCaseId, setDraftCaseId] = useState<string | null>(null);
-  const [showBiblioteca, setShowBiblioteca] = useState(false);
+  const [activeSection, setActiveSection] = useState<"casos" | "consultas" | "biblioteca">("casos");
   const draftPromiseRef = useRef<Promise<string> | null>(null);
 
   const [loadingMaterias, setLoadingMaterias] = useState(true);
@@ -42,7 +75,19 @@ export default function HomePage() {
     fetchMaterias()
       .then((data) => {
         setMaterias(data);
-        if (data.length > 0) setSelectedMatter(data[0]);
+        if (data.length > 0) {
+          const sp = new URLSearchParams(window.location.search);
+          const escPregunta = sp.get("escalar_pregunta");
+          const escMateria = sp.get("escalar_materia");
+          if (escPregunta) {
+            const matched = matchMatterIdFromHint(escMateria || escPregunta, data);
+            setSelectedMatter(matched || data[0]);
+            setDraftRelato(escPregunta);
+            setActiveSection("casos");
+          } else {
+            setSelectedMatter(data[0]);
+          }
+        }
       })
       .catch((err) => setError(err.message))
       .finally(() => setLoadingMaterias(false));
@@ -246,6 +291,21 @@ export default function HomePage() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
+  const handleEscalateConsultToCase = (consult: QuickConsultResponse) => {
+    const matched = matchMatterIdFromHint(consult.materia_detectada, materias);
+    if (matched) setSelectedMatter(matched);
+    setDiagnosis(null);
+    setStrategy(null);
+    setDraftCaseId(null);
+    draftPromiseRef.current = null;
+    setDraftRelato(
+      `${consult.pregunta}\n\nAntecedente jurídico preliminar identificado: ${consult.respuesta_directa}`
+    );
+    setError(null);
+    setActiveSection("casos");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
   const handleReset = () => {
     setDiagnosis(null);
     setStrategy(null);
@@ -273,30 +333,47 @@ export default function HomePage() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <nav className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setShowBiblioteca((v) => !v)}
+              onClick={() => setActiveSection("casos")}
               className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
-                showBiblioteca
-                  ? "border-amber-400 bg-amber-400 text-slate-950 hover:bg-amber-300"
-                  : "border-slate-700 bg-slate-800 text-slate-100 hover:border-amber-400/70 hover:bg-slate-700"
+                activeSection === "casos"
+                  ? "border-amber-400 bg-amber-400 text-slate-950"
+                  : "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
               }`}
             >
-              {showBiblioteca ? (
-                <>
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  Volver al Caso Actual
-                </>
-              ) : (
-                <>
-                  <BookOpen className="h-3.5 w-3.5 text-amber-400" />
-                  Códigos y Leyes (PDF)
-                </>
-              )}
+              <Scale className="h-3.5 w-3.5" />
+              Casos / Litigio
             </button>
 
-            {diagnosis && !showBiblioteca && (
+            <button
+              type="button"
+              onClick={() => setActiveSection("consultas")}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                activeSection === "consultas"
+                  ? "border-amber-400 bg-amber-400 text-slate-950"
+                  : "border-slate-700 bg-slate-800 text-slate-200 hover:border-amber-400/70 hover:bg-slate-700"
+              }`}
+            >
+              <Zap className={`h-3.5 w-3.5 ${activeSection === "consultas" ? "text-slate-950" : "text-amber-400"}`} />
+              Consultas Rápidas
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveSection("biblioteca")}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                activeSection === "biblioteca"
+                  ? "border-amber-400 bg-amber-400 text-slate-950"
+                  : "border-slate-700 bg-slate-800 text-slate-200 hover:border-amber-400/70 hover:bg-slate-700"
+              }`}
+            >
+              <BookOpen className={`h-3.5 w-3.5 ${activeSection === "biblioteca" ? "text-slate-950" : "text-amber-400"}`} />
+              Códigos y Leyes (PDF)
+            </button>
+
+            {diagnosis && activeSection === "casos" && (
               <button
                 type="button"
                 onClick={handleReset}
@@ -306,18 +383,20 @@ export default function HomePage() {
                 Nuevo Caso
               </button>
             )}
-          </div>
+          </nav>
         </div>
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-        {showBiblioteca && (
-          <div className="mb-8">
-            <LegalLibraryViewer />
-          </div>
-        )}
+        <div className={activeSection === "consultas" ? "block" : "hidden"}>
+          <QuickConsultWorkspace onEscalateToCase={handleEscalateConsultToCase} />
+        </div>
 
-        <div className={showBiblioteca ? "hidden" : "space-y-8"}>
+        <div className={activeSection === "biblioteca" ? "block" : "hidden"}>
+          <LegalLibraryViewer />
+        </div>
+
+        <div className={activeSection === "casos" ? "space-y-8" : "hidden"}>
           {error && (
             <div className="flex items-center gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
               <AlertCircle className="h-5 w-5 shrink-0 text-rose-600" />

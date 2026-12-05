@@ -35,8 +35,16 @@ const QUICK_CODES: Array<{ label: string; query: string }> = [
   { label: "LOTTTSV (Tránsito)", query: "LOTTTSV" },
 ];
 
-export function LegalLibraryViewer() {
-  const [searchInput, setSearchInput] = useState("");
+interface LegalLibraryViewerProps {
+  initialCodigo?: string;
+  initialBuscar?: string;
+}
+
+export function LegalLibraryViewer({
+  initialCodigo = "",
+  initialBuscar = "",
+}: LegalLibraryViewerProps) {
+  const [searchInput, setSearchInput] = useState(initialCodigo);
   const [catalogItems, setCatalogItems] = useState<LegalCodeCatalogItem[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
 
@@ -44,7 +52,7 @@ export function LegalLibraryViewer() {
   const [resolvedPdf, setResolvedPdf] = useState<ResolveLibraryPdfResponse | null>(null);
   const [resolveError, setResolveError] = useState<string | null>(null);
 
-  const [articleQuery, setArticleQuery] = useState("");
+  const [articleQuery, setArticleQuery] = useState(initialBuscar);
   const [searchingArticle, setSearchingArticle] = useState(false);
   const [matches, setMatches] = useState<PdfSearchMatch[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -61,6 +69,63 @@ export function LegalLibraryViewer() {
     }, 150);
     return () => clearTimeout(timer);
   }, [searchInput]);
+
+  // Apertura automática desde /biblioteca?codigo=...&buscar=...
+  useEffect(() => {
+    const code = initialCodigo.trim();
+    if (!code) return;
+    let cancelled = false;
+
+    const loadDeepLink = async () => {
+      setShowSuggestions(false);
+      setResolving(true);
+      setResolveError(null);
+      setMatches([]);
+      setSearchError(null);
+      setActivePage(1);
+      try {
+        const data = await resolverPdfBiblioteca(code, false);
+        if (cancelled) return;
+        setResolvedPdf(data);
+        setSearchInput(data.nombre_oficial);
+        setViewerNonce((n) => n + 1);
+        fetchCatalogoBiblioteca("").then(setCatalogItems).catch(() => {});
+
+        const artSearch = initialBuscar.trim();
+        if (artSearch) {
+          setArticleQuery(artSearch);
+          setSearchingArticle(true);
+          try {
+            const found = await buscarEnPdfBiblioteca(data.slug, artSearch);
+            if (!cancelled) {
+              setMatches(found.coincidencias);
+              if (found.coincidencias.length > 0) {
+                setActivePage(found.coincidencias[0].pagina);
+                setViewerNonce((n) => n + 1);
+              }
+            }
+          } catch {
+            // Si no hay coincidencia literal, deja el PDF abierto en pág. 1
+          } finally {
+            if (!cancelled) setSearchingArticle(false);
+          }
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setResolveError(
+            err instanceof Error ? err.message : "No se pudo abrir el PDF solicitado."
+          );
+        }
+      } finally {
+        if (!cancelled) setResolving(false);
+      }
+    };
+
+    loadDeepLink();
+    return () => {
+      cancelled = true;
+    };
+  }, [initialCodigo, initialBuscar]);
 
   const handleResolve = async (queryText: string, forceRefresh: boolean = false) => {
     const trimmed = queryText.trim();
