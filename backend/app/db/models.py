@@ -119,6 +119,25 @@ class CasoEscrito(Base):
     updated_at = Column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)
 
 
+class NormativaPdfCache(Base):
+    __tablename__ = "normativa_pdf_cache"
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    slug = Column(String(128), unique=True, nullable=False, index=True)
+    nombre_oficial = Column(String(255), nullable=False)
+    sigla = Column(String(64), nullable=False, default="")
+    url_pdf_oficial = Column(String(1024), nullable=False)
+    dominio_fuente = Column(String(255), nullable=False, default="")
+    ruta_pdf_local = Column(String(512), nullable=False)
+    tamano_bytes = Column(Integer, nullable=False, default=0)
+    total_paginas = Column(Integer, nullable=False, default=0)
+    ultima_reforma_detectada = Column(Text, nullable=False, default="")
+    alerta_reforma_json = Column(Text, nullable=False, default="")
+    estado_vigencia = Column(String(128), nullable=False, default="VIGENTE")
+    verificado_en = Column(DateTime, nullable=False, default=utc_now)
+    expira_en = Column(DateTime, nullable=False)
+
+
 def get_db() -> Generator[Session, None, None]:
     db = SessionLocal()
     try:
