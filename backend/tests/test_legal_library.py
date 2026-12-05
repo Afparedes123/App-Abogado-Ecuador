@@ -10,7 +10,10 @@ from app.db.models import NormativaPdfCache, SessionLocal
 from app.domain.legal_codes_catalog import resolve_code_query
 from app.main import app
 from app.services.legal_pdf_library_service import (
+    OFFICIAL_DIRECT_PDF_URLS,
     LegalPdfLibraryService,
+    _is_non_statute_hit,
+    _is_trusted_ecuador_pdf_url,
     validate_real_ecuadorian_pdf,
 )
 
@@ -402,5 +405,69 @@ def test_rejects_law_journals_and_draft_bills_in_favor_of_real_codified_statute(
         assert res.fecha_ultima_reforma_pdf == "2025-12-22"
     finally:
         db.close()
+
+
+def test_serves_2021_codified_with_radar_instead_of_502_and_validates_seeds():
+    # 1. Verificar que todos los enlaces oficiales sembrados sean .gob.ec confiables y no disparen filtros de revista/proyecto
+    assert "coip" in OFFICIAL_DIRECT_PDF_URLS
+    assert "cogep" in OFFICIAL_DIRECT_PDF_URLS
+    for slug, entries in OFFICIAL_DIRECT_PDF_URLS.items():
+        assert len(entries) >= 1
+        for item in entries:
+            assert _is_trusted_ecuador_pdf_url(item["url"], allow_expanded=False), f"URL no confiable: {item['url']}"
+            assert not _is_non_statute_hit(item["url"], item["title"], slug), f"Falso positivo marcador en seed: {item['url']}"
+
+    # 2. Si en la web pública solo existe el cuerpo codificado 2021 (ej. COGEP Lexis .gob.ec)
+    # e incluso contiene una "Nota: Ley Orgánica Reformatoria..." en la página 1, NO debe fallar con 502 ni rechazarlo:
+    init_db()
+    db = SessionLocal()
+    try:
+        db.query(NormativaPdfCache).filter(NormativaPdfCache.slug == "cogep").delete()
+        db.commit()
+
+        cogep_2021 = _make_custom_dated_pdf(
+            "Código Orgánico General de Procesos (COGEP)",
+            "Ultima modificación: 14-may.-2021 | Nota: Ver Ley Orgánica Reformatoria al COGEP R.O. 517.",
+        )
+        revista_cogep = _make_custom_dated_pdf(
+            "Revista Jurídica Procesal Ecuador",
+            "ISSN: 1234-5678 | Abstract | 10-mar.-2026",
+        )
+
+        def fake_tavily(query: str, domains: List[str], max_results: int) -> List[Dict[str, Any]]:
+            if list(domains) in (["registroficial.gob.ec"], ["corteconstitucional.gob.ec"]):
+                return []
+            return [
+                {
+                    "url": "https://www.gob.ec/revista-procesal-cogep.pdf",
+                    "title": "Revista Jurídica sobre COGEP 2026",
+                },
+                {
+                    "url": "https://www.finanzaspopulares.gob.ec/wp-content/uploads/2021/09/cogep.pdf",
+                    "title": "Código Orgánico General de Procesos COGEP",
+                },
+            ]
+
+        def fake_download(url: str) -> Tuple[bytes, str]:
+            if "revista" in url:
+                return revista_cogep, url
+            return cogep_2021, url
+
+        svc = LegalPdfLibraryService(tavily_search_fn=fake_tavily, download_bytes_fn=fake_download)
+        res = asyncio.run(svc.resolve_and_fetch_updated_pdf(db, "COGEP", force_refresh=True))
+
+        assert res.slug == "cogep"
+        assert res.fecha_ultima_reforma_pdf == "2021-05-14"
+        assert "CODIFICADO (2021)" in res.estado_vigencia
+        assert res.alerta_reforma_posterior is not None
+        assert res.alerta_reforma_posterior.existe_alerta is True
+        assert "registroficial.gob.ec" in res.alerta_reforma_posterior.url_registro_oficial
+
+        # Verificar que segunda lectura use caché sin invalidación infinita
+        res_cached = asyncio.run(svc.resolve_and_fetch_updated_pdf(db, "COGEP", force_refresh=False))
+        assert res_cached.desde_cache is True
+    finally:
+        db.close()
+
 
 

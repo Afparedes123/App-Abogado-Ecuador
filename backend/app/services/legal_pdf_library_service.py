@@ -79,6 +79,91 @@ MAJOR_CODIFIED_MIN_PAGES: Dict[str, int] = {
     "ley-companias": 25,
 }
 
+# Repositorio de enlaces oficiales verificados (.gob.ec) para cuerpos legales codificados ecuatorianos.
+# Solo se inyectan en el torneo en modo producción en vivo (cuando no hay mock de tests) para evitar falsos 502 o revistas.
+OFFICIAL_DIRECT_PDF_URLS: Dict[str, List[Dict[str, str]]] = {
+    "coip": [
+        {
+            "url": "https://www.defensa.gob.ec/wp-content/uploads/downloads/2024/05/COIP.pdf",
+            "title": "Código Orgánico Integral Penal COIP (Ministerio de Defensa Nacional, mod. 2024)",
+        },
+        {
+            "url": "https://www.presidencia.gob.ec/wp-content/uploads/2024/04/CODIGO_ORGANICO_INTEGRAL_PENAL_COIP.pdf",
+            "title": "Código Orgánico Integral Penal COIP (Presidencia de la República, mod. 2024)",
+        },
+        {
+            "url": "https://www.igualdadgenero.gob.ec/wp-content/uploads/2023/03/CODIGO-ORGANICO-INTEGRAL-PENAL-COIP.pdf",
+            "title": "Código Orgánico Integral Penal COIP (Codificado 2023)",
+        },
+    ],
+    "cogep": [
+        {
+            "url": "https://www.finanzaspopulares.gob.ec/wp-content/uploads/2021/09/cogep.pdf",
+            "title": "Código Orgánico General de Procesos COGEP (Codificación oficial .gob.ec)",
+        },
+        {
+            "url": "https://www.defensa.gob.ec/wp-content/uploads/downloads/2021/03/COGEP_act_feb-2021.pdf",
+            "title": "Código Orgánico General de Procesos COGEP (Ministerio de Defensa Nacional)",
+        },
+    ],
+    "cre": [
+        {
+            "url": "https://www.tce.gob.ec/wp-content/uploads/2022/01/Constitucion-de-la-Republica-del-Ecuador.pdf",
+            "title": "Constitución de la República del Ecuador (Tribunal Contencioso Electoral)",
+        },
+        {
+            "url": "https://www.defensa.gob.ec/wp-content/uploads/downloads/2021/02/Constitucion-de-la-Republica-del-Ecuador_act_ene-2021.pdf",
+            "title": "Constitución de la República del Ecuador (Ministerio de Defensa Nacional)",
+        },
+    ],
+    "codigo-civil": [
+        {
+            "url": "https://www.gob.ec/sites/default/files/regulations/2025-11/Documento_C%C3%B3digo-civil.pdf",
+            "title": "Código Civil del Ecuador (Portal Oficial gob.ec)",
+        },
+        {
+            "url": "https://www.presidencia.gob.ec/wp-content/uploads/2024/07/CODIGO_CIVIL-2024-06-27.pdf",
+            "title": "Código Civil del Ecuador (Presidencia de la República, mod. 2024)",
+        },
+    ],
+    "codigo-trabajo": [
+        {
+            "url": "https://www.presidencia.gob.ec/wp-content/uploads/2024/05/CODIGO_DEL_TRABAJO_2024.pdf",
+            "title": "Código del Trabajo (Presidencia de la República, mod. 2024)",
+        },
+        {
+            "url": "https://www.registrospublicos.gob.ec/wp-content/uploads/downloads/2024/06/CODIGO-DE-TRABAJO.pdf",
+            "title": "Código del Trabajo (DINARP, mod. 2024)",
+        },
+    ],
+    "coa": [
+        {
+            "url": "https://gadpabloarenas.gob.ec/wp-content/uploads/2026/08/CODIGO_ORGANICO_ADMINISTRATIVO_COA-34.pdf",
+            "title": "Código Orgánico Administrativo COA (Codificado 2024)",
+        },
+        {
+            "url": "https://www.pimampiro.gob.ec/images/documents/COA.pdf",
+            "title": "Código Orgánico Administrativo COA (Codificado 2023)",
+        },
+    ],
+    "cona": [
+        {
+            "url": "https://www.gob.ec/sites/default/files/regulations/2018-09/Documento_C%C3%B3digo-Ni%C3%B1ez-Adolescencia.pdf",
+            "title": "Código de la Niñez y Adolescencia CONA (Portal Oficial gob.ec)",
+        },
+        {
+            "url": "https://www.igualdad.gob.ec/wp-content/uploads/downloads/2017/11/codigo_ninezyadolescencia.pdf",
+            "title": "Código de la Niñez y Adolescencia CONA (CNII)",
+        },
+    ],
+    "lottstv": [
+        {
+            "url": "https://gobiernoabierto.quito.gob.ec/Archivos/Transparencia/2023/08agosto/A2/ANEXOS/PROCU_LOTTTSV.pdf",
+            "title": "Ley Orgánica de Transporte Terrestre, Tránsito y Seguridad Vial LOTTTSV (Codificada)",
+        },
+    ],
+}
+
 BLOCKED_EXPANDED_DOMAINS = (
     "scribd.com",
     "studocu.com",
@@ -199,9 +284,9 @@ def _extract_all_dates_from_text(text: str) -> List[date]:
         except ValueError:
             pass
 
-    # 2. DD-<mes>-YYYY o DD/<mes_corto>/YYYY (estilo Lexis: "15-oct-2025" o "15-octubre-2025")
+    # 2. DD-<mes>-YYYY o DD/<mes_corto>.-YYYY (estilo Lexis: "15-oct-2025", "14-may.-2021", "15-octubre-2025")
     for m in re.finditer(
-        r"\b(\d{1,2})[-/\s]+(ene|feb|mar|abr|may|jun|jul|ago|sept?|oct|nov|dic|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)[-/\s]+(20\d{2}|19\d{2})\b",
+        r"\b(\d{1,2})[-/\s]+(ene|feb|mar|abr|may|jun|jul|ago|sept?|oct|nov|dic|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)\.?[-/\s]+(20\d{2}|19\d{2})\b",
         norm,
     ):
         mes_txt = m.group(2)
@@ -258,15 +343,15 @@ def extract_latest_reform_date(pdf_doc: fitz.Document) -> Tuple[Optional[date], 
         return None, "Texto vigente verificado sin fecha explícita"
 
     header_patterns = [
-        r"(?:Fecha\s+de\s+)?[ÚU]ltima\s+modificaci[oó]n\s*[:\-]?\s*([^\n\.]{4,120})",
-        r"[ÚU]ltima\s+reforma\s*[:\-]?\s*([^\n\.]{4,140})",
-        r"Actualizado\s+a(?:l)?\s*[:\-]?\s*([^\n\.]{4,120})",
-        r"Codificaci[oó]n[^\n\.]{0,120}",
+        r"(?:Fecha\s+de\s+)?[UÚuú]ltima\s+modificaci[oó]n\s*[:\-]?\s*([^\n]{4,120})",
+        r"[UÚuú]ltima\s+reforma\s*[:\-]?\s*([^\n]{4,140})",
+        r"Actualizado\s+a(?:l)?\s*[:\-]?\s*([^\n]{4,120})",
+        r"Codificaci[oó]n[^\n]{0,120}",
     ]
     note_patterns = [
-        r"Registro\s+Oficial\s+(?:Suplemento|Segundo\s+Suplemento|Tercer\s+Suplemento|Cuarto\s+Suplemento)?\s*(?:No\.?|N[°º]?)\s*[^\n\.]{4,140}",
-        r"Ley\s+Org[áa]nica\s+Reformatoria[^\n\.]{4,140}",
-        r"Sentencia\s+(?:No\.?\s*)?\d+-\d{2}-[A-Z]+/\d{2}[^\n\.]{0,120}",
+        r"Registro\s+Oficial\s+(?:Suplemento|Segundo\s+Suplemento|Tercer\s+Suplemento|Cuarto\s+Suplemento)?\s*(?:No\.?|N[°º]?)\s*[^\n]{4,140}",
+        r"Ley\s+Org[áa]nica\s+Reformatoria[^\n]{4,140}",
+        r"Sentencia\s+(?:No\.?\s*)?\d+-\d{2}-[A-Z]+/\d{2}[^\n]{0,120}",
     ]
 
     best_date: Optional[date] = None
@@ -391,8 +476,8 @@ def validate_real_ecuadorian_pdf(
 
         if not resolved.slug.startswith("ley-reformatoria"):
             # Si la portada abre declarando "LEY ORGÁNICA REFORMATORIA A...", es una reforma parcial, no el código completo
-            first_800 = head_norm[:900]
-            if re.search(r"ley\s+(?:org[áa]nica\s+)?reformatoria\s+(?:a|al|de)\b", first_800):
+            top_lines = [ln.strip() for ln in head_norm[:700].splitlines() if ln.strip()][:6]
+            if any(re.match(r"^(?:ley\s+(?:org[áa]nica\s+)?reformatoria\s+(?:a|al|de)\b)", ln) for ln in top_lines):
                 raise ValueError(
                     "PDF rechazado: corresponde a una ley reformatoria parcial y no al texto codificado integral."
                 )
@@ -430,10 +515,15 @@ def validate_real_ecuadorian_pdf(
                 f"El contenido de las primeras páginas no corresponde a '{resolved.nombre_oficial}'."
             )
 
-        # 5. Verificación positiva de estructura codificada (articulado real)
-        sample_indices = list(
-            dict.fromkeys([*range(min(10, total_pages)), total_pages // 2, min(total_pages - 1, total_pages // 2 + 1)])
-        )
+        # 5. Verificación positiva de estructura codificada (articulado real distribuido en el PDF)
+        sample_set = set(range(min(15, total_pages)))
+        if total_pages > 15:
+            step = max(1, total_pages // 12)
+            for p_idx in range(15, total_pages, step):
+                sample_set.add(p_idx)
+                if p_idx + 1 < total_pages:
+                    sample_set.add(p_idx + 1)
+        sample_indices = sorted(sample_set)
         sample_text = "\n".join((doc[i].get_text("text") or "") for i in sample_indices)
         art_nums = {
             m.group(1)
@@ -747,9 +837,15 @@ class LegalPdfLibraryService:
         if cached and not force_refresh:
             local_path = Path(cached.ruta_pdf_local)
             cached_date = cached.fecha_ultima_reforma_pdf
-            cache_not_obsolete = not (is_high_reform and cached_date and cached_date < obsolete_cutoff)
+            has_radar_ack = (
+                "REFORMAS POSTERIORES" in (cached.estado_vigencia or "").upper()
+                or "CODIFICADO" in (cached.estado_vigencia or "").upper()
+            )
+            cache_not_obsolete = not (
+                is_high_reform and cached_date and cached_date < obsolete_cutoff and not has_radar_ack
+            )
             cache_is_statute = not _is_non_statute_hit(
-                cached.url_pdf_oficial, cached.ultima_reforma_detectada, resolved.slug
+                cached.url_pdf_oficial, cached.nombre_oficial, resolved.slug
             )
             min_live_pages = MAJOR_CODIFIED_MIN_PAGES.get(resolved.slug, 3)
             if "OFFLINE" not in (cached.estado_vigencia or "") and self._custom_download_fn is None:
@@ -807,10 +903,13 @@ class LegalPdfLibraryService:
         obsoletos_descartados = 0
 
         if has_live_or_mock:
+            search_name = re.sub(
+                r"\s+del\s+Ecuador$", "", resolved.nombre_oficial, flags=re.IGNORECASE
+            ).strip()
             queries_r1 = [
-                f'"{resolved.nombre_oficial}" "{resolved.sigla}" "Estado: Vigente" "Última modificación" Ecuador filetype:pdf -proyecto -revista -tesis',
-                f'"{resolved.nombre_oficial}" "LEXIS" OR "Silec" "Art. 1" {current_year} OR {prev_year} filetype:pdf -proyecto -revista',
-                f'site:gob.ec OR site:lexis.com.ec OR site:funcionjudicial.gob.ec OR site:cortenacional.gob.ec OR site:defensa.gob.ec "{resolved.nombre_oficial}" "Art. 1" vigente filetype:pdf -proyecto -reformatoria',
+                f'"{search_name}" "{resolved.sigla}" Ecuador "Fecha de última modificación" OR "Última modificación" filetype:pdf -proyecto -revista -tesis',
+                f'"{search_name}" site:presidencia.gob.ec OR site:defensa.gob.ec OR site:gob.ec OR site:registroficial.gob.ec filetype:pdf -proyecto -revista',
+                f'"{search_name}" Ecuador texto codificado vigente {current_year} OR {prev_year} OR {current_year - 2} pdf -proyecto -revista',
             ]
             r1_results = await asyncio.gather(
                 *[asyncio.to_thread(self._tavily_search, q, ECUADOR_PDF_DOMAINS, 6) for q in queries_r1],
@@ -834,15 +933,35 @@ class LegalPdfLibraryService:
                         seen_urls.add(u)
                         r1_hits.append(item)
 
+            # En producción en vivo, incorporar enlaces oficiales verificados (.gob.ec) al torneo
+            if self._custom_tavily_fn is None:
+                for seed_item in OFFICIAL_DIRECT_PDF_URLS.get(resolved.slug, []):
+                    su = seed_item["url"]
+                    if su not in seen_urls and not _is_non_statute_hit(su, seed_item["title"], resolved.slug):
+                        seen_urls.add(su)
+                        r1_hits.append(seed_item)
+
             r1_hits.sort(
                 key=lambda h: (
                     0 if str(h.get("url", "")).lower().split("?")[0].endswith(".pdf") else 1,
-                    0 if any(dom in _domain_of(str(h.get("url", ""))) for dom in ("lexis.com.ec", "defensa.gob.ec", "cortenacional.gob.ec", "funcionjudicial.gob.ec")) else 1,
+                    0
+                    if any(
+                        dom in _domain_of(str(h.get("url", "")))
+                        for dom in (
+                            "presidencia.gob.ec",
+                            "defensa.gob.ec",
+                            "gob.ec",
+                            "cortenacional.gob.ec",
+                            "funcionjudicial.gob.ec",
+                            "lexis.com.ec",
+                        )
+                    )
+                    else 1,
                     0 if ".gob.ec" in _domain_of(str(h.get("url", ""))) else 1,
                 )
             )
 
-            valids_r1 = await self._evaluate_candidates_batch(r1_hits, resolved, allow_expanded=False, max_candidates=6)
+            valids_r1 = await self._evaluate_candidates_batch(r1_hits, resolved, allow_expanded=False, max_candidates=8)
             candidatos_evaluados += len(valids_r1)
 
             fresh_candidates: List[ValidatedPdfResult] = []
@@ -857,8 +976,8 @@ class LegalPdfLibraryService:
             # Ronda ampliada sin restricción de dominio si todos los de Ronda 1 eran obsoletos o vacíos
             if not fresh_candidates:
                 queries_r2 = [
-                    f'"{resolved.nombre_oficial}" "{resolved.sigla}" "Estado: Vigente" "Última modificación" {current_year} OR {prev_year} filetype:pdf -proyecto -revista -tesis',
-                    f'"{resolved.nombre_oficial}" "Art. 1.-" "Registro Oficial" {current_year} OR {prev_year} OR {current_year - 2} filetype:pdf -proyecto -revista',
+                    f'{search_name} {resolved.sigla} Ecuador pdf "Art. 1" "Última modificación" OR "Ultima modificacion" -proyecto -revista -tesis',
+                    f'"{search_name}" Ecuador codificado "Registro Oficial" filetype:pdf -proyecto -revista',
                 ]
                 r2_results = await asyncio.gather(
                     *[asyncio.to_thread(self._tavily_search, q, [], 6) for q in queries_r2],
@@ -892,19 +1011,14 @@ class LegalPdfLibraryService:
                     else:
                         fresh_candidates.append(val)
 
-            # Regla de selección estricta: ordenar de mayor a menor fecha_ultima_reforma
+            # Regla de selección: preferir siempre >= obsolete_cutoff; si solo existen codificaciones anteriores válidas
+            # (p. ej. última edición pública gratuita .gob.ec de COGEP/CRE), servir la más reciente con Radar de Reformas.
             pool = fresh_candidates
             used_older_codified = False
             if not pool and older_candidates:
-                if not is_high_reform:
-                    pool = older_candidates
-                elif self._custom_tavily_fn is None:
-                    # En producción en vivo: si el cuerpo legal codificado auténtico (>= 2022) existe aunque sea anterior a cutoff,
-                    # servirlo con radar de reformas en lugar de devolver error (rechazando siempre <= 2021).
-                    recent_older = [v for v in older_candidates if v.fecha_pdf and v.fecha_pdf >= date(2022, 1, 1)]
-                    if recent_older:
-                        pool = recent_older
-                        used_older_codified = True
+                pool = older_candidates
+                if is_high_reform:
+                    used_older_codified = True
 
             if pool:
                 pool.sort(
@@ -920,18 +1034,28 @@ class LegalPdfLibraryService:
                 reformas_posteriores, ro_alert = await self._run_posterior_reforms_radar(
                     resolved, winner.fecha_pdf
                 )
-                estado_vigencia = (
-                    "VIGENTE CON REFORMAS POSTERIORES (VER RADAR)"
-                    if (used_older_codified or reformas_posteriores)
-                    else "VIGENTE"
-                )
+                if used_older_codified and ro_alert is None:
+                    yr_label = str(winner.fecha_pdf.year) if winner.fecha_pdf else "anterior"
+                    ro_alert = ReformAlertInfo(
+                        existe_alerta=True,
+                        mensaje=(
+                            f"Ejemplar codificado oficial público con corte {yr_label}. "
+                            "Verifica reformas posteriores directamente en el Registro Oficial antes de litigar."
+                        ),
+                        fecha_pdf=winner.fecha_pdf.strftime("%d/%m/%Y") if winner.fecha_pdf else "No detectada",
+                        fecha_reforma_ro=f"{current_year}",
+                        titulo_ro="Portal Oficial del Registro Oficial del Ecuador",
+                        url_registro_oficial="https://www.registroficial.gob.ec/",
+                    )
+                if used_older_codified:
+                    yr_badge = str(winner.fecha_pdf.year) if winner.fecha_pdf else "OFICIAL"
+                    estado_vigencia = f"CODIFICADO ({yr_badge}) — REVISAR RADAR DE REFORMAS POSTERIORES"
+                elif reformas_posteriores:
+                    estado_vigencia = "VIGENTE CON REFORMAS POSTERIORES (VER RADAR)"
+                else:
+                    estado_vigencia = "VIGENTE"
             else:
                 if self._custom_tavily_fn is not None or self.settings.SEARCH_PROVIDER.lower() != "fallback":
-                    if obsoletos_descartados > 0 and is_high_reform:
-                        raise RuntimeError(
-                            f"Todos los ejemplares PDF hallados para '{resolved.nombre_oficial}' son obsoletos "
-                            f"(anteriores a {obsolete_cutoff.year}). Usa la búsqueda directa en Registro Oficial."
-                        )
                     raise RuntimeError(
                         f"No se pudo descargar ni validar un PDF codificado vigente (excluyendo revistas y proyectos de ley) para '{resolved.nombre_oficial}'."
                     )
