@@ -29,6 +29,7 @@ import {
   type PleadingTypeInfo,
   type PosturaLitigio,
 } from "@/lib/api";
+import { ConsolidatedDossierPanel } from "@/components/ConsolidatedDossierPanel";
 
 interface CasePleadingsGeneratorProps {
   caseId: string;
@@ -57,6 +58,7 @@ export function CasePleadingsGenerator({
   const [editedMarkdown, setEditedMarkdown] = useState<string>("");
 
   const [datos, setDatos] = useState<DatosPartesYAbogado>({});
+  const [dossier, setDossier] = useState<ConsolidatedDossierData | null>(null);
   const [instrucciones, setInstrucciones] = useState("");
   const [showDatosOpcionales, setShowDatosOpcionales] = useState(false);
 
@@ -110,46 +112,81 @@ export function CasePleadingsGenerator({
 
     fetchDossierConsolidado(caseId)
       .then((dc: ConsolidatedDossierData) => {
-        const actor = dc.datos_accionante_o_actor || {};
-        const demandado = dc.datos_accionado_o_demandado || {};
-        const proc = dc.datos_proceso || {};
-        const comp =
-          postura === "ACCIONADO" && !actor.nombres_completos && demandado.nombres_completos
-            ? demandado
-            : actor;
-        const contra = comp === actor ? demandado : actor;
-
-        const hasAny = Boolean(
-          comp.nombres_completos ||
-            comp.cedula_o_ruc ||
-            contra.nombres_completos ||
-            proc.numero_proceso_satje ||
-            proc.numero_boleta_o_acto ||
-            proc.cuantia_estimada
-        );
-        if (!hasAny) return;
-        setAutoFilledDossier(true);
-        setDatos((prev) => ({
-          ...prev,
-          nombre_compareciente: prev.nombre_compareciente || comp.nombres_completos || "",
-          cedula_compareciente: prev.cedula_compareciente || comp.cedula_o_ruc || "",
-          domicilio_compareciente: prev.domicilio_compareciente || comp.direccion_domicilio || "",
-          correo_compareciente: prev.correo_compareciente || comp.correo_electronico || "",
-          nombre_contraparte: prev.nombre_contraparte || contra.nombres_completos || "",
-          cedula_ruc_contraparte: prev.cedula_ruc_contraparte || contra.cedula_o_ruc || "",
-          direccion_citacion_contraparte:
-            prev.direccion_citacion_contraparte ||
-            demandado.lugar_citacion_o_notificacion ||
-            contra.direccion_domicilio ||
-            "",
-          numero_proceso_satje: prev.numero_proceso_satje || proc.numero_proceso_satje || "",
-          numero_ndd: prev.numero_ndd || proc.numero_ndd_fiscalia || "",
-          numero_boleta: prev.numero_boleta || proc.numero_boleta_o_acto || "",
-          cuantia: prev.cuantia || proc.cuantia_estimada || "",
-        }));
+        setDossier(dc);
+        applyDossierToDatos(dc, false);
       })
       .catch(() => {});
-  }, [caseId, materiaId, postura]);
+  }, [caseId, materiaId, postura]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const applyDossierToDatos = (dc: ConsolidatedDossierData, overwrite: boolean = true) => {
+    setDossier(dc);
+    const actor = dc.datos_accionante_o_actor || {};
+    const demandado = dc.datos_accionado_o_demandado || {};
+    const proc = dc.datos_proceso || {};
+    const comp =
+      postura === "ACCIONADO" && !actor.nombres_completos && demandado.nombres_completos
+        ? demandado
+        : actor;
+    const contra = comp === actor ? demandado : actor;
+
+    const hasAny = Boolean(
+      comp.nombres_completos ||
+        comp.cedula_o_ruc ||
+        contra.nombres_completos ||
+        proc.numero_proceso_satje ||
+        proc.numero_boleta_o_acto ||
+        proc.cuantia_estimada
+    );
+    if (hasAny) setAutoFilledDossier(true);
+
+    setDatos((prev) => ({
+      ...prev,
+      nombre_compareciente:
+        (overwrite ? comp.nombres_completos : prev.nombre_compareciente) ||
+        comp.nombres_completos ||
+        "",
+      cedula_compareciente:
+        (overwrite ? comp.cedula_o_ruc : prev.cedula_compareciente) ||
+        comp.cedula_o_ruc ||
+        "",
+      domicilio_compareciente:
+        (overwrite ? comp.direccion_domicilio : prev.domicilio_compareciente) ||
+        comp.direccion_domicilio ||
+        "",
+      correo_compareciente:
+        (overwrite ? comp.correo_electronico : prev.correo_compareciente) ||
+        comp.correo_electronico ||
+        "",
+      nombre_contraparte:
+        (overwrite ? contra.nombres_completos : prev.nombre_contraparte) ||
+        contra.nombres_completos ||
+        "",
+      cedula_ruc_contraparte:
+        (overwrite ? contra.cedula_o_ruc : prev.cedula_ruc_contraparte) ||
+        contra.cedula_o_ruc ||
+        "",
+      direccion_citacion_contraparte:
+        (overwrite
+          ? demandado.lugar_citacion_o_notificacion || contra.direccion_domicilio
+          : prev.direccion_citacion_contraparte) ||
+        demandado.lugar_citacion_o_notificacion ||
+        contra.direccion_domicilio ||
+        "",
+      numero_proceso_satje:
+        (overwrite ? proc.numero_proceso_satje : prev.numero_proceso_satje) ||
+        proc.numero_proceso_satje ||
+        "",
+      numero_ndd:
+        (overwrite ? proc.numero_ndd_fiscalia : prev.numero_ndd) ||
+        proc.numero_ndd_fiscalia ||
+        "",
+      numero_boleta:
+        (overwrite ? proc.numero_boleta_o_acto : prev.numero_boleta) ||
+        proc.numero_boleta_o_acto ||
+        "",
+      cuantia: (overwrite ? proc.cuantia_estimada : prev.cuantia) || proc.cuantia_estimada || "",
+    }));
+  };
 
   const updateDatos = (patch: Partial<DatosPartesYAbogado>) => {
     setDatos((prev) => {
@@ -253,8 +290,35 @@ export function CasePleadingsGenerator({
 
   const currentTypeInfo = tipos.find((t) => t.tipo_escrito === selectedTipo);
 
+  const trackedFieldValues = [
+    datos.nombre_compareciente,
+    datos.cedula_compareciente,
+    datos.domicilio_compareciente,
+    datos.correo_compareciente,
+    datos.nombre_contraparte,
+    datos.cedula_ruc_contraparte,
+    datos.direccion_citacion_contraparte,
+    datos.numero_proceso_satje || datos.numero_ndd || datos.numero_boleta,
+    datos.cuantia,
+    datos.nombre_abogado,
+    datos.matricula_abogado,
+    datos.casillero_judicial,
+    datos.correo_abogado,
+  ];
+  const filledCount = trackedFieldValues.filter((v) => Boolean(v && v.trim())).length;
+  const missingCount = trackedFieldValues.length - filledCount;
+
   return (
     <div className="space-y-6">
+      {dossier && (
+        <ConsolidatedDossierPanel
+          caseId={caseId}
+          initialDossier={dossier}
+          onDossierUpdated={(updated) => applyDossierToDatos(updated, true)}
+          defaultOpen={false}
+        />
+      )}
+
       {/* Generador */}
       <form
         onSubmit={handleGenerate}
@@ -269,6 +333,16 @@ export function CasePleadingsGenerator({
             <p className="text-xs text-slate-600">
               Solo muestra formatos procesalmente compatibles con <strong>{materiaId}</strong> y postura <strong>{postura}</strong>. Los datos faltantes quedan marcados con [COMPLETAR: ...].
             </p>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                {filledCount} de {trackedFieldValues.length} campos auto-llenados desde documentos y patrocinio
+              </span>
+              {missingCount > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-medium text-amber-800">
+                  {missingCount} campo(s) por completar ([COMPLETAR: ...])
+                </span>
+              )}
+            </div>
           </div>
           <button
             type="button"

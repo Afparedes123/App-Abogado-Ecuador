@@ -26,6 +26,7 @@ import {
   type DocumentoOrigen,
   type DossierCrossExamination,
 } from "@/lib/api";
+import { ConsolidatedDossierPanel } from "@/components/ConsolidatedDossierPanel";
 
 interface CaseDocumentsVaultProps {
   caseId: string | null;
@@ -751,76 +752,14 @@ export function CaseDocumentsVault({
           </div>
         )}
 
-      {/* Ficha Consolidada Auto-Llenada y Análisis Técnico-Forense (Capa 11) */}
-      {dossier && docs.length > 0 && (
-        <details className="rounded-lg border border-blue-200 bg-blue-50/40 p-4 text-xs text-slate-800">
-          <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 font-semibold text-blue-950 select-none">
-            <span className="flex items-center gap-1.5">
-              <FileSearch className="h-4 w-4 text-blue-600" />
-              Ficha Consolidada Auto-Llenada y Análisis Técnico-Forense (Capa 11)
-            </span>
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700">
-              {dossier.catalogo_pruebas_y_anexos.length} anexo(s) · {dossier.linea_tiempo_eventos.length} evento(s)
-              <ChevronDown className="h-3.5 w-3.5" />
-            </span>
-          </summary>
-
-          <div className="mt-3 space-y-3 border-t border-blue-200/70 pt-3">
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-              <div className="rounded border border-slate-200 bg-white p-2.5 space-y-1">
-                <p className="font-semibold text-slate-900">Accionante / Compareciente</p>
-                <p><strong>Nombre:</strong> {dossier.datos_accionante_o_actor.nombres_completos || "No consta"}</p>
-                <p><strong>Cédula/RUC:</strong> {dossier.datos_accionante_o_actor.cedula_o_ruc || "No consta"}</p>
-                <p><strong>Domicilio:</strong> {dossier.datos_accionante_o_actor.direccion_domicilio || "No consta"}</p>
-              </div>
-              <div className="rounded border border-slate-200 bg-white p-2.5 space-y-1">
-                <p className="font-semibold text-slate-900">Accionado / Contraparte</p>
-                <p><strong>Nombre:</strong> {dossier.datos_accionado_o_demandado.nombres_completos || "No consta"}</p>
-                <p><strong>Cédula/RUC:</strong> {dossier.datos_accionado_o_demandado.cedula_o_ruc || "No consta"}</p>
-                <p><strong>Citación:</strong> {dossier.datos_accionado_o_demandado.lugar_citacion_o_notificacion || dossier.datos_accionado_o_demandado.direccion_domicilio || "No consta"}</p>
-              </div>
-              <div className="rounded border border-slate-200 bg-white p-2.5 space-y-1">
-                <p className="font-semibold text-slate-900">Datos del Proceso</p>
-                <p><strong>SATJE / NDD / Boleta:</strong> {dossier.datos_proceso.numero_proceso_satje || dossier.datos_proceso.numero_ndd_fiscalia || dossier.datos_proceso.numero_boleta_o_acto || "No consta"}</p>
-                <p><strong>Autoridad:</strong> {dossier.datos_proceso.unidad_judicial_o_fiscalia || "No consta"}</p>
-                <p><strong>Cuantía:</strong> {dossier.datos_proceso.cuantia_estimada || "No consta"}</p>
-              </div>
-            </div>
-
-            {dossier.analisis_tecnico_documental.fortalezas_probatorias.length > 0 && (
-              <div className="rounded border border-emerald-200 bg-white p-2.5">
-                <p className="mb-1 font-semibold text-emerald-900">Fortalezas probatorias</p>
-                <ul className="list-disc pl-4 space-y-0.5">
-                  {dossier.analisis_tecnico_documental.fortalezas_probatorias.map((f, i) => (
-                    <li key={i}>{f}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {dossier.analisis_tecnico_documental.debilidades_y_riesgos_detectados.length > 0 && (
-              <div className="rounded border border-amber-200 bg-white p-2.5">
-                <p className="mb-1 font-semibold text-amber-900">Debilidades y riesgos a subsanar</p>
-                <ul className="list-disc pl-4 space-y-0.5">
-                  {dossier.analisis_tecnico_documental.debilidades_y_riesgos_detectados.map((d, i) => (
-                    <li key={i}>{d}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {dossier.analisis_tecnico_documental.vicios_y_contradicciones_contraparte.length > 0 && (
-              <div className="rounded border border-rose-200 bg-white p-2.5">
-                <p className="mb-1 font-semibold text-rose-900">Vicios y contradicciones detectados en contraparte</p>
-                <ul className="list-disc pl-4 space-y-0.5">
-                  {dossier.analisis_tecnico_documental.vicios_y_contradicciones_contraparte.map((v, i) => (
-                    <li key={i}>{v}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
-        </details>
+      {/* Ficha Consolidada Auto-Llenada Editable y Análisis Técnico-Forense (Capas 11 y 14) */}
+      {dossier && docs.length > 0 && caseId && (
+        <ConsolidatedDossierPanel
+          caseId={caseId}
+          initialDossier={dossier}
+          onDossierUpdated={(updated) => setDossier(updated)}
+          defaultOpen={true}
+        />
       )}
     </div>
   );

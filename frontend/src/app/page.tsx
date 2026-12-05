@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, RefreshCw, Scale } from "lucide-react";
+import { AlertCircle, ArrowLeft, BookOpen, RefreshCw, Scale } from "lucide-react";
 import {
   construirEstrategia,
   crearCasoBorrador,
@@ -19,6 +19,7 @@ import { MatterBoard } from "@/components/MatterBoard";
 import { CaseIntakeForm } from "@/components/CaseIntakeForm";
 import { DiagnosisReviewPanel } from "@/components/DiagnosisReviewPanel";
 import { StrategyViewer } from "@/components/StrategyViewer";
+import { LegalLibraryViewer } from "@/components/LegalLibraryViewer";
 
 export default function HomePage() {
   const [materias, setMaterias] = useState<LegalMatter[]>([]);
@@ -28,6 +29,7 @@ export default function HomePage() {
   const [draftRelato, setDraftRelato] = useState("");
   const [draftCanton, setDraftCanton] = useState("Quito");
   const [draftCaseId, setDraftCaseId] = useState<string | null>(null);
+  const [showBiblioteca, setShowBiblioteca] = useState(false);
   const draftPromiseRef = useRef<Promise<string> | null>(null);
 
   const [loadingMaterias, setLoadingMaterias] = useState(true);
@@ -256,7 +258,7 @@ export default function HomePage() {
   return (
     <div className="min-h-screen bg-slate-50">
       <header className="border-b border-slate-200 bg-slate-900 text-white">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-400 text-slate-950">
               <Scale className="h-5 w-5" />
@@ -271,69 +273,101 @@ export default function HomePage() {
             </div>
           </div>
 
-          {diagnosis && (
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={handleReset}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+              onClick={() => setShowBiblioteca((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                showBiblioteca
+                  ? "border-amber-400 bg-amber-400 text-slate-950 hover:bg-amber-300"
+                  : "border-slate-700 bg-slate-800 text-slate-100 hover:border-amber-400/70 hover:bg-slate-700"
+              }`}
             >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Nuevo Caso
+              {showBiblioteca ? (
+                <>
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  Volver al Caso Actual
+                </>
+              ) : (
+                <>
+                  <BookOpen className="h-3.5 w-3.5 text-amber-400" />
+                  Códigos y Leyes (PDF)
+                </>
+              )}
             </button>
-          )}
+
+            {diagnosis && !showBiblioteca && (
+              <button
+                type="button"
+                onClick={handleReset}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Nuevo Caso
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl space-y-8 px-4 py-8 sm:px-6">
-        {error && (
-          <div className="flex items-center gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
-            <AlertCircle className="h-5 w-5 shrink-0 text-rose-600" />
-            <span>{error}</span>
+      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+        {showBiblioteca && (
+          <div className="mb-8">
+            <LegalLibraryViewer />
           </div>
         )}
 
-        {loadingMaterias ? (
-          <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600">
-            Cargando catálogo jurídico ecuatoriano...
-          </div>
-        ) : (
-          <MatterBoard
-            materias={materias}
-            selectedId={selectedMatter?.id || null}
-            onSelect={handleSelectMatter}
-          />
-        )}
+        <div className={showBiblioteca ? "hidden" : "space-y-8"}>
+          {error && (
+            <div className="flex items-center gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
+              <AlertCircle className="h-5 w-5 shrink-0 text-rose-600" />
+              <span>{error}</span>
+            </div>
+          )}
 
-        {selectedMatter && !diagnosis && (
-          <CaseIntakeForm
-            matter={selectedMatter}
-            loading={loadingDiagnosis}
-            initialRelato={draftRelato}
-            initialCanton={draftCanton}
-            draftCaseId={draftCaseId}
-            onEnsureDraftCaseId={handleEnsureDraftCaseId}
-            onSubmit={handleDiagnose}
-          />
-        )}
+          {loadingMaterias ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600">
+              Cargando catálogo jurídico ecuatoriano...
+            </div>
+          ) : (
+            <MatterBoard
+              materias={materias}
+              selectedId={selectedMatter?.id || null}
+              onSelect={handleSelectMatter}
+            />
+          )}
 
-        {diagnosis && (
-          <DiagnosisReviewPanel
-            diagnosis={diagnosis}
-            loadingStrategy={loadingStrategy}
-            refreshingDiagnosis={refreshingDiagnosis}
-            strategyError={error}
-            onRefreshDiagnosis={handleRefreshDiagnosis}
-            onBuildStrategy={handleBuildStrategy}
-          />
-        )}
+          {selectedMatter && !diagnosis && (
+            <CaseIntakeForm
+              matter={selectedMatter}
+              loading={loadingDiagnosis}
+              initialRelato={draftRelato}
+              initialCanton={draftCanton}
+              draftCaseId={draftCaseId}
+              onEnsureDraftCaseId={handleEnsureDraftCaseId}
+              onSubmit={handleDiagnose}
+            />
+          )}
 
-        {strategy && (
-          <StrategyViewer
-            result={strategy}
-            onRefinementApplied={handleRefinementApplied}
-            onRedirectMatter={handleRedirectMatter}
-          />
-        )}
+          {diagnosis && (
+            <DiagnosisReviewPanel
+              diagnosis={diagnosis}
+              loadingStrategy={loadingStrategy}
+              refreshingDiagnosis={refreshingDiagnosis}
+              strategyError={error}
+              onRefreshDiagnosis={handleRefreshDiagnosis}
+              onBuildStrategy={handleBuildStrategy}
+            />
+          )}
+
+          {strategy && (
+            <StrategyViewer
+              result={strategy}
+              onRefinementApplied={handleRefinementApplied}
+              onRedirectMatter={handleRedirectMatter}
+            />
+          )}
+        </div>
       </main>
     </div>
   );

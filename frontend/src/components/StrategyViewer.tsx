@@ -240,20 +240,49 @@ export function StrategyViewer({
             {result.investigacion?.resumen_busqueda_cascada && (
               <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-800">
-                    Búsqueda Jurisprudencial en Cascada (CCE / CNJ):
-                  </span>
-                  <span className="text-slate-600">
-                    Niveles activados: {result.investigacion.resumen_busqueda_cascada.niveles_activados.length} ·{" "}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-slate-800">
+                      Trazabilidad de búsqueda en cascada:
+                    </span>
+                    {result.investigacion.resumen_busqueda_cascada.niveles_activados.map((nv) => {
+                      const count =
+                        result.investigacion.resumen_busqueda_cascada?.nivel_donde_se_encontraron?.[
+                          nv
+                        ] || 0;
+                      const label =
+                        nv === "NIVEL_1_ANALOGIA_DIRECTA"
+                          ? "Analogía directa"
+                          : nv === "NIVEL_2_INSTITUCION_JURIDICA"
+                            ? "Institución jurídica"
+                            : "Precedente vinculante";
+                      return (
+                        <span
+                          key={nv}
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            count > 0
+                              ? "bg-blue-100 text-blue-800"
+                              : "bg-slate-200/70 text-slate-600"
+                          }`}
+                        >
+                          {label} ({count})
+                        </span>
+                      );
+                    })}
+                  </div>
+                  <span className="text-[11px] text-slate-600">
                     Aprobados: {result.investigacion.resumen_busqueda_cascada.candidatos_aprobados}
                     {result.investigacion.resumen_busqueda_cascada.fallo_verificacion_literal > 0 && (
-                      <> · Descartados sin cita literal: {result.investigacion.resumen_busqueda_cascada.fallo_verificacion_literal}</>
+                      <>
+                        {" "}
+                        · Descartados sin cita literal:{" "}
+                        {result.investigacion.resumen_busqueda_cascada.fallo_verificacion_literal}
+                      </>
                     )}
                   </span>
                 </div>
                 {result.investigacion.resumen_busqueda_cascada.influencia_documentos_adjuntos &&
                   result.investigacion.resumen_busqueda_cascada.influencia_documentos_adjuntos.length > 0 && (
-                    <p className="mt-1 text-[11px] text-slate-600">
+                    <p className="mt-1.5 text-[11px] text-slate-600">
                       <strong>Documentos considerados en la búsqueda:</strong>{" "}
                       {result.investigacion.resumen_busqueda_cascada.influencia_documentos_adjuntos.join(" | ")}
                     </p>
@@ -262,87 +291,153 @@ export function StrategyViewer({
             )}
 
             {result.estrategia.jurisprudencia_citable.map((j, idx) => {
-              const cite =
+              const matchedPrec = result.investigacion?.precedentes_verificados?.find(
+                (p) => p.identificador.trim().toLowerCase() === j.numero_sentencia.trim().toLowerCase()
+              );
+              const matchedSent = [
+                ...(result.investigacion?.sentencias_favorables || []),
+                ...(result.investigacion?.sentencias_adversas_criticas || []),
+              ].find(
+                (s) => s.numero_sentencia.trim().toLowerCase() === j.numero_sentencia.trim().toLowerCase()
+              );
+
+              const fechaFallo = matchedPrec?.fecha_o_anio || matchedSent?.fecha_sentencia || "";
+              const ubicacion = j.ubicacion_extracto || matchedPrec?.ubicacion_extracto || "Ratio decidendi";
+              const literalQuote =
+                j.extracto_literal_verificado || matchedPrec?.extracto_literal_verificado || "";
+              const porQueSirve =
+                matchedPrec?.por_que_sirve_en_este_caso || j.aplicacion_estrategica;
+              const paragraphForPleading =
                 j.como_citar_en_escrito ||
-                `${j.organo}, ${j.numero_sentencia}${j.ubicacion_extracto ? ` (${j.ubicacion_extracto})` : ""}: "${j.extracto_literal_verificado || j.ratio_decidendi}" (${j.url_oficial})`;
+                matchedPrec?.como_citar_en_escrito ||
+                `Conforme ha establecido la ${j.organo === "CNJ" ? "Corte Nacional de Justicia" : "Corte Constitucional"} del Ecuador en ${j.numero_sentencia} (${ubicacion}): "${literalQuote || j.ratio_decidendi}". ${porQueSirve}`;
+              const literalCopyText = `"${literalQuote || j.ratio_decidendi}" (${j.organo}, ${j.numero_sentencia}, ${ubicacion})`;
+
               const isFav = j.clasificacion === "FAVORABLE";
+              const origenLabel =
+                j.nivel_busqueda_origen === "NIVEL_1_ANALOGIA_DIRECTA"
+                  ? "Analogía directa"
+                  : j.nivel_busqueda_origen === "NIVEL_2_INSTITUCION_JURIDICA"
+                    ? "Institución jurídica"
+                    : j.nivel_busqueda_origen === "NIVEL_3_PRECEDENTE_VINCULANTE_TRANSVERSAL"
+                      ? "Precedente vinculante"
+                      : j.nivel_busqueda_origen?.replaceAll("_", " ");
+
               return (
                 <div
                   key={idx}
-                  className={`rounded-lg border p-4 ${
+                  className={`rounded-xl border p-4 ${
                     isFav
                       ? "border-emerald-200 bg-emerald-50/30"
-                      : "border-rose-200 bg-rose-50/30"
+                      : "border-rose-200 bg-amber-50/40"
                   }`}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <Gavel className="h-4 w-4 text-slate-700" />
+                      <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        {j.organo}
+                      </span>
                       <h4 className="font-semibold text-slate-900">
                         {j.numero_sentencia}
                       </h4>
+                      {fechaFallo && (
+                        <span className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                          {fechaFallo}
+                        </span>
+                      )}
                       <span
-                        className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                        className={`rounded px-2 py-0.5 text-[10px] font-bold ${
                           isFav
                             ? "bg-emerald-100 text-emerald-800"
                             : "bg-rose-100 text-rose-800"
                         }`}
                       >
-                        {j.clasificacion}
+                        {isFav ? "FAVORABLE" : "ADVERSO CRÍTICO"}
                       </span>
                       {j.nivel_vinculacion && (
                         <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-700">
                           {j.nivel_vinculacion.replaceAll("_", " ")}
                         </span>
                       )}
-                      {j.nivel_busqueda_origen && (
+                      {origenLabel && (
                         <span className="rounded bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-700">
-                          {j.nivel_busqueda_origen.replaceAll("_", " ")}
+                          {origenLabel}
                         </span>
                       )}
                     </div>
+
                     <button
                       type="button"
-                      onClick={() => copyText(`jur-${idx}`, cite)}
-                      className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      onClick={() => copyText(`jur-pleading-${idx}`, paragraphForPleading)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50"
                     >
-                      {copiedKey === `jur-${idx}` ? (
+                      {copiedKey === `jur-pleading-${idx}` ? (
                         <>
                           <Check className="h-3.5 w-3.5 text-emerald-600" />
-                          Copiado
+                          Párrafo copiado
                         </>
                       ) : (
                         <>
                           <Copy className="h-3.5 w-3.5" />
-                          Copiar cita
+                          Copiar párrafo listo para el escrito
                         </>
                       )}
                     </button>
                   </div>
-                  <p className="mt-1 text-xs font-medium text-slate-600">{j.organo}</p>
-                  {j.extracto_literal_verificado ? (
-                    <blockquote className="mt-2 rounded border-l-4 border-slate-400 bg-white/80 px-3 py-2 text-xs italic text-slate-800">
-                      <span className="not-italic font-semibold text-slate-700">
-                        Extracto literal verificado{j.ubicacion_extracto ? ` (${j.ubicacion_extracto})` : ""}:{" "}
+
+                  {/* Bloque: Por qué sirve para este caso */}
+                  <div className="mt-3 rounded-lg border border-slate-200/80 bg-white/90 px-3 py-2 text-xs text-slate-800">
+                    <p className="font-semibold text-slate-900">Por qué sirve para este caso:</p>
+                    <p className="mt-0.5 text-slate-700">{porQueSirve}</p>
+                  </div>
+
+                  {/* Bloque desplegable: Extracto Literal Verificado */}
+                  <details open className="mt-2.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
+                    <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 font-semibold text-slate-800 select-none">
+                      <span>
+                        Extracto Literal Verificado ({ubicacion})
                       </span>
-                      &ldquo;{j.extracto_literal_verificado}&rdquo;
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          copyText(`jur-lit-${idx}`, literalCopyText);
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        {copiedKey === `jur-lit-${idx}` ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-600" />
+                            Cita copiada
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" />
+                            Copiar cita textual
+                          </>
+                        )}
+                      </button>
+                    </summary>
+                    <blockquote className="mt-2 border-l-4 border-blue-400 bg-slate-50/70 px-3 py-2 italic text-slate-800">
+                      &ldquo;{literalQuote || j.ratio_decidendi}&rdquo;
                     </blockquote>
-                  ) : (
-                    <p className="mt-2 text-sm text-slate-800">
-                      <strong>Ratio decidendi:</strong> {j.ratio_decidendi}
-                    </p>
-                  )}
-                  <p className="mt-2 text-xs text-slate-700">
-                    <strong>Por qué sirve en este caso:</strong> {j.aplicacion_estrategica}
-                  </p>
-                  <a
-                    href={j.url_oficial}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline"
-                  >
-                    Portal oficial CCE/CNJ <ExternalLink className="h-3 w-3" />
-                  </a>
+                  </details>
+
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500">
+                      Ubicación verificada: <strong>{ubicacion}</strong>
+                    </span>
+                    <a
+                      href={j.url_oficial}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:underline"
+                    >
+                      Abrir documento oficial <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  </div>
                 </div>
               );
             })}

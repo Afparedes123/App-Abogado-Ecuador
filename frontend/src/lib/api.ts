@@ -911,3 +911,117 @@ export async function exportarDocx(caseId: string): Promise<void> {
   a.remove();
   setTimeout(() => window.URL.revokeObjectURL(url), 1500);
 }
+
+// ==========================================
+// CAPA 13 — BIBLIOTECA NORMATIVA OFICIAL PDF
+// ==========================================
+
+export interface LegalCodeCatalogItem {
+  slug: string;
+  sigla: string;
+  nombre_oficial: string;
+  categoria: string;
+  aliases: string[];
+  descripcion_breve: string;
+  en_cache: boolean;
+  ultima_reforma_detectada: string;
+}
+
+export interface ReformAlertInfo {
+  existe_alerta: boolean;
+  mensaje: string;
+  fecha_pdf: string;
+  fecha_reforma_ro: string;
+  titulo_ro: string;
+  url_registro_oficial: string;
+}
+
+export interface ResolveLibraryPdfResponse {
+  slug: string;
+  sigla: string;
+  nombre_oficial: string;
+  url_pdf_oficial: string;
+  dominio_fuente: string;
+  tamano_bytes: number;
+  total_paginas: number;
+  ultima_reforma_detectada: string;
+  estado_vigencia: string;
+  desde_cache: boolean;
+  verificado_en: string;
+  expira_en: string;
+  aviso_redireccion: string;
+  alerta_reforma_posterior?: ReformAlertInfo | null;
+  pdf_proxy_url: string;
+  pdf_descarga_url: string;
+}
+
+export interface PdfSearchMatch {
+  pagina: number;
+  es_definicion_articulo: boolean;
+  titulo_coincidencia: string;
+  fragmento_contexto: string;
+}
+
+export interface PdfSearchResponse {
+  slug: string;
+  query: string;
+  total_coincidencias: number;
+  total_paginas: number;
+  coincidencias: PdfSearchMatch[];
+}
+
+export function getBibliotecaPdfUrl(slug: string, page?: number): string {
+  const base = `${API_BASE}/api/v1/biblioteca/pdf/${encodeURIComponent(slug)}`;
+  return page && page >= 1 ? `${base}#page=${page}` : base;
+}
+
+export function getBibliotecaPdfDownloadUrl(slug: string): string {
+  return `${API_BASE}/api/v1/biblioteca/pdf/${encodeURIComponent(slug)}/descargar`;
+}
+
+export async function fetchCatalogoBiblioteca(
+  q: string = ""
+): Promise<LegalCodeCatalogItem[]> {
+  const qs = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : "";
+  const res = await fetch(`${API_BASE}/api/v1/biblioteca/catalogo${qs}`, {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new Error("No se pudo cargar el catálogo de códigos y leyes del Ecuador.");
+  }
+  return res.json();
+}
+
+export async function resolverPdfBiblioteca(
+  query: string,
+  forceRefresh: boolean = false
+): Promise<ResolveLibraryPdfResponse> {
+  const res = await fetch(`${API_BASE}/api/v1/biblioteca/resolver`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query, force_refresh: forceRefresh }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(
+      err.detail || `No se pudo localizar el PDF oficial para "${query}".`
+    );
+  }
+  return res.json();
+}
+
+export async function buscarEnPdfBiblioteca(
+  slug: string,
+  query: string
+): Promise<PdfSearchResponse> {
+  const res = await fetch(
+    `${API_BASE}/api/v1/biblioteca/pdf/${encodeURIComponent(slug)}/buscar?q=${encodeURIComponent(query)}`,
+    { cache: "no-store" }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "No se pudo realizar la búsqueda dentro del PDF.");
+  }
+  return res.json();
+}
+
