@@ -977,6 +977,7 @@ export interface PdfSearchMatch {
 export interface PdfSearchResponse {
   slug: string;
   query: string;
+  modo_busqueda?: "articulo" | "palabra";
   total_coincidencias: number;
   total_paginas: number;
   coincidencias: PdfSearchMatch[];
@@ -1024,10 +1025,12 @@ export async function resolverPdfBiblioteca(
 
 export async function buscarEnPdfBiblioteca(
   slug: string,
-  query: string
+  query: string,
+  modo?: "auto" | "articulo" | "palabra"
 ): Promise<PdfSearchResponse> {
+  const modeParam = modo && modo !== "auto" ? `&modo=${encodeURIComponent(modo)}` : "";
   const res = await fetch(
-    `${API_BASE}/api/v1/biblioteca/pdf/${encodeURIComponent(slug)}/buscar?q=${encodeURIComponent(query)}`,
+    `${API_BASE}/api/v1/biblioteca/pdf/${encodeURIComponent(slug)}/buscar?q=${encodeURIComponent(query)}${modeParam}`,
     { cache: "no-store" }
   );
   if (!res.ok) {

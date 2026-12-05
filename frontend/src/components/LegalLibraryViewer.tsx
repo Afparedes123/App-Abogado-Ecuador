@@ -40,6 +40,55 @@ interface LegalLibraryViewerProps {
   initialBuscar?: string;
 }
 
+function renderHighlightedSnippet(text: string, query: string): React.ReactNode {
+  const cleanQuery = query.trim();
+  if (!cleanQuery) return text;
+  const fold = (s: string) =>
+    s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const tokens = fold(cleanQuery)
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+  if (tokens.length === 0) return text;
+
+  const nfc = text.normalize("NFC");
+  let folded = "";
+  const origChars: string[] = [];
+  for (const ch of nfc) {
+    const base = ch.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    if (base.length >= 1) {
+      folded += base[0].toLowerCase();
+      origChars.push(ch);
+    }
+  }
+
+  const escaped = tokens.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const rx = new RegExp(`(${escaped.join("|")})`, "gi");
+  const nodes: React.ReactNode[] = [];
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  let k = 0;
+  while ((m = rx.exec(folded)) !== null) {
+    if (m[0].length === 0) {
+      rx.lastIndex += 1;
+      continue;
+    }
+    if (m.index > lastIdx) {
+      nodes.push(origChars.slice(lastIdx, m.index).join(""));
+    }
+    const end = m.index + m[0].length;
+    nodes.push(
+      <mark key={k++} className="rounded bg-amber-200/80 px-0.5 font-semibold text-slate-900">
+        {origChars.slice(m.index, end).join("")}
+      </mark>
+    );
+    lastIdx = end;
+  }
+  if (lastIdx < origChars.length) {
+    nodes.push(origChars.slice(lastIdx).join(""));
+  }
+  return nodes.length > 0 ? nodes : text;
+}
+
 export function LegalLibraryViewer({
   initialCodigo = "",
   initialBuscar = "",
@@ -53,8 +102,11 @@ export function LegalLibraryViewer({
   const [resolveError, setResolveError] = useState<string | null>(null);
 
   const [articleQuery, setArticleQuery] = useState(initialBuscar);
+  const [searchMode, setSearchMode] = useState<"auto" | "articulo" | "palabra">("auto");
   const [searchingArticle, setSearchingArticle] = useState(false);
   const [matches, setMatches] = useState<PdfSearchMatch[]>([]);
+  const [hasSearched, setHasSearched] = useState(false);
+  const [lastSearchedQuery, setLastSearchedQuery] = useState("");
   const [searchError, setSearchError] = useState<string | null>(null);
 
   const [activePage, setActivePage] = useState<number>(1);
@@ -81,6 +133,8 @@ export function LegalLibraryViewer({
       setResolving(true);
       setResolveError(null);
       setMatches([]);
+      setHasSearched(false);
+      setLastSearchedQuery("");
       setSearchError(null);
       setActivePage(1);
       try {
@@ -96,9 +150,11 @@ export function LegalLibraryViewer({
           setArticleQuery(artSearch);
           setSearchingArticle(true);
           try {
-            const found = await buscarEnPdfBiblioteca(data.slug, artSearch);
+            const found = await buscarEnPdfBiblioteca(data.slug, artSearch, "auto");
             if (!cancelled) {
               setMatches(found.coincidencias);
+              setHasSearched(true);
+              setLastSearchedQuery(artSearch);
               if (found.coincidencias.length > 0) {
                 setActivePage(found.coincidencias[0].pagina);
                 setViewerNonce((n) => n + 1);
@@ -134,6 +190,8 @@ export function LegalLibraryViewer({
     setResolving(true);
     setResolveError(null);
     setMatches([]);
+    setHasSearched(false);
+    setLastSearchedQuery("");
     setSearchError(null);
     setArticleQuery("");
     setActivePage(1);
@@ -154,14 +212,21 @@ export function LegalLibraryViewer({
     }
   };
 
-  const handleArticleSearch = async (e?: React.FormEvent) => {
+  const handleArticleSearch = async (
+    e?: React.FormEvent,
+    overrideMode?: "auto" | "articulo" | "palabra"
+  ) => {
     if (e) e.preventDefault();
     if (!resolvedPdf || !articleQuery.trim()) return;
+    const activeMode = overrideMode ?? searchMode;
+    const cleanQ = articleQuery.trim();
     setSearchingArticle(true);
     setSearchError(null);
     try {
-      const res = await buscarEnPdfBiblioteca(resolvedPdf.slug, articleQuery.trim());
+      const res = await buscarEnPdfBiblioteca(resolvedPdf.slug, cleanQ, activeMode);
       setMatches(res.coincidencias);
+      setHasSearched(true);
+      setLastSearchedQuery(cleanQ);
       if (res.coincidencias.length > 0) {
         setActivePage(res.coincidencias[0].pagina);
         setViewerNonce((n) => n + 1);
@@ -194,7 +259,7 @@ export function LegalLibraryViewer({
               Biblioteca Normativa Oficial del Ecuador (PDF Actualizado)
             </h2>
             <p className="mt-0.5 text-xs text-slate-600">
-              Busca cualquier código, ley orgánica o reglamento vigente del Ecuador. El sistema valida PDFs oficiales, detecta reformas del Registro Oficial y permite buscar artículos por página.
+              Busca cualquier código, ley orgánica o reglamento vigente del Ecuador. El sistema valida PDFs oficiales, detecta reformas del Registro Oficial y permite buscar por artículos o palabras clave por página.
             </p>
           </div>
         </div>
@@ -482,19 +547,56 @@ export function LegalLibraryViewer({
             </div>
           </div>
 
-          {/* Grid: Buscador interno de artículos + Visor PDF embebido de pantalla amplia */}
+          {/* Grid: Buscador interno (artículos y palabras) + Visor PDF embebido de pantalla amplia */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-            {/* Panel izquierdo: Buscador interno de artículos */}
+            {/* Panel izquierdo: Buscador interno de artículos y palabras */}
             <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-4">
-              <p className="text-xs font-bold uppercase tracking-wide text-slate-700">
-                Buscador Interno de Artículos
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                  Buscador Interno (Artículos / Palabras)
+                </p>
+              </div>
+
+              <div className="flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-medium">
+                {(
+                  [
+                    { id: "auto", label: "Automático" },
+                    { id: "articulo", label: "Por Artículo" },
+                    { id: "palabra", label: "Por Palabras" },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setSearchMode(tab.id);
+                      if (articleQuery.trim()) {
+                        handleArticleSearch(undefined, tab.id);
+                      }
+                    }}
+                    className={`flex-1 rounded-md px-2 py-1 transition ${
+                      searchMode === tab.id
+                        ? "bg-blue-600 text-white shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
               <form onSubmit={handleArticleSearch} className="flex gap-1.5">
                 <input
                   type="text"
                   value={articleQuery}
                   onChange={(e) => setArticleQuery(e.target.value)}
-                  placeholder="Ej. Art. 153, 142, alimentos..."
+                  placeholder={
+                    searchMode === "articulo"
+                      ? "Ej. Art. 142, 386, 153..."
+                      : searchMode === "palabra"
+                      ? "Ej. embriaguez, despido intempestivo, alimentos..."
+                      : "Ej. Art. 142, embriaguez, despido intempestivo..."
+                  }
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
                 />
                 <button
@@ -530,25 +632,35 @@ export function LegalLibraryViewer({
                           : "border-slate-200 bg-slate-50/50 hover:border-blue-300"
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
                         <span className="rounded bg-blue-600 px-2 py-0.5 text-[10px] font-bold text-white">
                           Página {m.pagina}
                         </span>
-                        {m.es_definicion_articulo && (
-                          <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                        {m.titulo_coincidencia && (
+                          <span
+                            className={`max-w-[200px] truncate rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                              m.es_definicion_articulo
+                                ? "bg-emerald-100 text-emerald-800"
+                                : "bg-slate-200/80 text-slate-800"
+                            }`}
+                          >
                             {m.titulo_coincidencia}
                           </span>
                         )}
                       </div>
                       <p className="mt-1.5 line-clamp-4 text-[11px] text-slate-700">
-                        {m.fragmento_contexto}
+                        {renderHighlightedSnippet(m.fragmento_contexto, lastSearchedQuery || articleQuery)}
                       </p>
                     </button>
                   ))}
                 </div>
+              ) : hasSearched ? (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-900">
+                  No se encontraron coincidencias para <strong>&laquo;{lastSearchedQuery}&raquo;</strong> en este PDF. Prueba con palabras sueltas o sinónimos jurídicos.
+                </p>
               ) : (
                 <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50 p-3 text-[11px] text-slate-500">
-                  Digita un número de artículo (ej. <code>Art. 142</code> o <code>386</code>) o palabra clave para saltar directamente a su página dentro del PDF.
+                  Busca por número de artículo (ej. <code>Art. 142</code>, <code>386</code>) o por palabras clave y frases (ej. <code>estado de embriaguez</code>, <code>despido intempestivo</code>) para saltar directo a su página.
                 </p>
               )}
             </div>

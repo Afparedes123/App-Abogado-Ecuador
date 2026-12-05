@@ -470,4 +470,70 @@ def test_serves_2021_codified_with_radar_instead_of_502_and_validates_seeds():
         db.close()
 
 
+def test_pdf_keyword_and_phrase_search_across_lines_with_article_context():
+    # Construir un PDF donde las palabras estén partidas por salto de línea, con tildes y bajo Art. 385
+    pdf_bytes = _make_sample_pdf_bytes(
+        title="Código Orgánico Integral Penal COIP",
+        lines=[
+            (
+                "Art. 385.- Conducción de vehículo en estado\n"
+                "de embriaguez.\n"
+                "La persona que conduzca un vehículo bajo intoxicación alcohólica recibirá sanción."
+            ),
+            (
+                "Continuación de escala de suspensión de licencia.\n"
+                "Si supera 1.2 gramos de alcohol se aplicará privación de libertad de treinta días."
+            ),
+            (
+                "Art. 386.- Contravenciones de tránsito de primera clase.\n"
+                "También aplica referencia numérica 385 para agravantes."
+            ),
+        ],
+        pages_count=4,
+    )
+
+    init_db()
+    db = SessionLocal()
+    try:
+        def fake_tavily(query: str, domains: List[str], max_results: int) -> List[Dict[str, Any]]:
+            if list(domains) in (["registroficial.gob.ec"], ["corteconstitucional.gob.ec"]):
+                return []
+            return [{"url": "https://www.defensa.gob.ec/coip-vigente-2025.pdf", "title": "COIP 2025"}]
+
+        def fake_download(url: str) -> Tuple[bytes, str]:
+            return pdf_bytes, url
+
+        svc = LegalPdfLibraryService(tavily_search_fn=fake_tavily, download_bytes_fn=fake_download)
+        asyncio.run(svc.resolve_and_fetch_updated_pdf(db, "COIP", force_refresh=True))
+
+        # 1. Frase partida por salto de línea y sin tildes ("conduccion de vehiculo en estado de embriaguez")
+        res_phrase = svc.search_article_in_pdf(db, "coip", "estado de embriaguez")
+        assert res_phrase.modo_busqueda == "palabra"
+        assert res_phrase.total_coincidencias >= 1
+        assert res_phrase.coincidencias[0].pagina == 2
+        assert "Art. 385" in res_phrase.coincidencias[0].titulo_coincidencia
+
+        # 2. Búsqueda combinada de palabras no contiguas ("intoxicacion sancion") sin tildes
+        res_multi = svc.search_article_in_pdf(db, "coip", "intoxicacion sancion")
+        assert res_multi.modo_busqueda == "palabra"
+        assert res_multi.total_coincidencias >= 1
+        assert res_multi.coincidencias[0].pagina == 2
+
+        # 3. Contexto de artículo heredado en página siguiente (pág. 3 continúa Art. 385)
+        res_cont = svc.search_article_in_pdf(db, "coip", "suspension licencia")
+        assert res_cont.total_coincidencias >= 1
+        assert res_cont.coincidencias[0].pagina == 3
+        assert "Art. 385" in res_cont.coincidencias[0].titulo_coincidencia
+
+        # 4. Vía endpoint API con modo=palabra explícito (incluso para número "385")
+        r_api = client.get("/api/v1/biblioteca/pdf/coip/buscar?q=385&modo=palabra")
+        assert r_api.status_code == 200
+        d_api = r_api.json()
+        assert d_api["modo_busqueda"] == "palabra"
+        assert d_api["total_coincidencias"] >= 1
+    finally:
+        db.close()
+
+
+
 

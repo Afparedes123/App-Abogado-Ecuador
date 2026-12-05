@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 import re
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+import unicodedata
 from urllib.parse import urlparse
 
 import fitz  # PyMuPDF
@@ -1161,12 +1162,29 @@ class LegalPdfLibraryService:
             return fallback_p
         return None
 
+    @staticmethod
+    def _fold_preserving_offsets(text: str) -> Tuple[str, str]:
+        """Normaliza acentos manteniendo correspondencia exacta 1-a-1 de índices con el texto original."""
+        nfc = unicodedata.normalize("NFC", text)
+        folded_chars: List[str] = []
+        orig_chars: List[str] = []
+        for ch in nfc:
+            stripped = _strip_accents(ch)
+            if len(stripped) == 1:
+                folded_chars.append(stripped.lower())
+                orig_chars.append(ch)
+            elif stripped:
+                folded_chars.append(stripped[0].lower())
+                orig_chars.append(ch)
+        return "".join(folded_chars), "".join(orig_chars)
+
     def search_article_in_pdf(
         self,
         db: Session,
         slug: str,
         query: str,
-        max_results: int = 20,
+        max_results: int = 30,
+        modo: Optional[str] = None,
     ) -> PdfSearchResponse:
         pdf_path = self.get_local_pdf_path(db, slug)
         if not pdf_path:
@@ -1176,63 +1194,186 @@ class LegalPdfLibraryService:
         if not q_clean:
             raise ValueError("La consulta de búsqueda dentro del PDF no puede estar vacía.")
 
+        modo_norm = (modo or "auto").strip().lower()
         m_art = re.match(r"^(?:art(?:[íi]culo|\.)?\s*)?(\d+(?:\.\d+)?)\s*$", q_clean, re.IGNORECASE)
-        art_num = m_art.group(1) if m_art else None
-
-        header_pattern = (
-            re.compile(rf"(?:^|\n)\s*Art(?:[íi]culo|\.)?\s*\.?\s*{re.escape(art_num)}\b", re.IGNORECASE)
-            if art_num
-            else None
-        )
-        mention_pattern = (
-            re.compile(rf"\bArt(?:[íi]culo|\.)?\s*\.?\s*{re.escape(art_num)}\b", re.IGNORECASE)
-            if art_num
-            else re.compile(re.escape(_strip_accents(q_clean)), re.IGNORECASE)
-        )
-
-        exact_defs: List[PdfSearchMatch] = []
-        general_hits: List[PdfSearchMatch] = []
+        use_article_mode = (modo_norm != "palabra") and (m_art is not None)
+        art_num = m_art.group(1) if use_article_mode and m_art else None
 
         doc = fitz.open(str(pdf_path))
         total_pages = doc.page_count
+        exact_defs: List[PdfSearchMatch] = []
+        general_hits: List[PdfSearchMatch] = []
+
         try:
-            for page_idx in range(total_pages):
-                raw_txt = doc[page_idx].get_text("text") or ""
-                if not raw_txt.strip():
-                    continue
-                norm_page_txt = _strip_accents(raw_txt) if not art_num else raw_txt
-
-                is_def = False
-                match = header_pattern.search(raw_txt) if header_pattern else None
-                if match:
-                    is_def = True
-                else:
-                    match = mention_pattern.search(norm_page_txt)
-
-                if not match:
-                    continue
-
-                pos = match.start()
-                start = max(0, pos - 90)
-                end = min(len(raw_txt), pos + 270)
-                snippet = re.sub(r"\s+", " ", raw_txt[start:end]).strip()
-                if start > 0:
-                    snippet = f"...{snippet}"
-                if end < len(raw_txt):
-                    snippet = f"{snippet}..."
-
-                item = PdfSearchMatch(
-                    pagina=page_idx + 1,
-                    es_definicion_articulo=is_def,
-                    titulo_coincidencia=(
-                        f"Artículo {art_num}" if is_def else (f"Referencia Art. {art_num}" if art_num else q_clean)
-                    ),
-                    fragmento_contexto=snippet,
+            if use_article_mode and art_num:
+                header_pattern = re.compile(
+                    rf"(?:^|\n)\s*Art(?:[íi]culo|\.)?\s*\.?\s*{re.escape(art_num)}\b",
+                    re.IGNORECASE,
                 )
-                if is_def:
-                    exact_defs.append(item)
-                else:
-                    general_hits.append(item)
+                mention_pattern = re.compile(
+                    rf"\bArt(?:[íi]culo|\.)?\s*\.?\s*{re.escape(art_num)}\b",
+                    re.IGNORECASE,
+                )
+                for page_idx in range(total_pages):
+                    raw_txt = doc[page_idx].get_text("text") or ""
+                    if not raw_txt.strip():
+                        continue
+                    is_def = False
+                    match = header_pattern.search(raw_txt)
+                    if match:
+                        is_def = True
+                    else:
+                        match = mention_pattern.search(raw_txt)
+                    if not match:
+                        continue
+
+                    pos = match.start()
+                    start = max(0, pos - 90)
+                    end = min(len(raw_txt), pos + 270)
+                    snippet = re.sub(r"\s+", " ", raw_txt[start:end]).strip()
+                    if start > 0:
+                        snippet = f"...{snippet}"
+                    if end < len(raw_txt):
+                        snippet = f"{snippet}..."
+
+                    item = PdfSearchMatch(
+                        pagina=page_idx + 1,
+                        es_definicion_articulo=is_def,
+                        titulo_coincidencia=f"Artículo {art_num}" if is_def else f"Referencia Art. {art_num}",
+                        fragmento_contexto=snippet,
+                    )
+                    if is_def:
+                        exact_defs.append(item)
+                    else:
+                        general_hits.append(item)
+            else:
+                q_folded = _strip_accents(q_clean).lower()
+                raw_tokens = [t for t in re.split(r"\s+", q_folded) if t]
+                if not raw_tokens:
+                    raise ValueError("La consulta de búsqueda dentro del PDF no puede estar vacía.")
+
+                es_stopwords = {
+                    "de", "la", "el", "los", "las", "del", "al", "en", "y", "o", "u",
+                    "a", "por", "para", "con", "sin", "su", "sus", "se", "un", "una",
+                    "unos", "unas", "lo", "le", "les", "que", "es",
+                }
+                meaningful_tokens = [
+                    t for t in raw_tokens if t not in es_stopwords and len(t) >= 2
+                ] or raw_tokens
+
+                first_tok = raw_tokens[0]
+                prefix_bound = r"(?<!\w)" if first_tok and first_tok[0].isalnum() else ""
+                phrase_pat = re.compile(
+                    prefix_bound + r"[\s,;:\-]+".join(re.escape(t) for t in raw_tokens),
+                    re.IGNORECASE,
+                )
+                token_pats = [
+                    (
+                        tok,
+                        re.compile(
+                            (r"(?<!\w)" if tok[0].isalnum() else "") + re.escape(tok),
+                            re.IGNORECASE,
+                        ),
+                    )
+                    for tok in meaningful_tokens
+                ]
+                art_finder = re.compile(
+                    r"\bArt(?:iculo|\.)\s*\.?\s*(\d+(?:\.\d+)?)\b",
+                    re.IGNORECASE,
+                )
+                running_art: Optional[str] = None
+
+                for page_idx in range(total_pages):
+                    raw_txt = doc[page_idx].get_text("text") or ""
+                    if not raw_txt.strip():
+                        continue
+                    flat_txt = re.sub(r"\s+", " ", raw_txt).strip()
+                    folded, orig = self._fold_preserving_offsets(flat_txt)
+
+                    page_arts = [(m.start(), m.group(1)) for m in art_finder.finditer(folded)]
+
+                    def _enclosing_art(pos_idx: int) -> Optional[str]:
+                        found_art = running_art
+                        for a_pos, a_num in page_arts:
+                            if a_pos <= pos_idx:
+                                found_art = a_num
+                            else:
+                                break
+                        return found_art
+
+                    # Tier 1: Frase exacta (insensible a tildes y saltos de línea), hasta 3 apariciones bien separadas por página
+                    last_added_pos = -999
+                    page_phrase_count = 0
+                    for m in phrase_pat.finditer(folded):
+                        pos = m.start()
+                        if pos - last_added_pos < 220:
+                            continue
+                        last_added_pos = pos
+                        page_phrase_count += 1
+                        art_ctx = _enclosing_art(pos)
+                        start = max(0, pos - 95)
+                        end = min(len(orig), m.end() + 225)
+                        snippet = orig[start:end].strip()
+                        if start > 0:
+                            snippet = f"...{snippet}"
+                        if end < len(orig):
+                            snippet = f"{snippet}..."
+                        exact_defs.append(
+                            PdfSearchMatch(
+                                pagina=page_idx + 1,
+                                es_definicion_articulo=False,
+                                titulo_coincidencia=(
+                                    f"Art. {art_ctx} · {q_clean}" if art_ctx else f"Coincidencia literal"
+                                ),
+                                fragmento_contexto=snippet,
+                            )
+                        )
+                        if page_phrase_count >= 3:
+                            break
+
+                    # Tier 2: Todas las palabras significativas presentes en la página aunque no sean contiguas
+                    if page_phrase_count == 0 and len(token_pats) >= 2:
+                        positions_per_tok: List[List[int]] = []
+                        all_present = True
+                        for _, pat in token_pats:
+                            hits = [m.start() for m in pat.finditer(folded)]
+                            if not hits:
+                                all_present = False
+                                break
+                            positions_per_tok.append(hits)
+
+                        if all_present and positions_per_tok:
+                            # Elegir posición del primer token significativa que minimice distancia al resto
+                            best_pos = positions_per_tok[0][0]
+                            best_span = 10**9
+                            for p0 in positions_per_tok[0]:
+                                span = sum(min(abs(p0 - px) for px in other) for other in positions_per_tok[1:])
+                                if span < best_span:
+                                    best_span = span
+                                    best_pos = p0
+                            art_ctx = _enclosing_art(best_pos)
+                            start = max(0, best_pos - 95)
+                            end = min(len(orig), best_pos + 260)
+                            snippet = orig[start:end].strip()
+                            if start > 0:
+                                snippet = f"...{snippet}"
+                            if end < len(orig):
+                                snippet = f"{snippet}..."
+                            general_hits.append(
+                                PdfSearchMatch(
+                                    pagina=page_idx + 1,
+                                    es_definicion_articulo=False,
+                                    titulo_coincidencia=(
+                                        f"Art. {art_ctx} · Términos combinados"
+                                        if art_ctx
+                                        else "Términos combinados en página"
+                                    ),
+                                    fragmento_contexto=snippet,
+                                )
+                            )
+
+                    if page_arts:
+                        running_art = page_arts[-1][1]
         finally:
             doc.close()
 
@@ -1240,6 +1381,7 @@ class LegalPdfLibraryService:
         return PdfSearchResponse(
             slug=slug,
             query=q_clean,
+            modo_busqueda="articulo" if use_article_mode else "palabra",
             total_coincidencias=len(combined),
             total_paginas=total_pages,
             coincidencias=combined,

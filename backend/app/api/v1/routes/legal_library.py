@@ -114,11 +114,12 @@ def descargar_pdf_normativo(
 @router.get("/pdf/{slug}/buscar", response_model=PdfSearchResponse)
 def buscar_en_pdf_normativo(
     slug: str,
-    q: str = Query(..., min_length=1, max_length=120, description="Ej. 'Art. 142', '386' o palabra clave"),
+    q: str = Query(..., min_length=1, max_length=120, description="Ej. 'Art. 142', '386' o palabras clave"),
+    modo: Optional[str] = Query(default=None, description="Modo de búsqueda: 'auto', 'articulo' o 'palabra'"),
     db: Session = Depends(get_db),
 ) -> PdfSearchResponse:
     try:
-        return library_service.search_article_in_pdf(db=db, slug=slug, query=q)
+        return library_service.search_article_in_pdf(db=db, slug=slug, query=q, modo=modo)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

@@ -70,6 +70,7 @@ class PdfSearchMatch(BaseModel):
 class PdfSearchResponse(BaseModel):
     slug: str
     query: str
+    modo_busqueda: Literal["articulo", "palabra"] = "articulo"
     total_coincidencias: int
     total_paginas: int
     coincidencias: List[PdfSearchMatch] = Field(default_factory=list)
