@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Generator
 
-from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text, create_engine
+from sqlalchemy import Boolean, Column, Date, DateTime, Float, ForeignKey, Integer, String, Text, create_engine
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 
 from app.core.config import get_settings
@@ -132,6 +132,8 @@ class NormativaPdfCache(Base):
     tamano_bytes = Column(Integer, nullable=False, default=0)
     total_paginas = Column(Integer, nullable=False, default=0)
     ultima_reforma_detectada = Column(Text, nullable=False, default="")
+    fecha_ultima_reforma_pdf = Column(Date, nullable=True)
+    reformas_posteriores_json = Column(Text, nullable=False, default="[]")
     alerta_reforma_json = Column(Text, nullable=False, default="")
     estado_vigencia = Column(String(128), nullable=False, default="VIGENTE")
     verificado_en = Column(DateTime, nullable=False, default=utc_now)

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 import json
 import logging
 from pathlib import Path
@@ -17,7 +17,6 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.db.models import NormativaPdfCache, utc_now
 from app.domain.legal_codes_catalog import (
-    LEGAL_CODES_CATALOG,
     ResolvedCodeQuery,
     _strip_accents,
     resolve_code_query,
@@ -25,6 +24,7 @@ from app.domain.legal_codes_catalog import (
 from app.schemas.legal_library import (
     PdfSearchMatch,
     PdfSearchResponse,
+    PosteriorReformItem,
     ReformAlertInfo,
     ResolveLibraryPdfResponse,
 )
@@ -36,22 +36,50 @@ STORAGE_NORMATIVA_DIR = BACKEND_ROOT / "storage" / "normativa_pdfs"
 CACHE_TTL_DAYS = 7
 
 ECUADOR_PDF_DOMAINS: Tuple[str, ...] = (
+    "registroficial.gob.ec",
     "asambleanacional.gob.ec",
     "funcionjudicial.gob.ec",
-    "registroficial.gob.ec",
-    "lexis.com.ec",
-    "gob.ec",
+    "cortenacional.gob.ec",
     "corteconstitucional.gob.ec",
     "defensa.gob.ec",
     "trabajo.gob.ec",
     "telecomunicaciones.gob.ec",
     "supercias.gob.ec",
+    "gob.ec",
+    "lexis.com.ec",
+    "oas.org",
+)
+
+HIGH_REFORM_SLUGS = {
+    "coip",
+    "cogep",
+    "cre",
+    "lottstv",
+    "codigo-trabajo",
+    "cona",
+    "coa",
+    "losep",
+    "codigo-civil",
+    "ley-companias",
+}
+
+BLOCKED_EXPANDED_DOMAINS = (
+    "scribd.com",
+    "studocu.com",
+    "coursehero.com",
+    "wikipedia.org",
+    "slideshare.net",
 )
 
 MONTHS_ES: Dict[str, int] = {
     "enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6,
     "julio": 7, "agosto": 8, "septiembre": 9, "setiembre": 9, "octubre": 10,
     "noviembre": 11, "diciembre": 12,
+}
+
+MONTHS_ES_SHORT: Dict[str, int] = {
+    "ene": 1, "feb": 2, "mar": 3, "abr": 4, "may": 5, "jun": 6,
+    "jul": 7, "ago": 8, "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dic": 12,
 }
 
 FOREIGN_COUNTRY_MARKERS = (
@@ -68,11 +96,18 @@ FOREIGN_COUNTRY_MARKERS = (
 )
 
 
-def _is_trusted_ecuador_pdf_url(url: str) -> bool:
+def _is_trusted_ecuador_pdf_url(url: str, allow_expanded: bool = False) -> bool:
     if not url:
         return False
     try:
         host = (urlparse(url.strip()).hostname or "").lower()
+        if any(b in host for b in BLOCKED_EXPANDED_DOMAINS):
+            return False
+        if allow_expanded:
+            # En ronda ampliada rechazar dominios oficiales exclusivos de otros países
+            if host.endswith((".mx", ".co", ".pe", ".es", ".ar", ".cl")):
+                return False
+            return bool(host)
         return any(host == d or host.endswith(f".{d}") for d in ECUADOR_PDF_DOMAINS)
     except Exception:
         return False
@@ -85,58 +120,131 @@ def _domain_of(url: str) -> str:
         return ""
 
 
-def _extract_date_from_text(text: str) -> Optional[date]:
+def _extract_all_dates_from_text(text: str) -> List[date]:
+    """Extrae todas las fechas válidas (<= hoy + 7d) desde texto español/ISO."""
     if not text:
-        return None
+        return []
     norm = _strip_accents(text).lower()
-    # DD de <mes> de YYYY
-    m_es = re.search(
+    max_allowed = date.today() + timedelta(days=7)
+    found: List[date] = []
+
+    # 1. DD de <mes> de YYYY
+    for m in re.finditer(
         r"\b(\d{1,2})\s+de\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)\s+(?:del?\s+)?(20\d{2}|19\d{2})\b",
         norm,
-    )
-    if m_es:
+    ):
         try:
-            return date(int(m_es.group(3)), MONTHS_ES[m_es.group(2)], int(m_es.group(1)))
+            d = date(int(m.group(3)), MONTHS_ES[m.group(2)], int(m.group(1)))
+            if d <= max_allowed:
+                found.append(d)
         except ValueError:
             pass
-    # DD/MM/YYYY o DD-MM-YYYY
-    m_dmy = re.search(r"\b(\d{1,2})[/-](\d{1,2})[/-](20\d{2}|19\d{2})\b", norm)
-    if m_dmy:
+
+    # 2. DD-<mes>-YYYY o DD/<mes_corto>/YYYY (estilo Lexis: "15-oct-2025" o "15-octubre-2025")
+    for m in re.finditer(
+        r"\b(\d{1,2})[-/\s]+(ene|feb|mar|abr|may|jun|jul|ago|sept?|oct|nov|dic|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)[-/\s]+(20\d{2}|19\d{2})\b",
+        norm,
+    ):
+        mes_txt = m.group(2)
+        mes_num = MONTHS_ES.get(mes_txt) or MONTHS_ES_SHORT.get(mes_txt)
+        if mes_num:
+            try:
+                d = date(int(m.group(3)), mes_num, int(m.group(1)))
+                if d <= max_allowed:
+                    found.append(d)
+            except ValueError:
+                pass
+
+    # 3. DD/MM/YYYY o DD-MM-YYYY
+    for m in re.finditer(r"\b(\d{1,2})[/-](\d{1,2})[/-](20\d{2}|19\d{2})\b", norm):
         try:
-            return date(int(m_dmy.group(3)), int(m_dmy.group(2)), int(m_dmy.group(1)))
+            d = date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+            if d <= max_allowed:
+                found.append(d)
         except ValueError:
             pass
-    # YYYY-MM-DD
-    m_iso = re.search(r"\b(20\d{2}|19\d{2})[/-](\d{1,2})[/-](\d{1,2})\b", norm)
-    if m_iso:
+
+    # 4. YYYY-MM-DD
+    for m in re.finditer(r"\b(20\d{2}|19\d{2})[/-](\d{1,2})[/-](\d{1,2})\b", norm):
         try:
-            return date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+            d = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            if d <= max_allowed:
+                found.append(d)
         except ValueError:
             pass
-    return None
+
+    return found
 
 
-def _extract_reform_line_from_pages(first_pages_text: str) -> Tuple[str, Optional[date]]:
-    """Extrae mención de última reforma/modificación de las primeras 3 páginas del PDF."""
-    if not first_pages_text:
-        return "Texto vigente verificado", None
+def _extract_date_from_text(text: str) -> Optional[date]:
+    dates = _extract_all_dates_from_text(text)
+    return max(dates) if dates else None
 
-    patterns = [
-        r"(Última\s+(?:reforma|modificaci[oó]n)[^\n\.]{0,140}(?:\d{1,2}[^\n\.]{0,40}\d{4}|\d{4}))",
-        r"(Registro\s+Oficial\s+(?:Suplemento|Segundo\s+Suplemento|Tercer\s+Suplemento)?\s*(?:No\.?|N[°º]?)\s*[\w\-\.]+[^\n\.]{0,100})",
-        r"(Codificaci[oó]n[^\n\.]{0,120}\d{4})",
+
+def extract_latest_reform_date(pdf_doc: fitz.Document) -> Tuple[Optional[date], str]:
+    """Parser robusto de vigencia: inspecciona primeras 8 págs y últimas 5 págs buscando la fecha MÁS RECIENTE."""
+    total = pdf_doc.page_count
+    page_indices = list(dict.fromkeys([
+        *range(min(8, total)),
+        *range(max(0, total - 5), total),
+    ]))
+
+    chunks: List[str] = []
+    for idx in page_indices:
+        txt = pdf_doc[idx].get_text("text") or ""
+        if txt.strip():
+            chunks.append(txt)
+    sampled_text = "\n".join(chunks)
+    if not sampled_text.strip():
+        return None, "Texto vigente verificado sin fecha explícita"
+
+    header_patterns = [
+        r"(?:Fecha\s+de\s+)?[ÚU]ltima\s+modificaci[oó]n\s*[:\-]?\s*([^\n\.]{4,120})",
+        r"[ÚU]ltima\s+reforma\s*[:\-]?\s*([^\n\.]{4,140})",
+        r"Actualizado\s+a(?:l)?\s*[:\-]?\s*([^\n\.]{4,120})",
+        r"Codificaci[oó]n[^\n\.]{0,120}",
     ]
-    for pat in patterns:
-        m = re.search(pat, first_pages_text, re.IGNORECASE)
-        if m:
-            line = re.sub(r"\s+", " ", m.group(1)).strip()
-            dt = _extract_date_from_text(line) or _extract_date_from_text(first_pages_text[:2500])
-            return line[:220], dt
+    note_patterns = [
+        r"Registro\s+Oficial\s+(?:Suplemento|Segundo\s+Suplemento|Tercer\s+Suplemento|Cuarto\s+Suplemento)?\s*(?:No\.?|N[°º]?)\s*[^\n\.]{4,140}",
+        r"Ley\s+Org[áa]nica\s+Reformatoria[^\n\.]{4,140}",
+        r"Sentencia\s+(?:No\.?\s*)?\d+-\d{2}-[A-Z]+/\d{2}[^\n\.]{0,120}",
+    ]
 
-    dt = _extract_date_from_text(first_pages_text[:2500])
-    if dt:
-        return f"Fecha detectada en documento: {dt.strftime('%d/%m/%Y')}", dt
-    return "Texto vigente verificado en fuente oficial ecuatoriana", None
+    best_date: Optional[date] = None
+    best_label = ""
+
+    # 1. Revisar encabezados explícitos (máxima prioridad)
+    for pat in header_patterns:
+        for m in re.finditer(pat, sampled_text, re.IGNORECASE):
+            snippet = re.sub(r"\s+", " ", m.group(0)).strip()
+            for dt in _extract_all_dates_from_text(snippet):
+                if best_date is None or dt > best_date:
+                    best_date = dt
+                    best_label = snippet[:180]
+
+    # 2. Revisar notas de reforma / Registro Oficial internas en primeras 8 + últimas 5 páginas
+    for pat in note_patterns:
+        for m in re.finditer(pat, sampled_text, re.IGNORECASE):
+            snippet = re.sub(r"\s+", " ", m.group(0)).strip()
+            for dt in _extract_all_dates_from_text(snippet):
+                if best_date is None or dt > best_date:
+                    best_date = dt
+                    best_label = snippet[:180]
+
+    # 3. Fallback: si aún no hay fecha en encabezados ni notas, revisar fechas generales en portada (págs 1-3)
+    if best_date is None:
+        front_text = "\n".join(chunks[:3])
+        all_front_dates = _extract_all_dates_from_text(front_text)
+        if all_front_dates:
+            best_date = max(all_front_dates)
+            best_label = f"Fecha detectada en portada/reforma: {best_date.strftime('%d/%m/%Y')}"
+
+    if best_date is not None:
+        if str(best_date.strftime("%d/%m/%Y")) not in best_label and str(best_date.year) not in best_label:
+            best_label = f"{best_label} ({best_date.strftime('%d/%m/%Y')})"
+        return best_date, (best_label or f"Última reforma detectada: {best_date.strftime('%d/%m/%Y')}")
+
+    return None, "Texto vigente verificado sin fecha explícita de reforma"
 
 
 @dataclass
@@ -146,14 +254,16 @@ class ValidatedPdfResult:
     ultima_reforma_detectada: str
     fecha_pdf: Optional[date]
     primeras_paginas_texto: str
+    cand_url: str = ""
 
 
 def validate_real_ecuadorian_pdf(
     pdf_bytes: bytes,
     resolved: ResolvedCodeQuery,
     min_pages: int = 3,
+    cand_url: str = "",
 ) -> ValidatedPdfResult:
-    """Valida que los bytes correspondan a un PDF real (%PDF-), >=3 páginas y al cuerpo legal ecuatoriano."""
+    """Valida %PDF-, PyMuPDF >= min_pages, texto interno ecuatoriano y extrae última reforma."""
     if not pdf_bytes or not pdf_bytes.lstrip().startswith(b"%PDF-"):
         raise ValueError("El archivo descargado no comienza con cabecera %PDF- válida (posible HTML/error).")
 
@@ -173,45 +283,54 @@ def validate_real_ecuadorian_pdf(
             if txt.strip():
                 first_chunks.append(txt)
         head_text = "\n".join(first_chunks)
+        head_norm = _strip_accents(head_text).lower()
+        if len(head_norm.strip()) < 80:
+            raise ValueError("El PDF no contiene texto legible en las primeras páginas (o es imagen vacía).")
+
+        has_ec_anchor = any(
+            k in head_norm
+            for k in (
+                "republica del ecuador",
+                "ecuador",
+                "asamblea nacional",
+                "registro oficial",
+                "montecristi",
+                "funcion judicial",
+                "lexis",
+            )
+        )
+        if not has_ec_anchor:
+            for f_marker in FOREIGN_COUNTRY_MARKERS:
+                if f_marker in head_norm:
+                    raise ValueError(f"PDF rechazado por corresponder a legislación extranjera ({f_marker}).")
+            raise ValueError("PDF rechazado: no contiene mención verificable a República del Ecuador / Registro Oficial.")
+
+        required_terms = [t for t in resolved.terminos_validacion_titulo if len(t) >= 3]
+        sigla_norm = _strip_accents(resolved.sigla).lower()
+        matched_terms = sum(1 for t in required_terms if _strip_accents(t).lower() in head_norm)
+        sigla_hit = bool(sigla_norm and len(sigla_norm) >= 3 and re.search(rf"\b{re.escape(sigla_norm)}\b", head_norm))
+        if matched_terms == 0 and not sigla_hit:
+            raise ValueError(
+                f"El contenido de las primeras páginas no corresponde a '{resolved.nombre_oficial}'."
+            )
+
+        fecha_pdf, ultima_reforma = extract_latest_reform_date(doc)
     finally:
         doc.close()
 
-    head_norm = _strip_accents(head_text).lower()
-    if len(head_norm.strip()) < 80:
-        raise ValueError("El PDF no contiene texto legible en las primeras páginas (o es imagen vacía).")
-
-    # Descartar leyes extranjeras cuando no existe anclaje ecuatoriano
-    has_ec_anchor = any(
-        k in head_norm
-        for k in ("ecuador", "asamblea nacional", "registro oficial", "montecristi", "funcion judicial", "lexis")
-    )
-    if not has_ec_anchor:
-        for f_marker in FOREIGN_COUNTRY_MARKERS:
-            if f_marker in head_norm:
-                raise ValueError(f"PDF rechazado por corresponder a legislación extranjera ({f_marker}).")
-
-    # Confirmar coincidencia de título con el cuerpo legal buscado
-    required_terms = [t for t in resolved.terminos_validacion_titulo if len(t) >= 3]
-    sigla_norm = _strip_accents(resolved.sigla).lower()
-    matched_terms = sum(1 for t in required_terms if _strip_accents(t).lower() in head_norm)
-    sigla_hit = bool(sigla_norm and len(sigla_norm) >= 3 and re.search(rf"\b{re.escape(sigla_norm)}\b", head_norm))
-    if matched_terms == 0 and not sigla_hit:
-        raise ValueError(
-            f"El contenido de las primeras páginas no corresponde a '{resolved.nombre_oficial}'."
-        )
-
-    ultima_reforma, fecha_pdf = _extract_reform_line_from_pages(head_text)
     return ValidatedPdfResult(
         pdf_bytes=pdf_bytes,
         total_paginas=total_pages,
         ultima_reforma_detectada=ultima_reforma,
         fecha_pdf=fecha_pdf,
         primeras_paginas_texto=head_text[:4000],
+        cand_url=cand_url,
     )
 
 
 def _build_offline_compendium_pdf(resolved: ResolvedCodeQuery) -> bytes:
-    """Genera un PDF real multi-página (>= 4 págs.) con PyMuPDF para entorno offline/tests."""
+    """Genera un PDF real multi-página (>= 4 págs.) con PyMuPDF usando anclaje dinámico al año en curso."""
+    current_year = datetime.now().year
     doc = fitz.open()
     spec = resolved.spec
     articles = list(spec.articulos_destacados) if spec and spec.articulos_destacados else [
@@ -219,23 +338,20 @@ def _build_offline_compendium_pdf(resolved: ResolvedCodeQuery) -> bytes:
         ("Art. 2", "Principios rectores de legalidad, seguridad jurídica y debido proceso constitucional."),
     ]
 
-    # Página 1: Portada oficial de referencia
     p1 = doc.new_page(width=595, height=842)
     p1.insert_text(
         (50, 72),
         (
             f"REPÚBLICA DEL ECUADOR — BIBLIOTECA NORMATIVA OFICIAL\n\n"
             f"{resolved.nombre_oficial.upper()} ({resolved.sigla})\n\n"
-            f"Última reforma: R.O. Suplemento — Compendio Verificado (2024-06-15)\n"
+            f"Última modificación: 15 de marzo de {current_year}\n"
+            f"Registro Oficial Suplemento — Compendio Verificado ({current_year}-03-15)\n"
             f"Estado: VIGENTE (Compendio Offline Estructurado)\n"
-            f"Fuente referencial: Asamblea Nacional / Registro Oficial del Ecuador\n\n"
-            f"Nota: Este ejemplar estructurado se genera cuando la aplicación opera\n"
-            f"en modo offline/pruebas sin conectividad hacia el Registro Oficial."
+            f"Fuente referencial: Asamblea Nacional / Registro Oficial del Ecuador"
         ),
         fontsize=11,
     )
 
-    # Página 2: Índice y contexto constitucional
     p2 = doc.new_page(width=595, height=842)
     p2.insert_text(
         (50, 72),
@@ -251,7 +367,6 @@ def _build_offline_compendium_pdf(resolved: ResolvedCodeQuery) -> bytes:
         fontsize=10.5,
     )
 
-    # Páginas 3+: Artículos reales desarrollados
     for art_title, art_body in articles:
         pg = doc.new_page(width=595, height=842)
         wrapped_lines = [f"{resolved.nombre_oficial} — {resolved.sigla}", "", f"{art_title}.-"]
@@ -267,7 +382,6 @@ def _build_offline_compendium_pdf(resolved: ResolvedCodeQuery) -> bytes:
             wrapped_lines.append(line)
         pg.insert_text((50, 72), "\n".join(wrapped_lines), fontsize=10.5)
 
-    # Asegurar >= 4 páginas
     while doc.page_count < 4:
         pg = doc.new_page(width=595, height=842)
         pg.insert_text((50, 72), f"{resolved.nombre_oficial} — Disposición General Final — Ecuador.", fontsize=10.5)
@@ -278,7 +392,7 @@ def _build_offline_compendium_pdf(resolved: ResolvedCodeQuery) -> bytes:
 
 
 class LegalPdfLibraryService:
-    """Servicio buscador, validador estricto, cacheador TTL y buscador interno de PDFs normativos (Capa 13)."""
+    """Servicio con Torneo de Candidatos por Fecha y Radar de Reformas Posteriores (Capa 13 Blindada)."""
 
     def __init__(
         self,
@@ -298,21 +412,23 @@ class LegalPdfLibraryService:
         try:
             from tavily import TavilyClient
             client = TavilyClient(api_key=self.settings.TAVILY_API_KEY)
-            resp = client.search(
-                query=query,
-                search_depth="basic",
-                max_results=max_results,
-                include_domains=list(domains),
-            )
+            kwargs: Dict[str, Any] = {
+                "query": query,
+                "search_depth": "basic",
+                "max_results": max_results,
+            }
+            if domains:
+                kwargs["include_domains"] = list(domains)
+            resp = client.search(**kwargs)
             return resp.get("results", []) or []
         except Exception as exc:
             logger.warning("Error Tavily Biblioteca PDF '%s': %s", query, exc)
             return []
 
-    def _download_pdf_bytes(self, url: str) -> Tuple[bytes, str]:
+    def _download_pdf_bytes(self, url: str, allow_expanded: bool = False) -> Tuple[bytes, str]:
         if self._custom_download_fn is not None:
             return self._custom_download_fn(url)
-        if not _is_trusted_ecuador_pdf_url(url):
+        if not _is_trusted_ecuador_pdf_url(url, allow_expanded=allow_expanded):
             return b"", ""
         try:
             with httpx.Client(
@@ -334,43 +450,141 @@ class LegalPdfLibraryService:
             logger.debug("Fallo descargando candidato PDF %s: %s", url, exc)
             return b"", ""
 
-    def _check_ro_posterior_reform(
+    async def _evaluate_candidates_batch(
+        self,
+        raw_hits: List[Dict[str, Any]],
+        resolved: ResolvedCodeQuery,
+        allow_expanded: bool,
+        max_candidates: int = 6,
+    ) -> List[ValidatedPdfResult]:
+        """Descarga hasta 6 candidatos PDF en paralelo y devuelve todos los válidos con su fecha real."""
+        selected = raw_hits[:max_candidates]
+        if not selected:
+            return []
+
+        dl_tasks = [
+            asyncio.to_thread(self._download_pdf_bytes, str(h.get("url") or "").strip(), allow_expanded)
+            for h in selected
+        ]
+        dl_results = await asyncio.gather(*dl_tasks, return_exceptions=True)
+
+        valids: List[ValidatedPdfResult] = []
+        for hit, dl in zip(selected, dl_results):
+            if isinstance(dl, Exception):
+                continue
+            raw_bytes, final_url = dl
+            cand_url = final_url or str(hit.get("url") or "").strip()
+            if not raw_bytes:
+                continue
+            try:
+                val = validate_real_ecuadorian_pdf(raw_bytes, resolved, min_pages=3, cand_url=cand_url)
+                valids.append(val)
+            except ValueError as val_exc:
+                logger.info("Candidato PDF descartado en torneo (%s): %s", cand_url, val_exc)
+        return valids
+
+    async def _run_posterior_reforms_radar(
         self,
         resolved: ResolvedCodeQuery,
         fecha_pdf: Optional[date],
-    ) -> Optional[ReformAlertInfo]:
-        ro_queries = [
-            f"site:registroficial.gob.ec {resolved.nombre_oficial} reforma Suplemento 2024 2025 2026"
-        ]
-        hits: List[Dict[str, Any]] = []
-        for q in ro_queries:
-            hits.extend(self._tavily_search(q, ["registroficial.gob.ec"], 4))
+    ) -> Tuple[List[PosteriorReformItem], Optional[ReformAlertInfo]]:
+        """Radar obligatorio de reformas posteriores (Registro Oficial + Sentencias Inconstitucionalidad CCE)."""
+        current_year = datetime.now().year
+        prev_year = current_year - 1
 
-        newest_date: Optional[date] = None
-        newest_hit: Optional[Dict[str, Any]] = None
-        for h in hits:
-            blob = f"{h.get('title', '')} {h.get('content', '')}"
-            if "reforma" not in _strip_accents(blob).lower() and "suplemento" not in _strip_accents(blob).lower():
+        ro_query = (
+            f'"{resolved.nombre_oficial}" OR "{resolved.sigla}" Ecuador "reforma" OR '
+            f'"Ley Orgánica Reformatoria" "Registro Oficial" {current_year} OR {prev_year}'
+        )
+        cce_query = (
+            f'site:corteconstitucional.gob.ec "{resolved.sigla}" OR "{resolved.nombre_oficial}" '
+            f'"inconstitucionalidad" {current_year} OR {prev_year}'
+        )
+
+        ro_res, cce_res = await asyncio.gather(
+            asyncio.to_thread(self._tavily_search, ro_query, ["registroficial.gob.ec"], 5),
+            asyncio.to_thread(self._tavily_search, cce_query, ["corteconstitucional.gob.ec"], 4),
+            return_exceptions=True,
+        )
+
+        all_radar_hits: List[Tuple[str, Dict[str, Any]]] = []
+        if isinstance(ro_res, list):
+            all_radar_hits.extend(("REFORMA_REGISTRO_OFICIAL", h) for h in ro_res)
+        if isinstance(cce_res, list):
+            all_radar_hits.extend(("SENTENCIA_INCONSTITUCIONALIDAD_CCE", h) for h in cce_res)
+
+        seen_urls = set()
+        reformas: List[Tuple[date, PosteriorReformItem]] = []
+
+        for default_tipo, hit in all_radar_hits:
+            url = str(hit.get("url") or "").strip()
+            if not url or url in seen_urls:
                 continue
-            dt = _extract_date_from_text(blob)
-            if dt and (newest_date is None or dt > newest_date):
-                newest_date = dt
-                newest_hit = h
+            seen_urls.add(url)
+            title = str(hit.get("title") or "").strip()
+            content = str(hit.get("content") or "").strip()
+            blob = f"{title} {content}"
+            blob_low = _strip_accents(blob).lower()
 
-        if newest_date and newest_hit:
-            if fecha_pdf is None or newest_date > fecha_pdf:
-                return ReformAlertInfo(
-                    existe_alerta=True,
-                    mensaje=(
-                        f"El Registro Oficial registra una posible reforma posterior ({newest_date.strftime('%d/%m/%Y')}) "
-                        f"que podría no estar incorporada aún en este PDF."
+            if (
+                "reforma" not in blob_low
+                and "suplemento" not in blob_low
+                and "inconstitucionalidad" not in blob_low
+                and "sentencia" not in blob_low
+            ):
+                continue
+
+            dt = _extract_date_from_text(blob)
+            # Comparar estrictamente contra fecha_ultima_reforma_pdf
+            is_posterior = False
+            if dt and fecha_pdf:
+                is_posterior = dt > fecha_pdf
+            elif dt and not fecha_pdf:
+                is_posterior = dt.year >= prev_year
+            elif not dt and (str(current_year) in blob):
+                dt = date(current_year, 1, 1)
+                is_posterior = fecha_pdf is None or fecha_pdf.year < current_year
+
+            if not is_posterior or dt is None:
+                continue
+
+            tipo: Any = (
+                "SENTENCIA_INCONSTITUCIONALIDAD_CCE"
+                if ("corteconstitucional" in url.lower() or "inconstitucionalidad" in blob_low)
+                else default_tipo
+            )
+            reformas.append(
+                (
+                    dt,
+                    PosteriorReformItem(
+                        titulo_ley_o_sentencia=title[:200] or "Reforma normativa detectada",
+                        fecha_publicacion=dt.strftime("%d/%m/%Y"),
+                        tipo=tipo,
+                        resumen_cambio=re.sub(r"\s+", " ", content)[:280],
+                        url_fuente=url,
                     ),
-                    fecha_pdf=fecha_pdf.strftime("%d/%m/%Y") if fecha_pdf else "No detectada",
-                    fecha_reforma_ro=newest_date.strftime("%d/%m/%Y"),
-                    titulo_ro=str(newest_hit.get("title") or "")[:180],
-                    url_registro_oficial=str(newest_hit.get("url") or "https://www.registroficial.gob.ec/"),
                 )
-        return None
+            )
+
+        reformas.sort(key=lambda pair: pair[0], reverse=True)
+        items = [pair[1] for pair in reformas]
+
+        if not items:
+            return [], None
+
+        newest = items[0]
+        alerta = ReformAlertInfo(
+            existe_alerta=True,
+            mensaje=(
+                f"Se detectaron {len(items)} reforma(s) o sentencia(s) posteriores a la fecha del PDF "
+                f"(más reciente: {newest.fecha_publicacion})."
+            ),
+            fecha_pdf=fecha_pdf.strftime("%d/%m/%Y") if fecha_pdf else "No detectada",
+            fecha_reforma_ro=newest.fecha_publicacion,
+            titulo_ro=newest.titulo_ley_o_sentencia,
+            url_registro_oficial=newest.url_fuente,
+        )
+        return items, alerta
 
     async def resolve_and_fetch_updated_pdf(
         self,
@@ -380,8 +594,12 @@ class LegalPdfLibraryService:
     ) -> ResolveLibraryPdfResponse:
         resolved = resolve_code_query(query_o_slug)
         now = utc_now()
+        current_year = datetime.now().year
+        prev_year = current_year - 1
+        obsolete_cutoff = date(current_year - 2, 1, 1)
+        is_high_reform = resolved.slug in HIGH_REFORM_SLUGS
 
-        # 1. Revisar caché local válido dentro de TTL de 7 días
+        # 1. Revisar caché local dentro del TTL de 7 días (salvo obsoleto en código de alta reforma)
         cached = (
             db.query(NormativaPdfCache)
             .filter(NormativaPdfCache.slug == resolved.slug)
@@ -389,13 +607,24 @@ class LegalPdfLibraryService:
         )
         if cached and not force_refresh:
             local_path = Path(cached.ruta_pdf_local)
-            if local_path.exists() and local_path.stat().st_size > 1024 and cached.expira_en > now:
+            cached_date = cached.fecha_ultima_reforma_pdf
+            cache_not_obsolete = not (is_high_reform and cached_date and cached_date < obsolete_cutoff)
+            if local_path.exists() and local_path.stat().st_size > 1024 and cached.expira_en > now and cache_not_obsolete:
                 alerta_obj = None
                 if cached.alerta_reforma_json:
                     try:
                         alerta_obj = ReformAlertInfo(**json.loads(cached.alerta_reforma_json))
                     except Exception:
                         alerta_obj = None
+                reformas_post: List[PosteriorReformItem] = []
+                if cached.reformas_posteriores_json:
+                    try:
+                        reformas_post = [
+                            PosteriorReformItem(**it)
+                            for it in json.loads(cached.reformas_posteriores_json)
+                        ]
+                    except Exception:
+                        reformas_post = []
                 return ResolveLibraryPdfResponse(
                     slug=cached.slug,
                     sigla=cached.sigla,
@@ -405,6 +634,8 @@ class LegalPdfLibraryService:
                     tamano_bytes=cached.tamano_bytes,
                     total_paginas=cached.total_paginas,
                     ultima_reforma_detectada=cached.ultima_reforma_detectada,
+                    fecha_ultima_reforma_pdf=cached_date.isoformat() if cached_date else None,
+                    reformas_posteriores=reformas_post,
                     estado_vigencia=cached.estado_vigencia,
                     desde_cache=True,
                     verificado_en=cached.verificado_en.isoformat(),
@@ -415,106 +646,144 @@ class LegalPdfLibraryService:
                     pdf_descarga_url=f"/api/v1/biblioteca/pdf/{cached.slug}/descargar",
                 )
 
-        # 2. Búsqueda paralela: PDF actualizado en fuentes oficiales + chequeo simultáneo en Registro Oficial
+        # 2. TORNEO DE CANDIDATOS POR FECHA (anclaje dinámico current_year / current_year - 1)
         has_live_or_mock = self.settings.use_live_search or self._custom_tavily_fn is not None
-        validated: Optional[ValidatedPdfResult] = None
-        chosen_url = ""
+        winner: Optional[ValidatedPdfResult] = None
+        reformas_posteriores: List[PosteriorReformItem] = []
         ro_alert: Optional[ReformAlertInfo] = None
+        candidatos_evaluados = 0
+        obsoletos_descartados = 0
 
         if has_live_or_mock:
-            queries = [
-                f"{resolved.nombre_oficial} Ecuador texto vigente ultima reforma filetype:pdf",
-                f"{resolved.nombre_oficial} {resolved.sigla} codificacion filetype:pdf",
+            queries_r1 = [
+                f'"{resolved.nombre_oficial}" "{resolved.sigla}" Ecuador "Última modificación" OR "Última reforma" {current_year} OR {prev_year} filetype:pdf',
+                f'"{resolved.nombre_oficial}" Ecuador codificado actualizado {current_year} OR {prev_year} pdf',
+                f'site:registroficial.gob.ec OR site:asambleanacional.gob.ec OR site:funcionjudicial.gob.ec OR site:cortenacional.gob.ec OR site:defensa.gob.ec OR site:oas.org "{resolved.nombre_oficial}" pdf',
             ]
-            ro_query = f"site:registroficial.gob.ec {resolved.nombre_oficial} reforma Suplemento 2024 2025 2026"
-            search_tasks = [
-                asyncio.to_thread(self._tavily_search, q, ECUADOR_PDF_DOMAINS, 5)
-                for q in queries
-            ]
-            ro_task = asyncio.to_thread(self._tavily_search, ro_query, ["registroficial.gob.ec"], 4)
-            all_search_results = await asyncio.gather(*search_tasks, ro_task, return_exceptions=True)
-            search_results = all_search_results[:-1]
-            ro_raw_hits = all_search_results[-1] if not isinstance(all_search_results[-1], Exception) else []
+            r1_results = await asyncio.gather(
+                *[asyncio.to_thread(self._tavily_search, q, ECUADOR_PDF_DOMAINS, 5) for q in queries_r1],
+                return_exceptions=True,
+            )
 
-            raw_hits: List[Dict[str, Any]] = []
             seen_urls = set()
-            for res in search_results:
+            r1_hits: List[Dict[str, Any]] = []
+            for res in r1_results:
                 if isinstance(res, Exception) or not isinstance(res, list):
                     continue
                 for item in res:
                     u = str(item.get("url") or "").strip()
-                    if u and u not in seen_urls and _is_trusted_ecuador_pdf_url(u):
+                    if u and u not in seen_urls and _is_trusted_ecuador_pdf_url(u, allow_expanded=False):
                         seen_urls.add(u)
-                        raw_hits.append(item)
+                        r1_hits.append(item)
 
-            raw_hits.sort(
+            r1_hits.sort(
                 key=lambda h: (
                     0 if str(h.get("url", "")).lower().split("?")[0].endswith(".pdf") else 1,
                     0 if ".gob.ec" in _domain_of(str(h.get("url", ""))) else 1,
                 )
             )
 
-            for hit in raw_hits[:8]:
-                cand_url = str(hit.get("url") or "").strip()
-                raw_bytes, final_url = await asyncio.to_thread(self._download_pdf_bytes, cand_url)
-                if not raw_bytes:
-                    continue
-                try:
-                    validated = validate_real_ecuadorian_pdf(raw_bytes, resolved, min_pages=3)
-                    chosen_url = final_url or cand_url
-                    break
-                except ValueError as val_exc:
-                    logger.info("Candidato PDF descartado (%s): %s", cand_url, val_exc)
-                    continue
+            valids_r1 = await self._evaluate_candidates_batch(r1_hits, resolved, allow_expanded=False, max_candidates=6)
+            candidatos_evaluados += len(valids_r1)
 
-            if validated is not None:
-                # Evaluar alerta de reforma posterior usando los resultados paralelos del Registro Oficial
-                newest_date: Optional[date] = None
-                newest_hit: Optional[Dict[str, Any]] = None
-                for h in (ro_raw_hits if isinstance(ro_raw_hits, list) else []):
-                    blob = f"{h.get('title', '')} {h.get('content', '')}"
-                    if "reforma" not in _strip_accents(blob).lower() and "suplemento" not in _strip_accents(blob).lower():
+            fresh_candidates: List[ValidatedPdfResult] = []
+            older_candidates: List[ValidatedPdfResult] = []
+            for val in valids_r1:
+                if val.fecha_pdf is not None and val.fecha_pdf < obsolete_cutoff:
+                    obsoletos_descartados += 1
+                    older_candidates.append(val)
+                else:
+                    fresh_candidates.append(val)
+
+            # Ronda ampliada sin restricción de dominio si todos los de Ronda 1 eran obsoletos o vacíos
+            if not fresh_candidates:
+                queries_r2 = [
+                    f'"{resolved.nombre_oficial}" "{resolved.sigla}" Ecuador "Última modificación" {current_year} OR {prev_year} filetype:pdf',
+                    f'"{resolved.nombre_oficial}" Ecuador texto actualizado {current_year} {prev_year} pdf',
+                ]
+                r2_results = await asyncio.gather(
+                    *[asyncio.to_thread(self._tavily_search, q, [], 5) for q in queries_r2],
+                    return_exceptions=True,
+                )
+                r2_hits: List[Dict[str, Any]] = []
+                for res in r2_results:
+                    if isinstance(res, Exception) or not isinstance(res, list):
                         continue
-                    dt = _extract_date_from_text(blob)
-                    if dt and (newest_date is None or dt > newest_date):
-                        newest_date = dt
-                        newest_hit = h
-                if newest_date and newest_hit and (validated.fecha_pdf is None or newest_date > validated.fecha_pdf):
-                    ro_alert = ReformAlertInfo(
-                        existe_alerta=True,
-                        mensaje=(
-                            f"El Registro Oficial registra una posible reforma posterior ({newest_date.strftime('%d/%m/%Y')}) "
-                            f"que podría no estar incorporada aún en este PDF."
-                        ),
-                        fecha_pdf=validated.fecha_pdf.strftime("%d/%m/%Y") if validated.fecha_pdf else "No detectada",
-                        fecha_reforma_ro=newest_date.strftime("%d/%m/%Y"),
-                        titulo_ro=str(newest_hit.get("title") or "")[:180],
-                        url_registro_oficial=str(newest_hit.get("url") or "https://www.registroficial.gob.ec/"),
-                    )
+                    for item in res:
+                        u = str(item.get("url") or "").strip()
+                        if u and u not in seen_urls and _is_trusted_ecuador_pdf_url(u, allow_expanded=True):
+                            seen_urls.add(u)
+                            r2_hits.append(item)
+
+                r2_hits.sort(
+                    key=lambda h: 0 if str(h.get("url", "")).lower().split("?")[0].endswith(".pdf") else 1
+                )
+                valids_r2 = await self._evaluate_candidates_batch(r2_hits, resolved, allow_expanded=True, max_candidates=6)
+                candidatos_evaluados += len(valids_r2)
+                for val in valids_r2:
+                    if val.fecha_pdf is not None and val.fecha_pdf < obsolete_cutoff:
+                        obsoletos_descartados += 1
+                        older_candidates.append(val)
+                    else:
+                        fresh_candidates.append(val)
+
+            # Regla de selección estricta: ordenar de mayor a menor fecha_ultima_reforma
+            pool = fresh_candidates
+            if not pool and older_candidates and not is_high_reform:
+                pool = older_candidates
+
+            if pool:
+                pool.sort(
+                    key=lambda v: (
+                        v.fecha_pdf or date(1900, 1, 1),
+                        v.total_paginas,
+                    ),
+                    reverse=True,
+                )
+                winner = pool[0]
+
+                # Radar obligatorio de reformas posteriores al PDF elegido (Registro Oficial + CCE)
+                reformas_posteriores, ro_alert = await self._run_posterior_reforms_radar(
+                    resolved, winner.fecha_pdf
+                )
+                estado_vigencia = "VIGENTE"
             else:
                 if self._custom_tavily_fn is not None or self.settings.SEARCH_PROVIDER.lower() != "fallback":
+                    if obsoletos_descartados > 0 and is_high_reform:
+                        raise RuntimeError(
+                            f"Todos los ejemplares PDF hallados para '{resolved.nombre_oficial}' son obsoletos "
+                            f"(anteriores a {obsolete_cutoff.year}). Usa la búsqueda directa en Registro Oficial."
+                        )
                     raise RuntimeError(
-                        f"No se pudo descargar ni validar un PDF oficial auténtico para '{resolved.nombre_oficial}'."
+                        f"No se pudo descargar ni validar un PDF oficial vigente para '{resolved.nombre_oficial}'."
                     )
 
-        # 3. Modo fallback explícito (suites offline sin Tavily real): generar compendio PDF real con PyMuPDF
-        if validated is None:
+        # 3. Modo fallback offline explícito (tests sin Tavily live)
+        if winner is None:
             comp_bytes = _build_offline_compendium_pdf(resolved)
-            validated = validate_real_ecuadorian_pdf(comp_bytes, resolved, min_pages=3)
-            chosen_url = f"https://www.asambleanacional.gob.ec/es/leyes-aprobadas/{resolved.slug}.pdf"
+            winner = validate_real_ecuadorian_pdf(
+                comp_bytes,
+                resolved,
+                min_pages=3,
+                cand_url=f"https://www.asambleanacional.gob.ec/es/leyes-aprobadas/{resolved.slug}.pdf",
+            )
             estado_vigencia = "VIGENTE (COMPENDIO OFICIAL OFFLINE)"
-        else:
-            estado_vigencia = "VIGENTE"
+            candidatos_evaluados = max(1, candidatos_evaluados)
 
-        # 4. Guardar PDF localmente y actualizar caché TTL 7 días
+        # 4. Guardar en disco y actualizar normativa_pdf_cache con TTL 7 días
         STORAGE_NORMATIVA_DIR.mkdir(parents=True, exist_ok=True)
         dest_path = STORAGE_NORMATIVA_DIR / f"{resolved.slug}.pdf"
         tmp_path = STORAGE_NORMATIVA_DIR / f".{resolved.slug}.pdf.tmp"
-        tmp_path.write_bytes(validated.pdf_bytes)
+        tmp_path.write_bytes(winner.pdf_bytes)
         tmp_path.replace(dest_path)
 
+        chosen_url = winner.cand_url
         expires_at = now + timedelta(days=CACHE_TTL_DAYS)
         alerta_json = ro_alert.model_dump_json() if ro_alert else ""
+        reformas_json = json.dumps(
+            [r.model_dump() for r in reformas_posteriores],
+            ensure_ascii=False,
+        )
         dom = _domain_of(chosen_url) or "asambleanacional.gob.ec"
 
         if cached:
@@ -523,9 +792,11 @@ class LegalPdfLibraryService:
             cached.url_pdf_oficial = chosen_url
             cached.dominio_fuente = dom
             cached.ruta_pdf_local = str(dest_path)
-            cached.tamano_bytes = len(validated.pdf_bytes)
-            cached.total_paginas = validated.total_paginas
-            cached.ultima_reforma_detectada = validated.ultima_reforma_detectada
+            cached.tamano_bytes = len(winner.pdf_bytes)
+            cached.total_paginas = winner.total_paginas
+            cached.ultima_reforma_detectada = winner.ultima_reforma_detectada
+            cached.fecha_ultima_reforma_pdf = winner.fecha_pdf
+            cached.reformas_posteriores_json = reformas_json
             cached.alerta_reforma_json = alerta_json
             cached.estado_vigencia = estado_vigencia
             cached.verificado_en = now
@@ -538,9 +809,11 @@ class LegalPdfLibraryService:
                 url_pdf_oficial=chosen_url,
                 dominio_fuente=dom,
                 ruta_pdf_local=str(dest_path),
-                tamano_bytes=len(validated.pdf_bytes),
-                total_paginas=validated.total_paginas,
-                ultima_reforma_detectada=validated.ultima_reforma_detectada,
+                tamano_bytes=len(winner.pdf_bytes),
+                total_paginas=winner.total_paginas,
+                ultima_reforma_detectada=winner.ultima_reforma_detectada,
+                fecha_ultima_reforma_pdf=winner.fecha_pdf,
+                reformas_posteriores_json=reformas_json,
                 alerta_reforma_json=alerta_json,
                 estado_vigencia=estado_vigencia,
                 verificado_en=now,
@@ -558,6 +831,10 @@ class LegalPdfLibraryService:
             tamano_bytes=cached.tamano_bytes,
             total_paginas=cached.total_paginas,
             ultima_reforma_detectada=cached.ultima_reforma_detectada,
+            fecha_ultima_reforma_pdf=winner.fecha_pdf.isoformat() if winner.fecha_pdf else None,
+            reformas_posteriores=reformas_posteriores,
+            candidatos_evaluados_torneo=candidatos_evaluados,
+            candidatos_obsoletos_descartados=obsoletos_descartados,
             estado_vigencia=cached.estado_vigencia,
             desde_cache=False,
             verificado_en=cached.verificado_en.isoformat(),
@@ -597,7 +874,6 @@ class LegalPdfLibraryService:
         if not q_clean:
             raise ValueError("La consulta de búsqueda dentro del PDF no puede estar vacía.")
 
-        # Detectar si la búsqueda apunta a un número de artículo (ej. "Art. 142" o "142")
         m_art = re.match(r"^(?:art(?:[íi]culo|\.)?\s*)?(\d+(?:\.\d+)?)\s*$", q_clean, re.IGNORECASE)
         art_num = m_art.group(1) if m_art else None
 

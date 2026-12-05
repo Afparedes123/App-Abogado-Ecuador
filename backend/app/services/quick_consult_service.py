@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 import json
 import logging
 import time
@@ -487,12 +488,15 @@ class QuickConsultService:
                 except Exception:
                     parent_context = f"CONSULTA ANTERIOR EN EL HILO: {parent_row.pregunta}"
 
+        current_year = datetime.now().year
+        prev_year = current_year - 1
+        today_str = datetime.now().strftime("%Y-%m-%d")
         use_live_llm = self.settings.use_live_llm
 
         if not use_live_llm:
             # Modo determinístico offline (tests) con soporte opcional de Tavily si se inyectó
             live_evidence, verificado_vivo = await self._run_live_verification(
-                [f"{payload.pregunta[:90]} Ecuador ley vigente"]
+                [f"{payload.pregunta[:90]} Ecuador ley vigente {current_year} {prev_year}"]
             )
             structured = self._deterministic_answer(
                 pregunta=payload.pregunta,
@@ -503,9 +507,11 @@ class QuickConsultService:
         else:
             # --- PASO 1: Detección rápida de normas clave y revisión de caché local ---
             detect_sys = (
+                f"FECHA ACTUAL DEL SISTEMA: {today_str} (Año {current_year}). "
                 "Eres un clasificador jurídico rápido de derecho ecuatoriano vigente. "
                 "Identifica los códigos/leyes aplicables (incluyendo posibles regímenes paralelos como público vs privado), "
-                "el tipo de consulta y genera máximo 2 queries cortas (4-6 palabras) para verificar reformas recientes en Ecuador."
+                "el tipo de consulta y genera máximo 2 queries cortas incluyendo el año actual o anterior "
+                f"({current_year} o {prev_year}) para verificar reformas recientes en el Registro Oficial y sentencias CCE."
             )
             detect_prompt = (
                 f"Pregunta: {payload.pregunta}\n"
@@ -528,25 +534,29 @@ class QuickConsultService:
             )
 
             # --- PASO 2: Verificación veloz en vivo con Tavily (máx. 2 consultas en paralelo, timeout 8s) ---
-            queries_to_run = [
-                q.strip()
-                for q in (detected.queries_tavily or [])
-                if q and q.strip()
-            ][:2]
+            queries_to_run = []
+            for q in (detected.queries_tavily or [])[:2]:
+                q_clean = q.strip()
+                if not q_clean:
+                    continue
+                if str(current_year) not in q_clean and str(prev_year) not in q_clean:
+                    q_clean = f"{q_clean} {current_year} OR {prev_year}"
+                queries_to_run.append(q_clean)
             if not queries_to_run and detected.articulos_y_leyes:
                 queries_to_run = [
-                    f"{detected.articulos_y_leyes[0]} Ecuador reforma vigente"
+                    f"{detected.articulos_y_leyes[0]} Ecuador reforma vigente Registro Oficial {current_year} OR {prev_year}"
                 ]
 
             live_evidence, verificado_vivo = await self._run_live_verification(queries_to_run)
 
             # --- PASO 3: Generación estructurada con Gemini 2.5 Flash ---
             answer_sys = (
+                f"FECHA ACTUAL DEL SISTEMA: {today_str} (Año {current_year}). "
                 "Eres un Abogado Litigante Senior experto exclusivamente en normativa vigente de la República del Ecuador. "
-                "Responde con precisión técnica y rigor práctico.\n"
+                "Responde con precisión técnica, verificando cualquier reforma reciente hasta el año actual.\n"
                 "REGLAS ESTRICTAS:\n"
-                "1. PROHIBIDO citar leyes extranjeras o leyes derogadas (Código Penal 1971, CPC, CPP, ERJAFE, Ley de Casación).\n"
-                "2. Sanciones monetarias SIEMPRE en SBU (Salarios Básicos Unificados), nunca montos fijos inventados.\n"
+                "1. PROHIBIDO citar leyes extranjeras, textos obsoletos ya reformados o leyes derogadas (Código Penal 1971, CPC, CPP, ERJAFE, Ley de Casación).\n"
+                "2. Sanciones monetarias SIEMPRE en SBU (Salarios Básicos Unificados), nunca montos fijos desactualizados.\n"
                 "3. Si existen dos o más regímenes posibles (ej. servidor público LOEI/LOSEP vs trabajador privado Código del Trabajo, "
                 "o vehículo particular vs transporte público/comercial, o delito vs contravención), DEBES distinguirlos y compararlos.\n"
                 "4. Cuando existan escalas, multas, puntos o comparativas entre regímenes, llena `tabla_escalas_o_comparativa`.\n"
@@ -558,7 +568,7 @@ class QuickConsultService:
                 f"MATERIA DETECTADA: {detected.materia_detectada} | TIPO: {detected.tipo_consulta}\n"
                 f"REGÍMENES PARALELOS DETECTADOS: {json.dumps(detected.regimenes_paralelos, ensure_ascii=False)}\n"
                 f"NORMAS EN CACHÉ LOCAL: {json.dumps(cached_norms, ensure_ascii=False)}\n"
-                f"EVIDENCIA OFICIAL EN VIVO: {json.dumps(live_evidence, ensure_ascii=False)}\n"
+                f"EVIDENCIA OFICIAL EN VIVO ({prev_year}-{current_year}): {json.dumps(live_evidence, ensure_ascii=False)}\n"
                 f"{parent_context}"
             )
             structured, _ = await generate_structured_with_gemini(

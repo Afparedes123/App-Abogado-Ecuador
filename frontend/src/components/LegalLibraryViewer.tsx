@@ -326,30 +326,82 @@ export function LegalLibraryViewer({
             </div>
           )}
 
-          {/* Alerta ámbar si Registro Oficial reporta reforma posterior */}
-          {resolvedPdf.alerta_reforma_posterior?.existe_alerta && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                <div>
-                  <p className="font-semibold">Posible reforma posterior detectada en Registro Oficial</p>
-                  <p className="mt-0.5 text-amber-900">
-                    {resolvedPdf.alerta_reforma_posterior.mensaje}
-                    {resolvedPdf.alerta_reforma_posterior.titulo_ro && (
-                      <> — <em>{resolvedPdf.alerta_reforma_posterior.titulo_ro}</em></>
+          {/* Alerta ámbar y Radar de Reformas Posteriores (Registro Oficial + CCE) */}
+          {(resolvedPdf.alerta_reforma_posterior?.existe_alerta ||
+            (resolvedPdf.reformas_posteriores && resolvedPdf.reformas_posteriores.length > 0)) && (
+            <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <div>
+                    <p className="font-semibold">
+                      Radar de Reformas Posteriores al PDF (Registro Oficial / CCE)
+                    </p>
+                    {resolvedPdf.alerta_reforma_posterior?.mensaje && (
+                      <p className="mt-0.5 text-amber-900">
+                        {resolvedPdf.alerta_reforma_posterior.mensaje}
+                      </p>
                     )}
-                  </p>
+                  </div>
                 </div>
+                {resolvedPdf.alerta_reforma_posterior?.url_registro_oficial && (
+                  <a
+                    href={resolvedPdf.alerta_reforma_posterior.url_registro_oficial}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                  >
+                    Ver más reciente <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
               </div>
-              {resolvedPdf.alerta_reforma_posterior.url_registro_oficial && (
-                <a
-                  href={resolvedPdf.alerta_reforma_posterior.url_registro_oficial}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
-                >
-                  Ver Registro Oficial <ExternalLink className="h-3 w-3" />
-                </a>
+
+              {resolvedPdf.reformas_posteriores && resolvedPdf.reformas_posteriores.length > 0 && (
+                <div className="space-y-1.5 border-t border-amber-200/80 pt-2">
+                  {resolvedPdf.reformas_posteriores.map((rf, idx) => (
+                    <div
+                      key={idx}
+                      className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-amber-200 bg-white/85 px-3 py-2"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                              rf.tipo === "SENTENCIA_INCONSTITUCIONALIDAD_CCE"
+                                ? "bg-rose-100 text-rose-800"
+                                : "bg-amber-100 text-amber-900"
+                            }`}
+                          >
+                            {rf.tipo === "SENTENCIA_INCONSTITUCIONALIDAD_CCE"
+                              ? "SENTENCIA CCE"
+                              : "REFORMA REGISTRO OFICIAL"}
+                          </span>
+                          {rf.fecha_publicacion && (
+                            <span className="font-mono text-[10px] font-semibold text-slate-600">
+                              {rf.fecha_publicacion}
+                            </span>
+                          )}
+                          <span className="font-semibold text-slate-900">
+                            {rf.titulo_ley_o_sentencia}
+                          </span>
+                        </div>
+                        {rf.resumen_cambio && (
+                          <p className="text-[11px] text-slate-700">{rf.resumen_cambio}</p>
+                        )}
+                      </div>
+                      {rf.url_fuente && (
+                        <a
+                          href={rf.url_fuente}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-blue-700 hover:underline"
+                        >
+                          Fuente <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           )}
@@ -372,14 +424,26 @@ export function LegalLibraryViewer({
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
                   <span>
-                    <strong>Última reforma detectada:</strong> {resolvedPdf.ultima_reforma_detectada}
+                    <strong>Última reforma en PDF:</strong> {resolvedPdf.ultima_reforma_detectada}
                   </span>
+                  {resolvedPdf.fecha_ultima_reforma_pdf && (
+                    <span>
+                      <strong>Fecha corte PDF:</strong> {resolvedPdf.fecha_ultima_reforma_pdf}
+                    </span>
+                  )}
                   <span>
                     <strong>Páginas:</strong> {resolvedPdf.total_paginas}
                   </span>
                   <span>
                     <strong>Fuente:</strong> {resolvedPdf.dominio_fuente}
                   </span>
+                  {(resolvedPdf.candidatos_evaluados_torneo ?? 0) > 0 && (
+                    <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-800">
+                      Torneo: {resolvedPdf.candidatos_evaluados_torneo} PDF(s) comparados
+                      {(resolvedPdf.candidatos_obsoletos_descartados ?? 0) > 0 &&
+                        ` · ${resolvedPdf.candidatos_obsoletos_descartados} obsoleto(s) descartado(s)`}
+                    </span>
+                  )}
                   {resolvedPdf.desde_cache && (
                     <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
                       Caché local verificado

@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime
 import hashlib
 import logging
 import re
@@ -240,22 +241,34 @@ class LiveNormResearcher:
         articulos_clave: Optional[List[str]] = None,
         terminos_busqueda: Optional[List[str]] = None,
     ) -> List[str]:
+        current_year = datetime.now().year
+        prev_year = current_year - 1
         if terminos_busqueda:
-            cleaned = [q.strip() for q in terminos_busqueda if q.strip()]
+            cleaned = [
+                f"{q.strip()} {current_year} {prev_year}" if str(current_year) not in q else q.strip()
+                for q in terminos_busqueda
+                if q.strip()
+            ]
             if cleaned:
                 return cleaned[:3]
 
         matter = get_matter_or_default(materia_id)
         if articulos_clave:
-            queries = [f"{art} Ecuador texto vigente Registro Oficial" for art in articulos_clave[:3]]
+            queries = [
+                f"{art} Ecuador reforma vigente Registro Oficial {current_year} OR {prev_year}"
+                for art in articulos_clave[:3]
+            ]
             return queries
 
         # Detectar artículos mencionados en el problema jurídico
         found_arts = re.findall(r"Art\.?\s*\d+(?:\s*(?:COIP|COGEP|LOTTTSV|CRE|LOGJCC|COA|CT|CC|CONA))?", problema_juridico, re.IGNORECASE)
         if found_arts:
-            return [f'"{art.strip()}" {matter.normativa_principal[0]} Ecuador' for art in found_arts[:3]]
+            return [
+                f'"{art.strip()}" {matter.normativa_principal[0]} Ecuador vigente {current_year} OR {prev_year}'
+                for art in found_arts[:3]
+            ]
 
-        return [f"{matter.normativa_principal[0]} Ecuador {problema_juridico[:100]}"]
+        return [f"{matter.normativa_principal[0]} Ecuador reforma vigente {current_year} {problema_juridico[:90]}"]
 
     def _cache_scope(self, materia_id: str, queries: List[str]) -> str:
         sig = hashlib.sha1("||".join(queries).lower().encode("utf-8")).hexdigest()[:12]

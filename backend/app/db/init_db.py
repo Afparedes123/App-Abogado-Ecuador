@@ -30,10 +30,18 @@ def init_db() -> None:
                     )
         if "normativa_pdf_cache" in tables:
             cols_pdf = {c["name"] for c in inspector.get_columns("normativa_pdf_cache")}
-            if "alerta_reforma_json" not in cols_pdf:
-                with engine.begin() as conn:
+            with engine.begin() as conn:
+                if "alerta_reforma_json" not in cols_pdf:
                     conn.execute(
                         text("ALTER TABLE normativa_pdf_cache ADD COLUMN alerta_reforma_json TEXT NOT NULL DEFAULT ''")
+                    )
+                if "fecha_ultima_reforma_pdf" not in cols_pdf:
+                    conn.execute(
+                        text("ALTER TABLE normativa_pdf_cache ADD COLUMN fecha_ultima_reforma_pdf DATE NULL")
+                    )
+                if "reformas_posteriores_json" not in cols_pdf:
+                    conn.execute(
+                        text("ALTER TABLE normativa_pdf_cache ADD COLUMN reformas_posteriores_json TEXT NOT NULL DEFAULT '[]'")
                     )
     except Exception:
         pass

@@ -217,3 +217,107 @@ def test_api_biblioteca_resolver_cogep_y_coip_stream_pdf_y_buscar_articulo():
     r_search_coip = client.get("/api/v1/biblioteca/pdf/coip/buscar?q=Art.%20386")
     assert r_search_coip.status_code == 200
     assert r_search_coip.json()["total_coincidencias"] >= 1
+
+
+def _make_custom_dated_pdf(title: str, reform_line: str, extra_last_page: str = "") -> bytes:
+    doc = fitz.open()
+    for i in range(4):
+        pg = doc.new_page(width=595, height=842)
+        if i == 0:
+            pg.insert_text(
+                (50, 70),
+                f"REPÚBLICA DEL ECUADOR — ASAMBLEA NACIONAL\n{title}\n{reform_line}",
+                fontsize=11,
+            )
+        elif i == 3 and extra_last_page:
+            pg.insert_text((50, 70), extra_last_page, fontsize=10.5)
+        else:
+            pg.insert_text(
+                (50, 70),
+                f"{title} — Art. 385 Conducción en estado de embriaguez en Ecuador.",
+                fontsize=10.5,
+            )
+    raw = doc.tobytes()
+    doc.close()
+    return raw
+
+
+def test_tournament_selects_newest_pdf_discards_2019_obsolete_and_runs_cce_ro_radar():
+    init_db()
+    db = SessionLocal()
+    try:
+        db.query(NormativaPdfCache).filter(NormativaPdfCache.slug == "coip").delete()
+        db.commit()
+
+        pdf_2019 = _make_custom_dated_pdf(
+            "Código Orgánico Integral Penal (COIP)",
+            "Última modificación: 15 de octubre de 2019",
+        )
+        pdf_2024 = _make_custom_dated_pdf(
+            "Código Orgánico Integral Penal (COIP)",
+            "Última reforma: 05 de agosto de 2024",
+        )
+        pdf_2025_lexis = _make_custom_dated_pdf(
+            "Código Orgánico Integral Penal (COIP)",
+            "Codificación actualizada",
+            extra_last_page="Última modificación: 15-oct-2025 — Registro Oficial Suplemento.",
+        )
+
+        def fake_tavily(query: str, domains: List[str], max_results: int) -> List[Dict[str, Any]]:
+            # Radar Registro Oficial
+            if list(domains) == ["registroficial.gob.ec"]:
+                return [
+                    {
+                        "url": "https://www.registroficial.gob.ec/ley-reformatoria-coip-2026",
+                        "title": "Ley Orgánica Reformatoria al COIP (Febrero 2026)",
+                        "content": "Reforma publicada en Registro Oficial Suplemento el 12 de febrero de 2026 sobre delitos de tránsito.",
+                    },
+                    {
+                        "url": "https://www.registroficial.gob.ec/reforma-vieja-2024",
+                        "title": "Reforma antigua COIP 2024",
+                        "content": "Reforma publicada el 01 de mayo de 2024 en Registro Oficial.",
+                    },
+                ]
+            # Radar Sentencias Inconstitucionalidad CCE
+            if list(domains) == ["corteconstitucional.gob.ec"]:
+                return [
+                    {
+                        "url": "https://www.corteconstitucional.gob.ec/sentencia-coip-inconstitucionalidad-2026",
+                        "title": "Sentencia CCE inconstitucionalidad parcial Art. 386 COIP",
+                        "content": "Sentencia de inconstitucionalidad condicional emitida el 18 de abril de 2026 por la Corte Constitucional.",
+                    }
+                ]
+            # Torneo principal: devuelve primero el obsoleto 2019, luego 2024 y finalmente el más reciente 2025
+            return [
+                {"url": "https://www.funcionjudicial.gob.ec/coip-2019.pdf", "title": "COIP 2019"},
+                {"url": "https://www.defensa.gob.ec/coip-2024.pdf", "title": "COIP 2024"},
+                {"url": "https://www.asambleanacional.gob.ec/coip-2025-actualizado.pdf", "title": "COIP 2025"},
+            ]
+
+        def fake_download(url: str) -> Tuple[bytes, str]:
+            if "2019" in url:
+                return pdf_2019, url
+            if "2024" in url:
+                return pdf_2024, url
+            return pdf_2025_lexis, url
+
+        svc = LegalPdfLibraryService(tavily_search_fn=fake_tavily, download_bytes_fn=fake_download)
+        res = asyncio.run(svc.resolve_and_fetch_updated_pdf(db, "COIP", force_refresh=True))
+
+        # Debe elegir EXCLUSIVAMENTE el PDF más reciente (octubre 2025), descartar el de 2019
+        assert res.fecha_ultima_reforma_pdf == "2025-10-15"
+        assert "coip-2025-actualizado.pdf" in res.url_pdf_oficial
+        assert res.candidatos_evaluados_torneo >= 3
+        assert res.candidatos_obsoletos_descartados >= 1
+
+        # Debe incluir SOLO las reformas/sentencias posteriores a 2025-10-15 (RO feb 2026 + CCE abr 2026), excluyendo la de mayo 2024
+        assert len(res.reformas_posteriores) == 2
+        tipos = {r.tipo for r in res.reformas_posteriores}
+        assert "REFORMA_REGISTRO_OFICIAL" in tipos
+        assert "SENTENCIA_INCONSTITUCIONALIDAD_CCE" in tipos
+        assert all("2024" not in r.fecha_publicacion for r in res.reformas_posteriores)
+        assert res.alerta_reforma_posterior is not None
+        assert res.alerta_reforma_posterior.existe_alerta is True
+    finally:
+        db.close()
+

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -29,6 +29,14 @@ class ReformAlertInfo(BaseModel):
     url_registro_oficial: str = ""
 
 
+class PosteriorReformItem(BaseModel):
+    titulo_ley_o_sentencia: str
+    fecha_publicacion: str = ""
+    tipo: Literal["REFORMA_REGISTRO_OFICIAL", "SENTENCIA_INCONSTITUCIONALIDAD_CCE"] = "REFORMA_REGISTRO_OFICIAL"
+    resumen_cambio: str = ""
+    url_fuente: str = ""
+
+
 class ResolveLibraryPdfResponse(BaseModel):
     slug: str
     sigla: str
@@ -38,6 +46,10 @@ class ResolveLibraryPdfResponse(BaseModel):
     tamano_bytes: int
     total_paginas: int
     ultima_reforma_detectada: str
+    fecha_ultima_reforma_pdf: Optional[str] = None
+    reformas_posteriores: List[PosteriorReformItem] = Field(default_factory=list)
+    candidatos_evaluados_torneo: int = 0
+    candidatos_obsoletos_descartados: int = 0
     estado_vigencia: str
     desde_cache: bool
     verificado_en: str

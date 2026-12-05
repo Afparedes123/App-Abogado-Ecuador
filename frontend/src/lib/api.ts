@@ -936,6 +936,14 @@ export interface ReformAlertInfo {
   url_registro_oficial: string;
 }
 
+export interface PosteriorReformItem {
+  titulo_ley_o_sentencia: string;
+  fecha_publicacion: string;
+  tipo: "REFORMA_REGISTRO_OFICIAL" | "SENTENCIA_INCONSTITUCIONALIDAD_CCE";
+  resumen_cambio: string;
+  url_fuente: string;
+}
+
 export interface ResolveLibraryPdfResponse {
   slug: string;
   sigla: string;
@@ -945,6 +953,10 @@ export interface ResolveLibraryPdfResponse {
   tamano_bytes: number;
   total_paginas: number;
   ultima_reforma_detectada: string;
+  fecha_ultima_reforma_pdf?: string | null;
+  reformas_posteriores?: PosteriorReformItem[];
+  candidatos_evaluados_torneo?: number;
+  candidatos_obsoletos_descartados?: number;
   estado_vigencia: string;
   desde_cache: boolean;
   verificado_en: string;
