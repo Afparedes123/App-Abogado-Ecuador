@@ -6,12 +6,21 @@ function getBackendBaseUrl(): string {
   const raw =
     process.env.BACKEND_URL ||
     process.env.NEXT_PUBLIC_API_BASE_URL ||
-    "http://localhost:8000";
+    (process.env.RENDER === "true"
+      ? "https://app-abogado-ecuador-backend.onrender.com"
+      : "http://localhost:8000");
   const trimmed = raw.trim().replace(/\/+$/, "");
   if (!/^https?:\/\//i.test(trimmed)) {
     return `https://${trimmed}`;
   }
   return trimmed;
+}
+
+const TRANSIENT_GATEWAY_STATUSES = new Set([502, 503, 504]);
+const RETRY_DELAYS_MS = [2500, 4000, 6000, 8000, 10000];
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function proxyRequest(
@@ -27,44 +36,77 @@ async function proxyRequest(
   const contentType = request.headers.get("content-type");
   if (contentType) headers.set("content-type", contentType);
 
-  const init: RequestInit = {
-    method: request.method,
-    headers,
-    cache: "no-store",
-  };
+  const isIdempotent = request.method === "GET" || request.method === "HEAD";
+  const bodyBuffer =
+    !isIdempotent ? await request.arrayBuffer() : undefined;
 
-  if (request.method !== "GET" && request.method !== "HEAD") {
-    init.body = await request.arrayBuffer();
+  const maxAttempts = isIdempotent ? RETRY_DELAYS_MS.length + 1 : 1;
+  let lastErr: unknown = null;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const init: RequestInit = {
+      method: request.method,
+      headers,
+      cache: "no-store",
+      signal: AbortSignal.timeout(isIdempotent ? 25000 : 95000),
+    };
+    if (bodyBuffer !== undefined) {
+      init.body = bodyBuffer;
+    }
+
+    try {
+      const upstream = await fetch(targetUrl, init);
+      const upContentType = upstream.headers.get("content-type") || "";
+
+      if (
+        isIdempotent &&
+        TRANSIENT_GATEWAY_STATUSES.has(upstream.status) &&
+        attempt < maxAttempts - 1
+      ) {
+        await sleep(RETRY_DELAYS_MS[attempt]);
+        continue;
+      }
+
+      if (upstream.status >= 500 && upContentType.includes("text/html")) {
+        return Response.json(
+          {
+            detail: `El servicio Backend en Render respondió HTTP ${upstream.status} mientras despertaba o reiniciaba (${backendBase}). Intenta recargar en unos segundos.`,
+          },
+          { status: upstream.status }
+        );
+      }
+
+      const resHeaders = new Headers();
+      if (upContentType) resHeaders.set("content-type", upContentType);
+      const disposition = upstream.headers.get("content-disposition");
+      if (disposition) resHeaders.set("content-disposition", disposition);
+
+      const buffer = await upstream.arrayBuffer();
+      return new Response(buffer, {
+        status: upstream.status,
+        headers: resHeaders,
+      });
+    } catch (err) {
+      lastErr = err;
+      if (isIdempotent && attempt < maxAttempts - 1) {
+        await sleep(RETRY_DELAYS_MS[attempt]);
+        continue;
+      }
+    }
   }
 
-  try {
-    const upstream = await fetch(targetUrl, {
-      ...init,
-      signal: AbortSignal.timeout(95000),
-    });
-    const resHeaders = new Headers();
-    const upContentType = upstream.headers.get("content-type");
-    if (upContentType) resHeaders.set("content-type", upContentType);
-    const disposition = upstream.headers.get("content-disposition");
-    if (disposition) resHeaders.set("content-disposition", disposition);
-
-    const buffer = await upstream.arrayBuffer();
-    return new Response(buffer, {
-      status: upstream.status,
-      headers: resHeaders,
-    });
-  } catch (err) {
-    const isTimeout = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
-    const msg = err instanceof Error ? err.message : "Error de conexión";
-    return Response.json(
-      {
-        detail: isTimeout
-          ? "La operación tardó más de 95 segundos en responder desde el Backend. Intenta nuevamente o sube un documento más liviano."
-          : `No se pudo conectar con el Backend (${backendBase}). Si está en plan gratuito de Render puede estar despertando (espera 30s y recarga), o revisa NEXT_PUBLIC_API_BASE_URL en el Frontend. (${msg})`,
-      },
-      { status: isTimeout ? 504 : 502 }
-    );
-  }
+  const isTimeout =
+    lastErr instanceof Error &&
+    (lastErr.name === "TimeoutError" || lastErr.name === "AbortError");
+  const msg = lastErr instanceof Error ? lastErr.message : "Error de conexión";
+  return Response.json(
+    {
+      detail: isTimeout
+        ? "La operación tardó demasiado en responder desde el Backend. Intenta nuevamente."
+        : `No se pudo conectar con el Backend (${backendBase}). Si está en plan gratuito de Render puede estar despertando (espera 30s y reintenta), o revisa NEXT_PUBLIC_API_BASE_URL en el Frontend. (${msg})`,
+    },
+    { status: isTimeout ? 504 : 502 }
+  );
 }
 
 export const GET = proxyRequest;

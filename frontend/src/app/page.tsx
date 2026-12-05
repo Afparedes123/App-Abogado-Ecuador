@@ -71,7 +71,9 @@ export default function HomePage() {
   const [loadingStrategy, setLoadingStrategy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const loadMaterias = () => {
+    setLoadingMaterias(true);
+    setError(null);
     fetchMaterias()
       .then((data) => {
         setMaterias(data);
@@ -89,8 +91,13 @@ export default function HomePage() {
           }
         }
       })
-      .catch((err) => setError(err.message))
+      .catch((err) => setError(err instanceof Error ? err.message : "No se pudo cargar el catálogo de materias jurídicas."))
       .finally(() => setLoadingMaterias(false));
+  };
+
+  useEffect(() => {
+    loadMaterias();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleSelectMatter = (matter: LegalMatter) => {
@@ -398,15 +405,33 @@ export default function HomePage() {
 
         <div className={activeSection === "casos" ? "space-y-8" : "hidden"}>
           {error && (
-            <div className="flex items-center gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
-              <AlertCircle className="h-5 w-5 shrink-0 text-rose-600" />
-              <span>{error}</span>
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
+              <div className="flex items-center gap-2.5">
+                <AlertCircle className="h-5 w-5 shrink-0 text-rose-600" />
+                <span>{error}</span>
+              </div>
+              {materias.length === 0 && !loadingMaterias && (
+                <button
+                  type="button"
+                  onClick={loadMaterias}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Reintentar conexión
+                </button>
+              )}
             </div>
           )}
 
           {loadingMaterias ? (
             <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600">
-              Cargando catálogo jurídico ecuatoriano...
+              <RefreshCw className="mx-auto mb-2 h-5 w-5 animate-spin text-blue-600" />
+              <p className="font-medium text-slate-800">
+                Conectando con el catálogo jurídico ecuatoriano...
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                Si el servidor estuvo inactivo en Render, el encendido inicial puede tomar 20–35 segundos de forma automática.
+              </p>
             </div>
           ) : (
             <MatterBoard

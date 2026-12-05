@@ -320,11 +320,35 @@ async function fetchWithCaseRehydrate(
   return res;
 }
 
+async function fetchWithWakeupRetry(url: string, attempts: number = 3): Promise<Response> {
+  const delays = [2000, 4000, 6000];
+  let lastError: unknown = null;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const res = await fetch(url, { cache: "no-store" });
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && i < attempts - 1) {
+        await new Promise((r) => setTimeout(r, delays[i] || 3000));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastError = err;
+      if (i < attempts - 1) {
+        await new Promise((r) => setTimeout(r, delays[i] || 3000));
+        continue;
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Error de red al conectar con el servidor.");
+}
+
 export async function fetchMaterias(): Promise<LegalMatter[]> {
-  const res = await fetch(`${API_BASE}/api/v1/materias`, { cache: "no-store" });
+  const res = await fetchWithWakeupRetry(`${API_BASE}/api/v1/materias`, 3);
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || "No se pudo cargar el catálogo de materias jurídicas.");
+    throw new Error(
+      err.detail || `No se pudo cargar el catálogo de materias jurídicas (HTTP ${res.status}).`
+    );
   }
   return res.json();
 }
@@ -996,9 +1020,10 @@ export async function fetchCatalogoBiblioteca(
   q: string = ""
 ): Promise<LegalCodeCatalogItem[]> {
   const qs = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : "";
-  const res = await fetch(`${API_BASE}/api/v1/biblioteca/catalogo${qs}`, {
-    cache: "no-store",
-  });
+  const res = await fetchWithWakeupRetry(
+    `${API_BASE}/api/v1/biblioteca/catalogo${qs}`,
+    3
+  );
   if (!res.ok) {
     throw new Error("No se pudo cargar el catálogo de códigos y leyes del Ecuador.");
   }
