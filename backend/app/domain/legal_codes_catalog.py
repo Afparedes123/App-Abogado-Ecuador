@@ -287,6 +287,19 @@ LEGAL_CODES_CATALOG: Tuple[LegalCodeSpec, ...] = (
             ("Art. 237", "Procedimiento de impugnación de boletas de citación de tránsito y notificación."),
         ),
     ),
+    LegalCodeSpec(
+        slug="loei",
+        sigla="LOEI",
+        nombre_oficial="Ley Orgánica de Educación Intercultural",
+        categoria="Educación / Servicio Público",
+        aliases=("loei", "educacion intercultural", "docente", "magisterio", "profesor fiscal"),
+        terminos_validacion_titulo=("educacion", "intercultural"),
+        descripcion_breve="Regula el sistema nacional de educación, carrera docente pública, sumarios administrativos y faltas.",
+        articulos_destacados=(
+            ("Art. 132", "Prohibiciones y faltas de las y los docentes y directivos del sistema educativo nacional."),
+            ("Art. 133", "Sanciones disciplinarias, sumario administrativo y remisión al régimen de la LOSEP."),
+        ),
+    ),
 )
 
 CATALOG_BY_SLUG: Dict[str, LegalCodeSpec] = {c.slug: c for c in LEGAL_CODES_CATALOG}

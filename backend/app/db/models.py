@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Generator
 
-from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String, Text, create_engine
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text, create_engine
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 
 from app.core.config import get_settings
@@ -136,6 +136,20 @@ class NormativaPdfCache(Base):
     estado_vigencia = Column(String(128), nullable=False, default="VIGENTE")
     verificado_en = Column(DateTime, nullable=False, default=utc_now)
     expira_en = Column(DateTime, nullable=False)
+
+
+class ConsultaRapida(Base):
+    __tablename__ = "consultas_rapidas"
+
+    id = Column(String(64), primary_key=True, index=True)
+    parent_id = Column(String(64), nullable=True, index=True)
+    pregunta = Column(Text, nullable=False)
+    materia_detectada = Column(String(128), nullable=False, default="")
+    tipo_consulta = Column(String(64), nullable=False, default="OTRO")
+    respuesta_json = Column(Text, nullable=False)
+    verificado_en_vivo = Column(Boolean, nullable=False, default=False)
+    latencia_ms = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, nullable=False, default=utc_now)
 
 
 def get_db() -> Generator[Session, None, None]:

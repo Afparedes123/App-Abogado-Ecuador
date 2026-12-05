@@ -1,0 +1,612 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+import uuid
+
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.core.telemetry import CaseTelemetry
+from app.db.models import ConsultaRapida, NormativaCache, utc_now
+from app.domain.legal_catalog import DEROGATED_LAWS_BLACKLIST, FOREIGN_LAW_PATTERNS
+from app.domain.legal_codes_catalog import resolve_code_query
+from app.schemas.quick_consult import (
+    BaseLegalExacta,
+    PasoProcedimiento,
+    QuickConsultRequest,
+    QuickConsultResponse,
+    TablaEscalasComparativa,
+    TipoConsultaRapida,
+)
+from app.services.gemini_client import generate_structured_with_gemini
+
+logger = logging.getLogger(__name__)
+
+QUICK_OFFICIAL_DOMAINS: Tuple[str, ...] = (
+    "registroficial.gob.ec",
+    "asambleanacional.gob.ec",
+    "corteconstitucional.gob.ec",
+    "funcionjudicial.gob.ec",
+    "gob.ec",
+)
+
+
+class _NormDetectionSchema(BaseModel):
+    materia_detectada: str
+    tipo_consulta: TipoConsultaRapida = "OTRO"
+    regimenes_paralelos: List[str] = Field(default_factory=list)
+    articulos_y_leyes: List[str] = Field(default_factory=list)
+    queries_tavily: List[str] = Field(
+        default_factory=list,
+        description="Máximo 2 consultas cortas para verificar reformas o sentencias oficiales en Ecuador",
+    )
+
+
+class _StructuredQuickAnswerSchema(BaseModel):
+    materia_detectada: str
+    tipo_consulta: TipoConsultaRapida
+    respuesta_directa: str
+    regimenes_o_supuestos: List[str] = Field(default_factory=list)
+    tabla_escalas_o_comparativa: Optional[TablaEscalasComparativa] = None
+    procedimiento_paso_a_paso: List[PasoProcedimiento] = Field(default_factory=list)
+    base_legal_exacta: List[BaseLegalExacta] = Field(default_factory=list)
+    requisitos_y_plazos_clave: List[str] = Field(default_factory=list)
+    alertas_practicas: List[str] = Field(default_factory=list)
+
+
+def _sanitize_ecuador_compliance(ans: _StructuredQuickAnswerSchema) -> _StructuredQuickAnswerSchema:
+    """Pasa la respuesta rápida por filtro anti-ley-extranjera y anti-leyes-derogadas."""
+    def _clean_text(t: str) -> str:
+        out = t
+        for bad in FOREIGN_LAW_PATTERNS:
+            if bad.lower() in out.lower():
+                out = out.replace(bad, "[referencia extranjera removida]")
+        return out
+
+    ans.respuesta_directa = _clean_text(ans.respuesta_directa)
+    ans.regimenes_o_supuestos = [_clean_text(x) for x in ans.regimenes_o_supuestos]
+    ans.requisitos_y_plazos_clave = [_clean_text(x) for x in ans.requisitos_y_plazos_clave]
+    ans.alertas_practicas = [_clean_text(x) for x in ans.alertas_practicas]
+
+    clean_base: List[BaseLegalExacta] = []
+    for item in ans.base_legal_exacta:
+        low_law = f"{item.cuerpo_legal} {item.numero_articulo}".lower()
+        if any(d.lower() in low_law for d in DEROGATED_LAWS_BLACKLIST):
+            continue
+        if any(f.lower() in low_law for f in FOREIGN_LAW_PATTERNS):
+            continue
+        # Normalizar slug compatible con Capa 13
+        resolved = resolve_code_query(item.slug_biblioteca or item.cuerpo_legal)
+        item.slug_biblioteca = resolved.slug
+        clean_base.append(item)
+    ans.base_legal_exacta = clean_base
+    return ans
+
+
+class QuickConsultService:
+    """Motor de Consultas Jurídicas Rápidas (Capa 15) con verificación normativa en Ecuador."""
+
+    def __init__(
+        self,
+        tavily_search_fn: Optional[Callable[[str, List[str], int], List[Dict[str, Any]]]] = None,
+    ) -> None:
+        self.settings = get_settings()
+        self._custom_tavily_fn = tavily_search_fn
+
+    def _query_local_norm_cache(
+        self, db: Session, hints: Sequence[str]
+    ) -> List[Dict[str, str]]:
+        now = utc_now()
+        rows = db.query(NormativaCache).filter(NormativaCache.expira_en > now).all()
+        if not rows:
+            return []
+        hint_tokens = {
+            tok.lower()
+            for h in hints
+            for tok in h.split()
+            if len(tok) >= 3
+        }
+        matched: List[Dict[str, str]] = []
+        for r in rows:
+            blob = f"{r.cuerpo_normativo} {r.articulo} {r.materia_id}".lower()
+            if not hint_tokens or any(t in blob for t in hint_tokens):
+                matched.append(
+                    {
+                        "cuerpo_normativo": r.cuerpo_normativo,
+                        "articulo": r.articulo,
+                        "contenido": r.contenido_verificado[:500],
+                        "estado_vigencia": r.estado_vigencia,
+                        "fuente_url": r.fuente_url,
+                    }
+                )
+            if len(matched) >= 4:
+                break
+        return matched
+
+    def _tavily_quick_search(self, query: str) -> List[Dict[str, Any]]:
+        if self._custom_tavily_fn is not None:
+            return self._custom_tavily_fn(query, list(QUICK_OFFICIAL_DOMAINS), 3)
+        if not self.settings.use_live_search:
+            return []
+        try:
+            from tavily import TavilyClient
+            client = TavilyClient(api_key=self.settings.TAVILY_API_KEY)
+            resp = client.search(
+                query=query,
+                search_depth="basic",
+                max_results=3,
+                include_domains=list(QUICK_OFFICIAL_DOMAINS),
+            )
+            return resp.get("results", []) or []
+        except Exception as exc:
+            logger.warning("Tavily consulta rápida falló '%s': %s", query, exc)
+            return []
+
+    async def _run_live_verification(
+        self, queries: List[str]
+    ) -> Tuple[List[Dict[str, str]], bool]:
+        if not queries or (not self.settings.use_live_search and self._custom_tavily_fn is None):
+            return [], False
+
+        bounded_queries = queries[:2]
+        try:
+            results = await asyncio.wait_for(
+                asyncio.gather(
+                    *[asyncio.to_thread(self._tavily_quick_search, q) for q in bounded_queries],
+                    return_exceptions=True,
+                ),
+                timeout=8.0,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("Timeout de 8s en verificación en vivo Tavily para consulta rápida.")
+            return [], False
+
+        evidence: List[Dict[str, str]] = []
+        seen_urls = set()
+        for res in results:
+            if isinstance(res, Exception) or not isinstance(res, list):
+                continue
+            for item in res:
+                u = str(item.get("url") or "").strip()
+                if not u or u in seen_urls:
+                    continue
+                seen_urls.add(u)
+                evidence.append(
+                    {
+                        "titulo": str(item.get("title") or "")[:140],
+                        "url": u,
+                        "extracto": str(item.get("content") or "")[:450],
+                    }
+                )
+        return evidence[:5], len(evidence) > 0
+
+    def _deterministic_answer(
+        self,
+        pregunta: str,
+        materia_opcional: Optional[str],
+        parent_context: str,
+        live_evidence: List[Dict[str, str]],
+    ) -> _StructuredQuickAnswerSchema:
+        """Motor determinístico para suite offline (LLM_PROVIDER=fallback) basado en derecho ecuatoriano vigente."""
+        q_low = f"{pregunta} {parent_context}".lower()
+        first_url = live_evidence[0]["url"] if live_evidence else None
+
+        # Escenario 1: Conducir en estado de embriaguez (Art. 385 COIP)
+        if any(k in q_low for k in ("embriaguez", "alcohol", "ebrio", "alcoholemia", "385 coip")):
+            return _StructuredQuickAnswerSchema(
+                materia_detectada="Tránsito y Penal (COIP)",
+                tipo_consulta="SANCION_O_ESCALA",
+                respuesta_directa=(
+                    "Conducir en estado de embriaguez en el Ecuador constituye una contravención de tránsito sancionada "
+                    "por el Art. 385 del COIP de forma progresiva según el nivel de alcohol por litro de sangre: multa en SBU, "
+                    "reducción de puntos en la licencia, privación de libertad y retención del vehículo por 24 horas."
+                ),
+                regimenes_o_supuestos=[
+                    "Vehículo particular: la escala inicia desde 0,3 gramos de alcohol por litro de sangre en tres tramos progresivos (Art. 385 num. 1, 2 y 3 COIP).",
+                    "Transporte público, comercial o de carga: tolerancia casi cero; desde más de 0,1 gramos por litro de sangre se aplica multa de 2 SBU, pérdida de 30 puntos y 90 días de privación de libertad.",
+                    "Si además existen personas lesionadas o fallecidas, deja de ser contravención y se juzga como delito culposo agravado (Arts. 376 o 379 COIP).",
+                ],
+                tabla_escalas_o_comparativa=TablaEscalasComparativa(
+                    titulo="Escala de sanciones por conducción bajo efectos del alcohol (Art. 385 COIP)",
+                    columnas=[
+                        "Nivel de alcohol en sangre",
+                        "Tipo de vehículo",
+                        "Multa (SBU)",
+                        "Puntos / Licencia",
+                        "Privación de libertad",
+                    ],
+                    filas=[
+                        ["0,3 a 0,8 g/L", "Particular", "1 SBU", "-5 puntos", "5 días"],
+                        ["> 0,8 hasta 1,2 g/L", "Particular", "2 SBU", "-10 puntos", "15 días"],
+                        ["> 1,2 g/L", "Particular", "3 SBU", "Suspensión 60 días", "30 días"],
+                        ["> 0,1 g/L", "Transporte público, comercial o carga", "2 SBU", "-30 puntos", "90 días"],
+                    ],
+                ),
+                procedimiento_paso_a_paso=[],
+                base_legal_exacta=[
+                    BaseLegalExacta(
+                        cuerpo_legal="Código Orgánico Integral Penal (COIP)",
+                        slug_biblioteca="coip",
+                        numero_articulo="Art. 385",
+                        resumen_norma="Tipifica las escalas progresivas de contravención por conducir en estado de embriaguez y la regla agravada para transporte público/comercial (> 0,1 g/L).",
+                        estado_vigencia="VIGENTE",
+                        url_fuente=first_url,
+                    ),
+                    BaseLegalExacta(
+                        cuerpo_legal="Código Orgánico Integral Penal (COIP)",
+                        slug_biblioteca="coip",
+                        numero_articulo="Art. 464",
+                        resumen_norma="Regula la ingesta de alcohol, negativa a practicarse pruebas psicosomáticas/alcohotest (se aplica la sanción máxima de 3 SBU, 30 días y suspensión) y valoración probatoria.",
+                        estado_vigencia="VIGENTE",
+                        url_fuente=first_url,
+                    ),
+                ],
+                requisitos_y_plazos_clave=[
+                    "Término de 3 días hábiles desde la citación para impugnar la boleta si existen vicios (Art. 644 COIP).",
+                    "Retención vehicular por 24 horas como medida preventiva; el vehículo se devuelve al propietario tras cumplir el plazo y cancelar valores de patio/grúa si procede.",
+                ],
+                alertas_practicas=[
+                    "Negarse a realizar la prueba de alcohotest o examen de sangre habilita presunción legal y conlleva la pena máxima de la escala (3 SBU, 30 días de prisión y suspensión de licencia por 60 días).",
+                    "En transporte público/comercial o pesado el umbral punible baja drásticamente a > 0,1 g/L y acarrea pérdida directa de 30 puntos (licencia revocada por saldo 0).",
+                ],
+            )
+
+        # Escenario 2: Docente falta más de 5 días sin justificativo (Público LOEI/LOSEP vs Privado Código del Trabajo)
+        if any(k in q_low for k in ("docente", "profesor", "maestro")) and any(
+            k in q_low for k in ("falta", "inasistencia", "abandono", "dias", "días", "justificativo")
+        ):
+            return _StructuredQuickAnswerSchema(
+                materia_detectada="Laboral / Administrativo Disciplinario (LOEI, LOSEP y Código del Trabajo)",
+                tipo_consulta="REGIMEN_DERECHOS",
+                respuesta_directa=(
+                    "Las consecuencias legales dependen estrictamente de si el docente pertenece al magisterio público o a "
+                    "una institución educativa particular: en el sector público configura causal de destitución previo sumario "
+                    "administrativo (LOEI / Art. 48 lit. b LOSEP por abandono injustificado > 3 días consecutivos), mientras "
+                    "que en el sector privado faculta al empleador a solicitar visto bueno ante el Inspector del Trabajo (Art. 172 num. 1 Código del Trabajo)."
+                ),
+                regimenes_o_supuestos=[
+                    "Docente del sector público / magisterio fiscal (LOEI y su Reglamento + Art. 48 lit. b LOSEP supletorio): el abandono injustificado del trabajo por tres (3) días laborables consecutivos o más en un mismo mes constituye falta grave sancionable con destitución, siempre previo sumario administrativo.",
+                    "Docente de institución educativa particular / privada (Art. 172 num. 1 Código del Trabajo): las faltas repetidas e injustificadas de asistencia por más de tres (3) días consecutivos dentro de un período mensual de labor son causal de terminación del contrato laboral mediante visto bueno ante el Inspector del Trabajo.",
+                ],
+                tabla_escalas_o_comparativa=TablaEscalasComparativa(
+                    titulo="Comparativa según régimen jurídico del docente por inasistencia injustificada > 5 días",
+                    columnas=[
+                        "Régimen aplicable",
+                        "Umbral legal de abandono",
+                        "Norma exacta",
+                        "Sanción / Consecuencia",
+                        "Procedimiento obligatorio",
+                    ],
+                    filas=[
+                        [
+                            "Docente público (Magisterio Fiscal)",
+                            "Más de 3 días consecutivos",
+                            "LOEI Arts. 132-133 y Art. 48 lit. b LOSEP",
+                            "Destitución del cargo e inhabilidad temporal según LOSEP",
+                            "Sumario administrativo ante Junta Distrital / Autoridad nominadora con derecho a la defensa",
+                        ],
+                        [
+                            "Docente privado (Colegio / Escuela particular)",
+                            "Más de 3 días consecutivos en el mes",
+                            "Art. 172 num. 1 Código del Trabajo",
+                            "Terminación unilateral sin indemnización por despido",
+                            "Trámite de Visto Bueno ante el Inspector del Trabajo (Art. 621 CT)",
+                        ],
+                    ],
+                ),
+                procedimiento_paso_a_paso=[
+                    PasoProcedimiento(
+                        paso=1,
+                        accion="Verificar registro de asistencia y notificar al docente para descargo o justificación médica/fuerza mayor (ej. certificado IESS validado).",
+                        ante_quien="Rectorado / Talento Humano (público o privado)",
+                        plazo_o_requisito="Documentar inasistencias exactas de los días consecutivos.",
+                    ),
+                    PasoProcedimiento(
+                        paso=2,
+                        accion="En sector público iniciar sumario administrativo conforme LOEI y LOSEP; en sector privado presentar petición de visto bueno.",
+                        ante_quien="Junta Distrital de Resolución de Conflictos (LOEI) / Inspector del Trabajo (MDT)",
+                        plazo_o_requisito="Art. 172 num. 1 CT exige actuar dentro del mes calendario (prescripción del Art. 636 lit. b CT en 1 mes).",
+                    ),
+                ],
+                base_legal_exacta=[
+                    BaseLegalExacta(
+                        cuerpo_legal="Ley Orgánica de Educación Intercultural (LOEI)",
+                        slug_biblioteca="loei",
+                        numero_articulo="Arts. 132 y 133",
+                        resumen_norma="Regula las prohibiciones, faltas disciplinarias docentes y el procedimiento sancionador de sumario administrativo en el magisterio público.",
+                        estado_vigencia="REFORMADO",
+                        url_fuente=first_url,
+                    ),
+                    BaseLegalExacta(
+                        cuerpo_legal="Ley Orgánica del Servicio Público (LOSEP)",
+                        slug_biblioteca="losep",
+                        numero_articulo="Art. 48 lit. b",
+                        resumen_norma="Establece como causal de destitución el abandono injustificado del trabajo por tres o más días laborables consecutivos.",
+                        estado_vigencia="VIGENTE",
+                        url_fuente=first_url,
+                    ),
+                    BaseLegalExacta(
+                        cuerpo_legal="Código del Trabajo",
+                        slug_biblioteca="codigo-trabajo",
+                        numero_articulo="Art. 172 num. 1",
+                        resumen_norma="Faculta al empleador privado a dar por terminado el contrato previo visto bueno por faltas injustificadas de más de tres días consecutivos dentro de un período mensual.",
+                        estado_vigencia="VIGENTE",
+                        url_fuente=first_url,
+                    ),
+                ],
+                requisitos_y_plazos_clave=[
+                    "Sector privado: el empleador tiene 1 mes desde ocurrida la falta para solicitar el visto bueno (Art. 636 lit. b Código del Trabajo), de lo contrario prescribe la causal.",
+                    "Sector público: la acción disciplinaria exige respetar estrictamente el debido proceso y el sumario administrativo (Art. 76 CRE); nunca procede separación de facto sin resolución motivada.",
+                ],
+                alertas_practicas=[
+                    "Tanto en el régimen público como en el privado, si el empleador despide directamente de palabra sin visto bueno ni sumario previo, el docente puede demandar despido intempestivo (Art. 188 CT) o acción de protección / contencioso administrativo.",
+                ],
+            )
+
+        # Escenario 3: Devolución de vehículo retenido por accidente de tránsito
+        if any(k in q_low for k in ("vehiculo", "vehículo", "carro", "moto", "auto")) and any(
+            k in q_low for k in ("devolucion", "devolución", "liberacion", "liberación", "retenido", "accidente")
+        ):
+            return _StructuredQuickAnswerSchema(
+                materia_detectada="Tránsito y Procesal Penal (COIP)",
+                tipo_consulta="PROCEDIMIENTO_TRAMITE",
+                respuesta_directa=(
+                    "La devolución de un vehículo retenido por accidente de tránsito se tramita conforme al COIP ante el Fiscal de Tránsito "
+                    "(si existen lesionados o fallecidos en etapa de investigación) o ante el Juez de Garantías Penales/Tránsito (si ya "
+                    "se formuló imputación o es contravención solo daños materiales). Es indispensable que primero se practiquen las "
+                    "pericias de reconocimiento técnico-mecánico y avalúo de daños y acreditar la propiedad."
+                ),
+                regimenes_o_supuestos=[
+                    "Accidente con lesionados > 15 días de incapacidad o fallecidos (Delito de tránsito): conoce la Fiscalía de Tránsito en Investigación Previa o Instrucción Fiscal; el fiscal ordena las pericias y autoriza la entrega o se solicita al Juez de Tránsito.",
+                    "Accidente solo daños materiales o contravención (ej. daños < 2 SBU o retención preventiva): conoce directamente el Juez de Unidades Judiciales de Tránsito / Contravenciones.",
+                    "Si el propietario no coincide con quien consta en el parte policial (ej. compraventa pendiente o leasing), debe justificar legítimo dominio o poder especial.",
+                ],
+                tabla_escalas_o_comparativa=None,
+                procedimiento_paso_a_paso=[
+                    PasoProcedimiento(
+                        paso=1,
+                        accion="Comparecer formalmente en el expediente (NDD Fiscalía o causa SATJE) acreditando propiedad del automotor con matrícula original y certificado único vehicular (ANT) vigente.",
+                        ante_quien="Fiscalía de Tránsito competente o Unidad Judicial de Tránsito",
+                        plazo_o_requisito="Adjuntar cédula del propietario, matrícula, contrato de compraventa notariado si aún no se traspasa, y casillero judicial.",
+                    ),
+                    PasoProcedimiento(
+                        paso=2,
+                        accion="Solicitar e impulsar la práctica inmediata de las pericias obligatorias: reconocimiento del lugar, inspección ocular técnica, técnico-mecánica y avalúo de daños materiales.",
+                        ante_quien="Fiscal de Tránsito / Peritos acreditados SIAT - OIAT - ANT",
+                        plazo_o_requisito="Sin el informe pericial evacuado, el vehículo funge como evidencia y no procede su entrega (Arts. 444 y 471/511 COIP).",
+                    ),
+                    PasoProcedimiento(
+                        paso=3,
+                        accion="Una vez incorporados los informes periciales y verificado que no requiere permanecer retenido con fines probatorios o indemnizatorios, solicitar expresamente la orden de entrega / devolución del vehículo.",
+                        ante_quien="Fiscalía de Tránsito (investigación previa) o Juez de Tránsito (si hay causa judicializada)",
+                        plazo_o_requisito="Escrito patrocinado por abogado fundamentado en el derecho a la propiedad (Art. 66.26 CRE) y Arts. 471 y 474 COIP.",
+                    ),
+                    PasoProcedimiento(
+                        paso=4,
+                        accion="Retirar el oficio judicial o fiscal de devolución, liquidar tasas administrativas si aplican según responsabilidad y retirar el vehículo del patio de retención (CRV / patio autorizado).",
+                        ante_quien="Centro de Retención Vehicular (AMT / CTE / Policía Nacional)",
+                        plazo_o_requisito="Presentar oficio original firmado electrónicamente o con sello, cédula, matrícula y acta de entrega-recepción.",
+                    ),
+                ],
+                base_legal_exacta=[
+                    BaseLegalExacta(
+                        cuerpo_legal="Código Orgánico Integral Penal (COIP)",
+                        slug_biblioteca="coip",
+                        numero_articulo="Arts. 444, 471 y 474",
+                        resumen_norma="Faculta al fiscal a disponer pericias e inspecciones sobre vehículos vinculados a presuntas infracciones y regula la devolución al legítimo propietario una vez practicadas las diligencias probatorias.",
+                        estado_vigencia="VIGENTE",
+                        url_fuente=first_url,
+                    ),
+                    BaseLegalExacta(
+                        cuerpo_legal="Ley Orgánica de Transporte Terrestre, Tránsito y Seguridad Vial (LOTTTSV)",
+                        slug_biblioteca="lottstv",
+                        numero_articulo="Art. 163 y normativa reglamentaria CRV",
+                        resumen_norma="Regula el parte de tránsito como acto informativo sujeto a verificación judicial y la custodia en centros de retención vehicular.",
+                        estado_vigencia="VIGENTE",
+                        url_fuente=first_url,
+                    ),
+                    BaseLegalExacta(
+                        cuerpo_legal="Constitución de la República del Ecuador",
+                        slug_biblioteca="cre",
+                        numero_articulo="Art. 66 num. 26 y Art. 76",
+                        resumen_norma="Garantiza el derecho a la propiedad y la proporcionalidad de medidas restrictivas sobre bienes particulares.",
+                        estado_vigencia="MODULADO_CCE",
+                        url_fuente=first_url,
+                    ),
+                ],
+                requisitos_y_plazos_clave=[
+                    "Matrícula original vigente y Certificado Único Vehicular (CUV) emitido por la ANT.",
+                    "Informes periciales técnico-mecánico y de avalúo de daños debidamente agregados al expediente fiscal o judicial.",
+                    "Si hubo sobreseimiento o ratificación de inocencia, exoneración de valores de garaje según normativa aplicable.",
+                ],
+                alertas_practicas=[
+                    "Si el vehículo permanece en el patio sin impulso del propietario mientras las pericias demoran, se acumulan costos diarios de garaje/custodia; conviene impulsar el peritaje desde las primeras 48 horas.",
+                    "En accidentes con daños graves donde no existe acuerdo reparatorio, el juez o fiscal puede mantener medidas cautelares reales si no se rinde caución suficiente.",
+                ],
+            )
+
+        # Escenario general determinista para otras consultas en modo offline
+        resolved_mat = resolve_code_query(materia_opcional or "Constitución de la República del Ecuador")
+        return _StructuredQuickAnswerSchema(
+            materia_detectada=materia_opcional or "Derecho Ecuatoriano Vigente",
+            tipo_consulta="OTRO",
+            respuesta_directa=(
+                f"Conforme al ordenamiento jurídico ecuatoriano vigente, la consulta sobre '{pregunta[:120]}' "
+                "debe analizarse verificando la norma sustantiva aplicable al régimen específico, los plazos de caducidad "
+                "o prescripción y las garantías del debido proceso del Art. 76 de la Constitución."
+            ),
+            regimenes_o_supuestos=[
+                "Verificar previamente si la relación jurídica pertenece al ámbito civil/mercantil (COGEP), administrativo (COA), laboral (Código del Trabajo / LOSEP) o penal/tránsito (COIP)."
+            ],
+            base_legal_exacta=[
+                BaseLegalExacta(
+                    cuerpo_legal=resolved_mat.nombre_oficial,
+                    slug_biblioteca=resolved_mat.slug,
+                    numero_articulo="Art. 76 CRE / Norma aplicable",
+                    resumen_norma="Consagra las garantías básicas del debido proceso, legalidad y tutela judicial efectiva en el Ecuador.",
+                    estado_vigencia="VIGENTE",
+                    url_fuente=first_url,
+                )
+            ],
+            requisitos_y_plazos_clave=[
+                "Revisar cómputo exacto de términos en días hábiles o plazos en días calendario según el código procesal aplicable.",
+            ],
+            alertas_practicas=[
+                "No confundir regímenes procesales ni invocar normativa derogada.",
+            ],
+        )
+
+    async def ask(
+        self,
+        db: Session,
+        payload: QuickConsultRequest,
+    ) -> QuickConsultResponse:
+        t0 = time.perf_counter()
+        telemetry = CaseTelemetry()
+
+        parent_context = ""
+        if payload.parent_id:
+            parent_row = (
+                db.query(ConsultaRapida)
+                .filter(ConsultaRapida.id == payload.parent_id)
+                .first()
+            )
+            if parent_row:
+                try:
+                    prev_ans = json.loads(parent_row.respuesta_json)
+                    parent_context = (
+                        f"CONSULTA ANTERIOR EN EL HILO: {parent_row.pregunta}\n"
+                        f"RESPUESTA ANTERIOR: {prev_ans.get('respuesta_directa', '')}\n"
+                        f"BASE LEGAL PREVIA: {json.dumps(prev_ans.get('base_legal_exacta', []), ensure_ascii=False)[:1000]}"
+                    )
+                except Exception:
+                    parent_context = f"CONSULTA ANTERIOR EN EL HILO: {parent_row.pregunta}"
+
+        use_live_llm = self.settings.use_live_llm
+
+        if not use_live_llm:
+            # Modo determinístico offline (tests) con soporte opcional de Tavily si se inyectó
+            live_evidence, verificado_vivo = await self._run_live_verification(
+                [f"{payload.pregunta[:90]} Ecuador ley vigente"]
+            )
+            structured = self._deterministic_answer(
+                pregunta=payload.pregunta,
+                materia_opcional=payload.materia_opcional,
+                parent_context=parent_context,
+                live_evidence=live_evidence,
+            )
+        else:
+            # --- PASO 1: Detección rápida de normas clave y revisión de caché local ---
+            detect_sys = (
+                "Eres un clasificador jurídico rápido de derecho ecuatoriano vigente. "
+                "Identifica los códigos/leyes aplicables (incluyendo posibles regímenes paralelos como público vs privado), "
+                "el tipo de consulta y genera máximo 2 queries cortas (4-6 palabras) para verificar reformas recientes en Ecuador."
+            )
+            detect_prompt = (
+                f"Pregunta: {payload.pregunta}\n"
+                f"Materia sugerida: {payload.materia_opcional or 'Detectar automáticamente'}\n"
+                f"{parent_context}"
+            )
+            detected, _ = await generate_structured_with_gemini(
+                stage="capa_15_detect_norms",
+                system_instruction=detect_sys,
+                prompt=detect_prompt,
+                schema_cls=_NormDetectionSchema,
+                preferred_model="gemini-2.5-flash",
+                telemetry=telemetry,
+                temperature=0.05,
+                use_flash_semaphore=True,
+            )
+
+            cached_norms = self._query_local_norm_cache(
+                db, [*detected.articulos_y_leyes, payload.pregunta]
+            )
+
+            # --- PASO 2: Verificación veloz en vivo con Tavily (máx. 2 consultas en paralelo, timeout 8s) ---
+            queries_to_run = [
+                q.strip()
+                for q in (detected.queries_tavily or [])
+                if q and q.strip()
+            ][:2]
+            if not queries_to_run and detected.articulos_y_leyes:
+                queries_to_run = [
+                    f"{detected.articulos_y_leyes[0]} Ecuador reforma vigente"
+                ]
+
+            live_evidence, verificado_vivo = await self._run_live_verification(queries_to_run)
+
+            # --- PASO 3: Generación estructurada con Gemini 2.5 Flash ---
+            answer_sys = (
+                "Eres un Abogado Litigante Senior experto exclusivamente en normativa vigente de la República del Ecuador. "
+                "Responde con precisión técnica y rigor práctico.\n"
+                "REGLAS ESTRICTAS:\n"
+                "1. PROHIBIDO citar leyes extranjeras o leyes derogadas (Código Penal 1971, CPC, CPP, ERJAFE, Ley de Casación).\n"
+                "2. Sanciones monetarias SIEMPRE en SBU (Salarios Básicos Unificados), nunca montos fijos inventados.\n"
+                "3. Si existen dos o más regímenes posibles (ej. servidor público LOEI/LOSEP vs trabajador privado Código del Trabajo, "
+                "o vehículo particular vs transporte público/comercial, o delito vs contravención), DEBES distinguirlos y compararlos.\n"
+                "4. Cuando existan escalas, multas, puntos o comparativas entre regímenes, llena `tabla_escalas_o_comparativa`.\n"
+                "5. Cuando pregunten cómo solicitar o tramitar algo, llena `procedimiento_paso_a_paso` con pasos claros.\n"
+                "6. En `base_legal_exacta`, indica el `slug_biblioteca` estándar en minúsculas (`coip`, `cogep`, `codigo-trabajo`, `losep`, `loei`, `lottstv`, `cre`, `codigo-civil`, `cona`, `coa`, `logjcc`)."
+            )
+            answer_prompt = (
+                f"PREGUNTA DEL ABOGADO: {payload.pregunta}\n"
+                f"MATERIA DETECTADA: {detected.materia_detectada} | TIPO: {detected.tipo_consulta}\n"
+                f"REGÍMENES PARALELOS DETECTADOS: {json.dumps(detected.regimenes_paralelos, ensure_ascii=False)}\n"
+                f"NORMAS EN CACHÉ LOCAL: {json.dumps(cached_norms, ensure_ascii=False)}\n"
+                f"EVIDENCIA OFICIAL EN VIVO: {json.dumps(live_evidence, ensure_ascii=False)}\n"
+                f"{parent_context}"
+            )
+            structured, _ = await generate_structured_with_gemini(
+                stage="capa_15_quick_answer",
+                system_instruction=answer_sys,
+                prompt=answer_prompt,
+                schema_cls=_StructuredQuickAnswerSchema,
+                preferred_model="gemini-2.5-flash",
+                telemetry=telemetry,
+                temperature=0.1,
+                use_flash_semaphore=True,
+            )
+
+        structured = _sanitize_ecuador_compliance(structured)
+        latencia_ms = int((time.perf_counter() - t0) * 1000)
+        consult_id = str(uuid.uuid4())
+        now = utc_now()
+
+        response_obj = QuickConsultResponse(
+            id=consult_id,
+            parent_id=payload.parent_id,
+            pregunta=payload.pregunta.strip(),
+            materia_detectada=structured.materia_detectada,
+            tipo_consulta=structured.tipo_consulta,
+            respuesta_directa=structured.respuesta_directa,
+            regimenes_o_supuestos=structured.regimenes_o_supuestos,
+            tabla_escalas_o_comparativa=structured.tabla_escalas_o_comparativa,
+            procedimiento_paso_a_paso=structured.procedimiento_paso_a_paso,
+            base_legal_exacta=structured.base_legal_exacta,
+            requisitos_y_plazos_clave=structured.requisitos_y_plazos_clave,
+            alertas_practicas=structured.alertas_practicas,
+            verificado_en_vivo=verificado_vivo,
+            latencia_ms=latencia_ms,
+            created_at=now.isoformat(),
+        )
+
+        row = ConsultaRapida(
+            id=consult_id,
+            parent_id=payload.parent_id,
+            pregunta=payload.pregunta.strip(),
+            materia_detectada=structured.materia_detectada,
+            tipo_consulta=structured.tipo_consulta,
+            respuesta_json=response_obj.model_dump_json(),
+            verificado_en_vivo=verificado_vivo,
+            latencia_ms=latencia_ms,
+            created_at=now,
+        )
+        db.add(row)
+        db.commit()
+
+        return response_obj
