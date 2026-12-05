@@ -237,8 +237,34 @@ export function StrategyViewer({
 
         {activeTab === "jurisprudencia" && (
           <div className="space-y-3">
+            {result.investigacion?.resumen_busqueda_cascada && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-800">
+                    Búsqueda Jurisprudencial en Cascada (CCE / CNJ):
+                  </span>
+                  <span className="text-slate-600">
+                    Niveles activados: {result.investigacion.resumen_busqueda_cascada.niveles_activados.length} ·{" "}
+                    Aprobados: {result.investigacion.resumen_busqueda_cascada.candidatos_aprobados}
+                    {result.investigacion.resumen_busqueda_cascada.fallo_verificacion_literal > 0 && (
+                      <> · Descartados sin cita literal: {result.investigacion.resumen_busqueda_cascada.fallo_verificacion_literal}</>
+                    )}
+                  </span>
+                </div>
+                {result.investigacion.resumen_busqueda_cascada.influencia_documentos_adjuntos &&
+                  result.investigacion.resumen_busqueda_cascada.influencia_documentos_adjuntos.length > 0 && (
+                    <p className="mt-1 text-[11px] text-slate-600">
+                      <strong>Documentos considerados en la búsqueda:</strong>{" "}
+                      {result.investigacion.resumen_busqueda_cascada.influencia_documentos_adjuntos.join(" | ")}
+                    </p>
+                  )}
+              </div>
+            )}
+
             {result.estrategia.jurisprudencia_citable.map((j, idx) => {
-              const cite = `${j.organo}, ${j.numero_sentencia}: "${j.ratio_decidendi}" (${j.url_oficial})`;
+              const cite =
+                j.como_citar_en_escrito ||
+                `${j.organo}, ${j.numero_sentencia}${j.ubicacion_extracto ? ` (${j.ubicacion_extracto})` : ""}: "${j.extracto_literal_verificado || j.ratio_decidendi}" (${j.url_oficial})`;
               const isFav = j.clasificacion === "FAVORABLE";
               return (
                 <div
@@ -250,7 +276,7 @@ export function StrategyViewer({
                   }`}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Gavel className="h-4 w-4 text-slate-700" />
                       <h4 className="font-semibold text-slate-900">
                         {j.numero_sentencia}
@@ -264,6 +290,16 @@ export function StrategyViewer({
                       >
                         {j.clasificacion}
                       </span>
+                      {j.nivel_vinculacion && (
+                        <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-700">
+                          {j.nivel_vinculacion.replaceAll("_", " ")}
+                        </span>
+                      )}
+                      {j.nivel_busqueda_origen && (
+                        <span className="rounded bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-700">
+                          {j.nivel_busqueda_origen.replaceAll("_", " ")}
+                        </span>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -284,11 +320,20 @@ export function StrategyViewer({
                     </button>
                   </div>
                   <p className="mt-1 text-xs font-medium text-slate-600">{j.organo}</p>
-                  <p className="mt-2 text-sm text-slate-800">
-                    <strong>Ratio decidendi:</strong> {j.ratio_decidendi}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-600">
-                    <strong>Aplicación:</strong> {j.aplicacion_estrategica}
+                  {j.extracto_literal_verificado ? (
+                    <blockquote className="mt-2 rounded border-l-4 border-slate-400 bg-white/80 px-3 py-2 text-xs italic text-slate-800">
+                      <span className="not-italic font-semibold text-slate-700">
+                        Extracto literal verificado{j.ubicacion_extracto ? ` (${j.ubicacion_extracto})` : ""}:{" "}
+                      </span>
+                      &ldquo;{j.extracto_literal_verificado}&rdquo;
+                    </blockquote>
+                  ) : (
+                    <p className="mt-2 text-sm text-slate-800">
+                      <strong>Ratio decidendi:</strong> {j.ratio_decidendi}
+                    </p>
+                  )}
+                  <p className="mt-2 text-xs text-slate-700">
+                    <strong>Por qué sirve en este caso:</strong> {j.aplicacion_estrategica}
                   </p>
                   <a
                     href={j.url_oficial}

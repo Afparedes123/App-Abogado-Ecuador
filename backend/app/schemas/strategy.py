@@ -1,6 +1,8 @@
 from typing import Annotated, Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, BeforeValidator, Field
 
+from app.schemas.research import CascadingSearchMetadata, VerifiedPrecedent
+
 
 def _coerce_to_str(value: Any) -> str:
     if value is None:
@@ -72,6 +74,13 @@ class SentenciaVerificada(BaseModel):
     score_factico: int = Field(default=80, ge=0, le=100)
     fuente_tipo: str = Field(default="PDF_OFICIAL")
     desde_cache: bool = Field(default=False)
+    # Campos enriquecidos Capa 12 (opcionales para compatibilidad retroactiva)
+    nivel_busqueda_origen: Optional[str] = Field(default=None)
+    nivel_vinculacion: Optional[str] = Field(default=None)
+    extracto_literal_verificado: str = Field(default="")
+    ubicacion_extracto: str = Field(default="")
+    por_que_sirve_en_este_caso: str = Field(default="")
+    como_citar_en_escrito: str = Field(default="")
 
 
 class VerifiedLegalResearchBundle(BaseModel):
@@ -80,6 +89,9 @@ class VerifiedLegalResearchBundle(BaseModel):
     sentencias_favorables: List[SentenciaVerificada] = Field(default_factory=list)
     sentencias_adversas_criticas: List[SentenciaVerificada] = Field(default_factory=list)
     sentencias_descartadas_count: int = Field(default=0, ge=0)
+    # Capa 12: Precedentes con extracto literal verificado y trazabilidad en cascada
+    precedentes_verificados: List[VerifiedPrecedent] = Field(default_factory=list)
+    resumen_busqueda_cascada: Optional[CascadingSearchMetadata] = Field(default=None)
 
 
 class StrategyRequest(BaseModel):
@@ -111,6 +123,11 @@ class JurisprudenciaCitable(BaseModel):
     ratio_decidendi: CoercedStr
     aplicacion_estrategica: CoercedStr
     url_oficial: CoercedStr = ""
+    nivel_busqueda_origen: CoercedStr = ""
+    nivel_vinculacion: CoercedStr = ""
+    extracto_literal_verificado: CoercedStr = ""
+    ubicacion_extracto: CoercedStr = ""
+    como_citar_en_escrito: CoercedStr = ""
 
 
 class BloqueAccionante(BaseModel):

@@ -513,7 +513,11 @@ class PleadingGenerator:
         )
 
         norms_verif = [n.model_dump() for n in bundle.normativa_verificada]
-        rulings_verif = [r.model_dump() for r in (bundle.sentencias_favorables + bundle.sentencias_adversas_criticas)]
+        rulings_verif = (
+            [p.model_dump() for p in getattr(bundle, "precedentes_verificados", [])]
+            if getattr(bundle, "precedentes_verificados", [])
+            else [r.model_dump() for r in (bundle.sentencias_favorables + bundle.sentencias_adversas_criticas)]
+        )
 
         prompt = f"""
 Redacta un escrito procesal completo del tipo: {tpl.tipo_escrito} ({tpl.nombre}).
@@ -549,14 +553,15 @@ DATOS FINALES AUTO-LLENADOS DE PARTES, PROCESO Y ABOGADO (USAR LITERALMENTE; SOL
 INSTRUCCIONES ADICIONALES DEL ABOGADO:
 {instrucciones or "Ninguna"}
 
-FUENTES NORMATIVAS Y JURISPRUDENCIALES VERIFICADAS (ÚNICAS SENTENCIAS CITABLES):
+FUENTES NORMATIVAS Y JURISPRUDENCIALES VERIFICADAS (ÚNICAS SENTENCIAS CITABLES — CON EXTRACTOS LITERALES):
 - Normativa: {json.dumps(norms_verif, ensure_ascii=False)[:2800]}
-- Jurisprudencia: {json.dumps(rulings_verif, ensure_ascii=False)[:2200]}
+- Jurisprudencia: {json.dumps(rulings_verif, ensure_ascii=False)[:4800]}
 
 REGLAS DE REDACCIÓN:
 1. Llena automáticamente generales de ley, número SATJE/NDD/boleta, unidad judicial y cuantía desde los datos resueltos.
 2. En la narración de hechos usa la cronología exacta de `linea_tiempo_eventos` con fechas, montos y referencias cruzadas (`Anexo 1`, `Anexo 2`...).
 3. En la sección de Anuncio de Prueba / Elementos de Convicción vincula cada documento adjunto de `catalogo_pruebas_y_anexos` con el hecho específico que demuestra y su fundamento de admisibilidad.
+4. En los Fundamentos de Derecho, al citar sentencias de CCE/CNJ, reproduce entre comillas su `extracto_literal_verificado`, indicando el identificador oficial y su `ubicacion_extracto` (párrafo o considerando), usando `como_citar_en_escrito` cuando esté disponible.
 
 Devuelve ÚNICAMENTE JSON válido con esta estructura:
 {{
@@ -652,10 +657,32 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
             for n in bundle.normativa_verificada
         ] or [f"Constitución de la República del Ecuador y normativa vigente aplicable a {matter_nombre}."]
 
-        jur_lines = [
-            f"{j.organo} — {j.numero_sentencia} [{j.clasificacion}]: {j.ratio_decidendi[:220]}"
-            for j in (bundle.sentencias_favorables + bundle.sentencias_adversas_criticas)
-        ]
+        jur_lines: List[str] = []
+        precedentes_c12 = getattr(bundle, "precedentes_verificados", []) or []
+        if precedentes_c12:
+            for p in precedentes_c12:
+                if p.como_citar_en_escrito:
+                    jur_lines.append(p.como_citar_en_escrito)
+                else:
+                    jur_lines.append(
+                        f'{p.organo} — {p.identificador} ({p.ubicacion_extracto}) [{p.direccion_estrategica}]: '
+                        f'"{p.extracto_literal_verificado}". {p.por_que_sirve_en_este_caso}'
+                    )
+        else:
+            for j in (bundle.sentencias_favorables + bundle.sentencias_adversas_criticas):
+                ext = getattr(j, "extracto_literal_verificado", "")
+                ubic = getattr(j, "ubicacion_extracto", "") or "Ratio decidendi"
+                como = getattr(j, "como_citar_en_escrito", "")
+                if como:
+                    jur_lines.append(como)
+                elif ext:
+                    jur_lines.append(
+                        f'{j.organo} — {j.numero_sentencia} ({ubic}) [{j.clasificacion}]: "{ext}".'
+                    )
+                else:
+                    jur_lines.append(
+                        f"{j.organo} — {j.numero_sentencia} [{j.clasificacion}]: {j.ratio_decidendi[:220]}"
+                    )
 
         contradicciones = (cruce_expediente or {}).get("contradicciones_detectadas", [])
         contrad_lines = [

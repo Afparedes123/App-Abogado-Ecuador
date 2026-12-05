@@ -33,10 +33,13 @@ class ComplianceGuard:
         bundle: VerifiedLegalResearchBundle,
         regimen_procesal: str = "COGEP",
     ) -> Tuple[StrategyPayload, ComplianceReport]:
-        allowed_ruling_numbers = {
-            r.numero_sentencia.strip().lower()
+        ruling_index = {
+            r.numero_sentencia.strip().lower(): r
             for r in (bundle.sentencias_favorables + bundle.sentencias_adversas_criticas)
         }
+        allowed_ruling_numbers = set(ruling_index.keys())
+        for prec in getattr(bundle, "precedentes_verificados", []) or []:
+            allowed_ruling_numbers.add(prec.identificador.strip().lower())
 
         blocked_derogated: List[str] = []
         blocked_foreign: List[str] = []
@@ -58,11 +61,25 @@ class ComplianceGuard:
             clean_norms.append(norma)
 
         # 2. Bloquear cualquier sentencia que no provenga del VerifiedLegalResearchBundle
+        # y propagar campos literales auditados desde Capa 12
         clean_rulings: List[JurisprudenciaCitable] = []
         for jur in strategy.jurisprudencia_citable:
-            if jur.numero_sentencia.strip().lower() not in allowed_ruling_numbers:
+            key = jur.numero_sentencia.strip().lower()
+            if key not in allowed_ruling_numbers:
                 blocked_rulings.append(jur.numero_sentencia)
                 continue
+            matched = ruling_index.get(key)
+            if matched is not None:
+                if not jur.extracto_literal_verificado and getattr(matched, "extracto_literal_verificado", ""):
+                    jur.extracto_literal_verificado = matched.extracto_literal_verificado
+                if not jur.ubicacion_extracto and getattr(matched, "ubicacion_extracto", ""):
+                    jur.ubicacion_extracto = matched.ubicacion_extracto
+                if not jur.nivel_busqueda_origen and getattr(matched, "nivel_busqueda_origen", None):
+                    jur.nivel_busqueda_origen = matched.nivel_busqueda_origen or ""
+                if not jur.nivel_vinculacion and getattr(matched, "nivel_vinculacion", None):
+                    jur.nivel_vinculacion = matched.nivel_vinculacion or ""
+                if not jur.como_citar_en_escrito and getattr(matched, "como_citar_en_escrito", ""):
+                    jur.como_citar_en_escrito = matched.como_citar_en_escrito
             clean_rulings.append(jur)
 
         # 3. Escanear todos los campos narrativos y estructurales por normas prohibidas o mezcla de régimen COGEP en COIP
@@ -246,16 +263,17 @@ Sentencias adversas críticas: {json.dumps(adv_json, ensure_ascii=False)}
 
 REGLAS ESTRICTAS DE INTEGRIDAD:
 1. PROHIBIDO inventar sentencias. Toda sentencia en `jurisprudencia_citable` DEBE coincidir exactamente con `numero_sentencia` del paquete verificado. Si el paquete tiene 0 sentencias pertinentes tras el filtro, devuelve `"jurisprudencia_citable": []`.
-2. PROHIBIDO citar leyes derogadas (Código de Procedimiento Civil, Ley de Casación, ERJAFE, etc.) o leyes extranjeras.
-3. Si postura == "ACCIONANTE", incluye `bloque_accionante` y deja `bloque_accionado`: null.
-4. Si postura == "ACCIONADO", incluye `bloque_accionado` y deja `bloque_accionante`: null.
+2. PROHIBIDO parafrasear o alterar el campo `extracto_literal_verificado`: si lo incluyes, cópialo exactamente igual desde el paquete verificado junto con `ubicacion_extracto`.
+3. PROHIBIDO citar leyes derogadas (Código de Procedimiento Civil, Ley de Casación, ERJAFE, etc.) o leyes extranjeras.
+4. Si postura == "ACCIONANTE", incluye `bloque_accionante` y deja `bloque_accionado`: null.
+5. Si postura == "ACCIONADO", incluye `bloque_accionado` y deja `bloque_accionante`: null.
 
 Devuelve ÚNICAMENTE JSON válido con esta estructura:
 {{
   "resumen_estrategico": "...",
   "teoria_del_caso": {{"factico": "...", "juridico": "...", "probatorio": "..."}},
   "normativa_citable": [{{"cuerpo_normativo": "...", "articulo": "...", "aplicacion_al_caso": "...", "estado_vigencia": "VIGENTE", "fuente_url": "..."}}],
-  "jurisprudencia_citable": [{{"organo": "...", "numero_sentencia": "...", "clasificacion": "FAVORABLE", "ratio_decidendi": "...", "aplicacion_estrategica": "...", "url_oficial": "..."}}],
+  "jurisprudencia_citable": [{{"organo": "...", "numero_sentencia": "...", "clasificacion": "FAVORABLE", "ratio_decidendi": "...", "aplicacion_estrategica": "...", "url_oficial": "...", "nivel_busqueda_origen": "...", "nivel_vinculacion": "...", "extracto_literal_verificado": "...", "ubicacion_extracto": "...", "como_citar_en_escrito": "..."}}],
   "bloque_accionante": {{"pretension_tecnica": "...", "medidas_cautelares_o_preventivas": ["..."], "mapa_riesgos_excepciones": ["..."]}} o null,
   "bloque_accionado": {{"excepciones_previas": ["..."], "nulidades_procesales": ["..."], "defensa_de_fondo": "...", "ataque_prueba_motivacion": ["..."], "neutralizacion_precedentes_adversos": ["..."], "reconvencion_o_salidas_alternativas": "..."}} o null
 }}
@@ -299,11 +317,19 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
                 clasificacion=r.clasificacion,
                 ratio_decidendi=r.ratio_decidendi,
                 aplicacion_estrategica=(
-                    "Precedente de sustento directo para respaldar la postura procesal."
-                    if r.clasificacion == "FAVORABLE"
-                    else "Precedente que exige distinción fáctica (distinguishing) o refuerzo de estándar motivacional."
+                    r.por_que_sirve_en_este_caso
+                    or (
+                        "Precedente de sustento directo para respaldar la postura procesal."
+                        if r.clasificacion == "FAVORABLE"
+                        else "Precedente que exige distinción fáctica (distinguishing) o refuerzo de estándar motivacional."
+                    )
                 ),
                 url_oficial=r.url_oficial,
+                nivel_busqueda_origen=r.nivel_busqueda_origen or "",
+                nivel_vinculacion=r.nivel_vinculacion or "",
+                extracto_literal_verificado=r.extracto_literal_verificado or "",
+                ubicacion_extracto=r.ubicacion_extracto or "",
+                como_citar_en_escrito=r.como_citar_en_escrito or "",
             )
             for r in (bundle.sentencias_favorables + bundle.sentencias_adversas_criticas)
         ]

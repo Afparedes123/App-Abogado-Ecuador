@@ -321,6 +321,12 @@ async def construir_estrategia(
         "problema_juridico_principal", ""
     )
     dossier_context = _build_dossier_context(caso, db)
+    dossier_consolidado_dict = None
+    if getattr(caso, "dossier_consolidado_json", ""):
+        try:
+            dossier_consolidado_dict = json.loads(caso.dossier_consolidado_json)
+        except Exception:
+            dossier_consolidado_dict = None
 
     telemetry = CaseTelemetry()
     try:
@@ -333,6 +339,9 @@ async def construir_estrategia(
             articulos_clave=diag_data.get("articulos_clave") or [],
             terminos_busqueda_normativa=diag_data.get("terminos_busqueda_normativa") or [],
             terminos_busqueda_jurisprudencia=diag_data.get("terminos_busqueda_jurisprudencia") or [],
+            relato_hechos=caso.relato_original or "",
+            dossier_consolidado=dossier_consolidado_dict,
+            dossier_summary=dossier_context,
         )
 
         with telemetry.track_stage("capa_5_estrategia"):

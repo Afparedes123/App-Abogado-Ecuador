@@ -63,6 +63,40 @@ export interface SentenciaVerificada {
   relevancia_score: number;
   fuente_tipo: string;
   desde_cache: boolean;
+  nivel_busqueda_origen?: string | null;
+  nivel_vinculacion?: string | null;
+  extracto_literal_verificado?: string;
+  ubicacion_extracto?: string;
+  por_que_sirve_en_este_caso?: string;
+  como_citar_en_escrito?: string;
+}
+
+export interface VerifiedPrecedent {
+  organo: "CCE" | "CNJ";
+  identificador: string;
+  fecha_o_anio: string;
+  nivel_busqueda_origen: string;
+  nivel_vinculacion: string;
+  direccion_estrategica: "FAVORABLE" | "ADVERSO_CRITICO";
+  extracto_literal_verificado: string;
+  ubicacion_extracto: string;
+  por_que_sirve_en_este_caso: string;
+  como_citar_en_escrito: string;
+  url_fuente: string;
+  score_factico?: number;
+  score_juridico?: number;
+  desde_cache?: boolean;
+}
+
+export interface CascadingSearchMetadata {
+  queries_ejecutadas: string[];
+  niveles_activados: string[];
+  nivel_donde_se_encontraron: Record<string, number>;
+  candidatos_totales: number;
+  candidatos_aprobados: number;
+  candidatos_descartados: number;
+  fallo_verificacion_literal: number;
+  influencia_documentos_adjuntos?: string[];
 }
 
 export interface VerifiedLegalResearchBundle {
@@ -71,6 +105,8 @@ export interface VerifiedLegalResearchBundle {
   sentencias_favorables: SentenciaVerificada[];
   sentencias_adversas_criticas: SentenciaVerificada[];
   sentencias_descartadas_count: number;
+  precedentes_verificados?: VerifiedPrecedent[];
+  resumen_busqueda_cascada?: CascadingSearchMetadata | null;
 }
 
 export interface StrategyResponse {
@@ -102,6 +138,11 @@ export interface StrategyResponse {
       ratio_decidendi: string;
       aplicacion_estrategica: string;
       url_oficial: string;
+      nivel_busqueda_origen?: string;
+      nivel_vinculacion?: string;
+      extracto_literal_verificado?: string;
+      ubicacion_extracto?: string;
+      como_citar_en_escrito?: string;
     }>;
     bloque_accionante: {
       pretension_tecnica: string;
