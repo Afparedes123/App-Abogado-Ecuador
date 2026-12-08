@@ -158,7 +158,7 @@ FALLBACK_NORMS_BY_MATTER: Dict[str, List[NormativaVerificada]] = {
             articulo="Arts. 98, 100, 105 y 207",
             contenido_verificado="Define el acto administrativo, los requisitos de motivación, las causales de nulidad de pleno derecho y la regulación del silencio administrativo positivo.",
             estado_vigencia="VIGENTE",
-            reforma_detectada="Vigente desde 2018; sustituyó al derogado ERJAFE.",
+            reforma_detectada="Cuerpo orgánico administrativo unificado vigente desde 2018 para procedimientos administrativos.",
             fuente_url="https://www.asambleanacional.gob.ec/",
         ),
         NormativaVerificada(

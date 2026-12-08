@@ -121,6 +121,33 @@ class BloqueAccionado(BaseModel):
     reconvencion_o_salidas_alternativas: CoercedStr = ""
 
 
+class AntinomiaYColisionAnalisis(BaseModel):
+    aplica_resolucion_antinomias: bool = False
+    normas_o_derechos_en_colision: CoercedStr = ""
+    criterio_art_425_cre: CoercedStr = ""
+    principio_interpretativo_aplicable: CoercedStr = ""
+    conclusion_aplicativa: CoercedStr = ""
+
+
+class PlanEstrategicoAlternativo(BaseModel):
+    plan_a_estrategia_principal: CoercedStr = ""
+    plan_b_estrategia_subsidiaria: CoercedStr = ""
+    supuesto_de_activacion_plan_b: CoercedStr = ""
+
+
+class GuionTacticoAudiencia(BaseModel):
+    tipo_audiencia: CoercedStr = ""
+    puntos_alegato_apertura: CoercedStrList = Field(default_factory=list)
+    preguntas_clave_contrainterrogatorio: CoercedStrList = Field(default_factory=list)
+    puntos_alegato_cierre: CoercedStrList = Field(default_factory=list)
+
+
+class VulnerabilidadYBlindaje(BaseModel):
+    ataque_probable_contraparte_o_juez: CoercedStr
+    gravedad: Literal["ALTA", "MEDIA"] = "ALTA"
+    como_blindarse_desde_ahora: CoercedStr
+
+
 class ComplianceReport(BaseModel):
     cumple_ecuador_exclusivo: bool = True
     regimen_procesal: str = ""
@@ -128,6 +155,10 @@ class ComplianceReport(BaseModel):
     normas_extranjeras_bloqueadas: List[str] = Field(default_factory=list)
     sentencias_no_verificadas_bloqueadas: List[str] = Field(default_factory=list)
     violaciones_regimen_procesal: List[str] = Field(default_factory=list)
+    sentencias_citadas_verificadas: List[str] = Field(default_factory=list)
+    reformas_y_modulaciones_vigentes_aplicadas: List[str] = Field(default_factory=list)
+    placeholders_evitados_por_dossier: List[str] = Field(default_factory=list)
+    alertas_coherencia: List[str] = Field(default_factory=list)
 
 
 class StrategyPayload(BaseModel):
@@ -137,6 +168,10 @@ class StrategyPayload(BaseModel):
     jurisprudencia_citable: List[JurisprudenciaCitable] = Field(default_factory=list)
     bloque_accionante: Optional[BloqueAccionante] = None
     bloque_accionado: Optional[BloqueAccionado] = None
+    resolucion_antinomias: AntinomiaYColisionAnalisis = Field(default_factory=AntinomiaYColisionAnalisis)
+    estrategia_dual_planes: PlanEstrategicoAlternativo = Field(default_factory=PlanEstrategicoAlternativo)
+    estrategia_audiencia: GuionTacticoAudiencia = Field(default_factory=GuionTacticoAudiencia)
+    vulnerabilidades_y_blindaje: List[VulnerabilidadYBlindaje] = Field(default_factory=list)
 
 
 class PasoProcedimental(BaseModel):
@@ -206,6 +241,23 @@ class StrategyResponse(BaseModel):
     compliance_report: ComplianceReport
     refinamientos: List[RefinementItem] = Field(default_factory=list)
     telemetria: Dict[str, Any]
+    resolucion_antinomias: Optional[AntinomiaYColisionAnalisis] = Field(default=None)
+    estrategia_dual_planes: Optional[PlanEstrategicoAlternativo] = Field(default=None)
+    estrategia_audiencia: Optional[GuionTacticoAudiencia] = Field(default=None)
+    vulnerabilidades_y_blindaje: Optional[List[VulnerabilidadYBlindaje]] = Field(default=None)
+
+    def model_post_init(self, __context: Any) -> None:
+        if self.resolucion_antinomias is None:
+            self.resolucion_antinomias = self.estrategia.resolucion_antinomias
+        if self.estrategia_dual_planes is None:
+            self.estrategia_dual_planes = self.estrategia.estrategia_dual_planes
+        if self.estrategia_audiencia is None:
+            self.estrategia_audiencia = self.estrategia.estrategia_audiencia
+        if self.vulnerabilidades_y_blindaje is None:
+            self.vulnerabilidades_y_blindaje = list(self.estrategia.vulnerabilidades_y_blindaje)
+
+
+StrategicOpinionResponse = StrategyResponse
 
 
 class CaseDetailResponse(BaseModel):

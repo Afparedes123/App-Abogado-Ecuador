@@ -38,13 +38,19 @@ router = APIRouter(tags=["Escritos Procesales (Capa 9)"])
 pleading_generator = PleadingGenerator()
 
 
-def _row_to_pleading_out(row: CasoEscrito, regimen_procesal: str = "") -> PleadingOut:
+def _row_to_pleading_out(
+    row: CasoEscrito,
+    regimen_procesal: str = "",
+    bundle: Optional[VerifiedLegalResearchBundle] = None,
+    override_compliance: Optional[dict] = None,
+) -> PleadingOut:
     struct = GeneratedPleadingStructure.model_validate_json(row.contenido_json)
     placeholders = json.loads(row.placeholders_pendientes_json or "[]")
-    compliance = _audit_pleading_compliance(
+    compliance = override_compliance or _audit_pleading_compliance(
         row.contenido_markdown,
         tipo_escrito=row.tipo_escrito,
         regimen_procesal=regimen_procesal,
+        bundle=bundle,
     )
     return PleadingOut(
         id=row.id,
@@ -55,6 +61,8 @@ def _row_to_pleading_out(row: CasoEscrito, regimen_procesal: str = "") -> Pleadi
         contenido_json=struct,
         placeholders_pendientes=placeholders,
         compliance_report=compliance,
+        vulnerabilidades_y_blindaje=struct.vulnerabilidades_y_blindaje or compliance.get("vulnerabilidades_y_blindaje", []),
+        auto_correcciones_abogado_diablo=struct.auto_correcciones_abogado_diablo or compliance.get("auto_correcciones_abogado_diablo", []),
         model_used=row.model_used or "",
         created_at=row.created_at.isoformat() if row.created_at else "",
         updated_at=row.updated_at.isoformat() if row.updated_at else "",
@@ -97,7 +105,22 @@ async def generar_escrito(
     if not tpl:
         raise HTTPException(status_code=400, detail="Tipo de escrito no válido.")
 
+    diagnostico = json.loads(caso.diagnostico_json) if caso.diagnostico_json else {}
+    suggested_matter = diagnostico.get("materia_sugerida_id")
+    is_penal_prejud = bool(
+        (diagnostico.get("auditoria_trampas_procesales") or {})
+        .get("procedibilidad_y_prejudicialidad", {})
+        .get("existe_prejudicialidad_penal_civil")
+    )
+    effective_matter_id = matter.id
     if matter.id not in tpl.materias_compatibles:
+        if payload.tipo_escrito == "DENUNCIA_FISCALIA_COIP" and is_penal_prejud:
+            effective_matter_id = "penal_vif"
+        elif suggested_matter and suggested_matter in tpl.materias_compatibles:
+            effective_matter_id = suggested_matter
+
+    effective_matter = get_matter_or_default(effective_matter_id)
+    if effective_matter.id not in tpl.materias_compatibles:
         raise HTTPException(
             status_code=400,
             detail=(
@@ -109,14 +132,13 @@ async def generar_escrito(
     bundle = (
         VerifiedLegalResearchBundle.model_validate_json(caso.investigacion_json)
         if caso.investigacion_json
-        else VerifiedLegalResearchBundle(materia_id=caso.materia_id)
+        else VerifiedLegalResearchBundle(materia_id=effective_matter.id)
     )
     estrategia = (
         json.loads(caso.estrategia_json).get("estrategia", {})
         if caso.estrategia_json
         else {}
     )
-    diagnostico = json.loads(caso.diagnostico_json) if caso.diagnostico_json else {}
     refinamientos = json.loads(caso.refinamientos_json) if caso.refinamientos_json else []
     cruce = json.loads(caso.cruce_expediente_json) if caso.cruce_expediente_json else None
     dossier_consolidado = (
@@ -152,9 +174,9 @@ async def generar_escrito(
     stage_timeout = max(0.05, float(settings.STAGE_TIMEOUT_SECONDS))
     try:
         with telemetry.track_stage("capa_9_escrito_procesal"):
-            struct, markdown, placeholders, _compliance, model_used = await asyncio.wait_for(
+            struct, markdown, placeholders, compliance, model_used = await asyncio.wait_for(
                 pleading_generator.generate_pleading(
-                    materia_id=caso.materia_id,
+                    materia_id=effective_matter.id,
                     canton=caso.canton,
                     postura=caso.postura or ("ACCIONADO" if "CONTESTACION" in tpl.tipo_escrito or "IMPUGNACION" in tpl.tipo_escrito else "ACCIONANTE"),
                     relato_hechos=caso.relato_original,
@@ -192,7 +214,12 @@ async def generar_escrito(
     db.commit()
     db.refresh(row)
 
-    return _row_to_pleading_out(row, regimen_procesal=matter.regimen_procesal)
+    return _row_to_pleading_out(
+        row,
+        regimen_procesal=effective_matter.regimen_procesal,
+        bundle=bundle,
+        override_compliance=compliance,
+    )
 
 
 @router.get("/api/v1/casos/{case_id}/escritos", response_model=List[PleadingOut])
@@ -206,13 +233,18 @@ def listar_escritos_caso(
         raise HTTPException(status_code=404, detail="Caso no encontrado.")
 
     matter = get_matter_or_default(caso.materia_id)
+    bundle = (
+        VerifiedLegalResearchBundle.model_validate_json(caso.investigacion_json)
+        if caso.investigacion_json
+        else None
+    )
     rows = (
         db.query(CasoEscrito)
         .filter(CasoEscrito.case_id == case_id)
         .order_by(CasoEscrito.created_at.desc())
         .all()
     )
-    return [_row_to_pleading_out(r, regimen_procesal=matter.regimen_procesal) for r in rows]
+    return [_row_to_pleading_out(r, regimen_procesal=matter.regimen_procesal, bundle=bundle) for r in rows]
 
 
 @router.put("/api/v1/casos/{case_id}/escritos/{escrito_id}", response_model=PleadingOut)
@@ -246,7 +278,12 @@ def actualizar_escrito(
     db.refresh(row)
 
     matter = get_matter_or_default(caso.materia_id)
-    return _row_to_pleading_out(row, regimen_procesal=matter.regimen_procesal)
+    bundle = (
+        VerifiedLegalResearchBundle.model_validate_json(caso.investigacion_json)
+        if caso.investigacion_json
+        else None
+    )
+    return _row_to_pleading_out(row, regimen_procesal=matter.regimen_procesal, bundle=bundle)
 
 
 @router.get("/api/v1/casos/{case_id}/escritos/{escrito_id}/exportar-docx")

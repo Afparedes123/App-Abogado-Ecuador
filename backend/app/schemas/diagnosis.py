@@ -1,5 +1,7 @@
-from typing import List, Optional
-from pydantic import BaseModel, Field
+from typing import List, Literal, Optional
+from pydantic import BaseModel, Field, model_validator
+
+from app.schemas._coercions import CoercedStr, StrList
 
 
 class DraftCaseRequest(BaseModel):
@@ -29,6 +31,53 @@ class HechoRelevante(BaseModel):
     relevancia_juridica: str = Field(..., min_length=5)
 
 
+class ConflictoViaAnalisis(BaseModel):
+    existe_conflicto_o_riesgo: bool = False
+    via_seleccionada_es_idonea: bool = True
+    via_correcta_recomendada: CoercedStr = ""
+    riesgo_inadmision_o_improcedencia: CoercedStr = ""
+
+
+class ComputoPlazoProcesal(BaseModel):
+    fecha_referencia_actual: CoercedStr = ""
+    fecha_hecho_o_notificacion_detectada: CoercedStr = ""
+    dias_transcurridos: Optional[int] = None
+    plazo_o_termino_legal_aplicable: CoercedStr = ""
+    estado_oportunidad: Literal[
+        "EN_TERMINO",
+        "ALERTA_PROXIMO_A_VENCER",
+        "CRITICO_INMINENTE",
+        "POSIBLEMENTE_CADUCADO_O_PRESCRITO",
+        "SIN_CADUCIDAD_CONSTITUCIONAL",
+        "INDETERMINADO_SIN_FECHA",
+    ] = "INDETERMINADO_SIN_FECHA"
+    detalle_calculo_y_advertencia: CoercedStr = ""
+
+
+class LitisconsorcioAnalisis(BaseModel):
+    requiere_integracion_litisconsorcio: bool = False
+    debe_contar_con_pge: bool = False
+    terceros_obligatorios: StrList = Field(default_factory=list)
+    riesgo_nulidad_procesal: CoercedStr = ""
+
+
+class ProcedibilidadAnalisis(BaseModel):
+    existe_prejudicialidad_penal_civil: bool = False
+    requiere_agotamiento_via_administrativa: bool = False
+    mediacion_obligatoria_o_recomendada: CoercedStr = ""
+    requisitos_previos_obligatorios: StrList = Field(default_factory=list)
+    detalle_procedibilidad: CoercedStr = ""
+
+
+class AuditoriaTrampasProcesales(BaseModel):
+    conflicto_vias_y_subsidiariedad: ConflictoViaAnalisis = Field(default_factory=ConflictoViaAnalisis)
+    computo_caducidad_prescripcion: ComputoPlazoProcesal = Field(default_factory=ComputoPlazoProcesal)
+    litisconsorcio_y_terceros_obligatorios: LitisconsorcioAnalisis = Field(default_factory=LitisconsorcioAnalisis)
+    procedibilidad_y_prejudicialidad: ProcedibilidadAnalisis = Field(default_factory=ProcedibilidadAnalisis)
+    nivel_alerta_trampas: Literal["BAJO", "MEDIO", "ALTO", "CRITICO"] = "BAJO"
+    resumen_ejecutivo_trampas: CoercedStr = ""
+
+
 class DiagnosisPayload(BaseModel):
     hechos_relevantes: List[HechoRelevante] = Field(..., min_length=1)
     problema_juridico_principal: str = Field(..., min_length=10)
@@ -43,6 +92,9 @@ class DiagnosisPayload(BaseModel):
     articulos_clave: List[str] = Field(default_factory=list)
     terminos_busqueda_normativa: List[str] = Field(default_factory=list)
     terminos_busqueda_jurisprudencia: List[str] = Field(default_factory=list)
+    auditoria_trampas_procesales: AuditoriaTrampasProcesales = Field(
+        default_factory=AuditoriaTrampasProcesales
+    )
 
 
 class DiagnosisResponse(BaseModel):
@@ -54,6 +106,16 @@ class DiagnosisResponse(BaseModel):
     problema_juridico_actual: str
     provider_mode: str
     model_used: str = ""
+    auditoria_trampas_procesales: Optional[AuditoriaTrampasProcesales] = Field(default=None)
+
+    @model_validator(mode="after")
+    def _sync_procedural_traps(self) -> "DiagnosisResponse":
+        if self.auditoria_trampas_procesales is None:
+            self.auditoria_trampas_procesales = self.diagnostico.auditoria_trampas_procesales
+        return self
+
+
+LegalDiagnosisResponse = DiagnosisResponse
 
 
 class DiagnosisUpdateRequest(BaseModel):

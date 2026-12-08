@@ -59,6 +59,8 @@ class GeneratedPleadingStructure(BaseModel):
     bloque_notificaciones: PleadStr = ""
     firma_compareciente: PleadStr = "[COMPLETAR: NOMBRE Y FIRMA DEL COMPARECIENTE]"
     firma_abogado: PleadStr = "[COMPLETAR: NOMBRE DEL ABOGADO PATROCINADOR — MATRÍCULA N.°]"
+    vulnerabilidades_y_blindaje: List[Dict[str, Any]] = Field(default_factory=list)
+    auto_correcciones_abogado_diablo: List[str] = Field(default_factory=list)
 
 
 class PleadingTypeInfo(BaseModel):
@@ -79,6 +81,8 @@ class PleadingOut(BaseModel):
     contenido_json: GeneratedPleadingStructure
     placeholders_pendientes: List[str] = Field(default_factory=list)
     compliance_report: Dict[str, Any] = Field(default_factory=dict)
+    vulnerabilidades_y_blindaje: List[Dict[str, Any]] = Field(default_factory=list)
+    auto_correcciones_abogado_diablo: List[str] = Field(default_factory=list)
     model_used: str = ""
     created_at: str = ""
     updated_at: str = ""

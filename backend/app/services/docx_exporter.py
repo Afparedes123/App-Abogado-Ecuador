@@ -201,6 +201,56 @@ def build_strategy_docx(strategy_resp: StrategyResponse) -> bytes:
         )
         render_markdown_blocks_to_docx(doc, bd.reconvencion_o_salidas_alternativas)
 
+    est = strategy_resp.estrategia
+    if est.resolucion_antinomias.criterio_art_425_cre or est.resolucion_antinomias.normas_o_derechos_en_colision:
+        ant = est.resolucion_antinomias
+        _add_section_heading(doc, "5.7 Resolución de Antinomias y Principios (Art. 425 CRE)", level=2)
+        if ant.normas_o_derechos_en_colision:
+            add_judicial_paragraph(doc, f"**Colisión detectada:** {ant.normas_o_derechos_en_colision}", space_after=3)
+        if ant.criterio_art_425_cre:
+            add_judicial_paragraph(doc, f"**Criterio Art. 425 CRE:** {ant.criterio_art_425_cre}", space_after=3)
+        if ant.principio_interpretativo_aplicable:
+            add_judicial_paragraph(doc, f"**Principio aplicable:** {ant.principio_interpretativo_aplicable}", space_after=3)
+        if ant.conclusion_aplicativa:
+            add_judicial_paragraph(doc, f"**Conclusión aplicativa:** {ant.conclusion_aplicativa}", space_after=4)
+
+    if est.estrategia_dual_planes.plan_a_estrategia_principal or est.estrategia_dual_planes.plan_b_estrategia_subsidiaria:
+        planes = est.estrategia_dual_planes
+        _add_section_heading(doc, "5.8 Estrategia Dual: Plan A (Principal) y Plan B (Subsidiaria)", level=2)
+        if planes.plan_a_estrategia_principal:
+            add_judicial_paragraph(doc, f"**Plan A — Estrategia Principal:** {planes.plan_a_estrategia_principal}", space_after=3)
+        if planes.plan_b_estrategia_subsidiaria:
+            add_judicial_paragraph(doc, f"**Plan B — Estrategia Subsidiaria:** {planes.plan_b_estrategia_subsidiaria}", space_after=3)
+        if planes.supuesto_de_activacion_plan_b:
+            add_judicial_paragraph(doc, f"**Activación Plan B:** {planes.supuesto_de_activacion_plan_b}", space_after=4)
+
+    if est.estrategia_audiencia.preguntas_clave_contrainterrogatorio or est.estrategia_audiencia.puntos_alegato_apertura:
+        aud = est.estrategia_audiencia
+        _add_section_heading(doc, f"5.9 Guion Táctico de Audiencia ({aud.tipo_audiencia or 'Audiencia'})", level=2)
+        if aud.puntos_alegato_apertura:
+            add_judicial_paragraph(doc, "**Puntos clave de alegato de apertura:**", space_after=2)
+            _render_list_items(doc, aud.puntos_alegato_apertura)
+        if aud.preguntas_clave_contrainterrogatorio:
+            add_judicial_paragraph(doc, "**Preguntas clave de contrainterrogatorio:**", space_after=2)
+            _render_list_items(doc, aud.preguntas_clave_contrainterrogatorio)
+        if aud.puntos_alegato_cierre:
+            add_judicial_paragraph(doc, "**Puntos de alegato de cierre:**", space_after=2)
+            _render_list_items(doc, aud.puntos_alegato_cierre)
+
+    if est.vulnerabilidades_y_blindaje:
+        _add_section_heading(doc, "5.10 Auditoría 'Abogado del Diablo': Vulnerabilidades y Blindaje", level=2)
+        vuln_rows = [
+            [v.gravedad, v.ataque_probable_contraparte_o_juez, v.como_blindarse_desde_ahora]
+            for v in est.vulnerabilidades_y_blindaje
+        ]
+        add_styled_judicial_table(
+            doc,
+            headers=["Gravedad", "Ataque Probable (Contraparte / Juez)", "Blindaje Preventivo"],
+            rows=vuln_rows,
+            col_widths_cm=[2.2, 6.6, 6.7],
+            font_size_pt=10.5,
+        )
+
     _add_section_heading(doc, "6. Auditoría ComplianceGuard", level=1)
     comp = strategy_resp.compliance_report
     add_styled_judicial_table(
@@ -208,6 +258,8 @@ def build_strategy_docx(strategy_resp: StrategyResponse) -> bytes:
         headers=["Indicador de Control ComplianceGuard", "Resultado Verificado"],
         rows=[
             [f"Cumplimiento exclusivo Ecuador ({comp.regimen_procesal})", "SÍ" if comp.cumple_ecuador_exclusivo else "OBSERVADO"],
+            ["Sentencias verificadas citadas", str(len(comp.sentencias_citadas_verificadas))],
+            ["Reformas 2025/2026 / CCE aplicadas", str(len(comp.reformas_y_modulaciones_vigentes_aplicadas))],
             ["Normas derogadas bloqueadas", str(len(comp.normas_derogadas_bloqueadas))],
             ["Normas extranjeras bloqueadas", str(len(comp.normas_extranjeras_bloqueadas))],
             ["Sentencias no verificadas bloqueadas", str(len(comp.sentencias_no_verificadas_bloqueadas))],

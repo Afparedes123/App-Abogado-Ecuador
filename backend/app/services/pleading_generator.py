@@ -2,6 +2,8 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from pydantic import BaseModel, Field
+
 from app.core.config import get_settings
 from app.core.telemetry import CaseTelemetry
 from app.domain.legal_catalog import (
@@ -17,11 +19,23 @@ from app.schemas.pleadings import (
     PleadingGenerateRequest,
     PleadingSection,
 )
-from app.schemas.strategy import VerifiedLegalResearchBundle
+from app.schemas.strategy import VerifiedLegalResearchBundle, VulnerabilidadYBlindaje
 from app.services.gemini_client import generate_structured_with_gemini
+from app.services.strategy_engine import (
+    _allowed_ruling_code_set,
+    _bundle_has_ruling,
+    _extract_bundle_reforms_2025_2026,
+    audit_and_redact_text_block,
+)
 
 
 PLACEHOLDER_REGEX = re.compile(r"\[COMPLETAR:[^\]]+\]")
+
+
+class _PleadingDevilsAdvocateOutput(BaseModel):
+    vulnerabilidades_y_blindaje: List[VulnerabilidadYBlindaje] = Field(default_factory=list, min_length=1)
+    elementos_formales_omitidos: List[str] = Field(default_factory=list)
+    clausula_subsanacion_sugerida: str = Field(default="")
 
 
 def extract_placeholders(text: str) -> List[str]:
@@ -85,29 +99,65 @@ def _audit_pleading_compliance(
     markdown_text: str,
     tipo_escrito: str,
     regimen_procesal: str,
+    *,
+    bundle: Optional[VerifiedLegalResearchBundle] = None,
+    placeholders_evitados: Optional[List[str]] = None,
+    reformas_aplicadas: Optional[List[str]] = None,
+    sentencias_bloqueadas: Optional[List[str]] = None,
+    sentencias_verificadas: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    low = markdown_text.lower()
-    derogadas = [d for d in DEROGATED_LAWS_BLACKLIST if d.lower() in low]
-    extranjeras = [f for f in FOREIGN_LAW_PATTERNS if f.lower() in low]
+    derogadas: List[str] = []
+    extranjeras: List[str] = []
     violaciones_regimen: List[str] = []
+    bloqueadas_rulings: List[str] = list(sentencias_bloqueadas or [])
+    verificadas_rulings: List[str] = list(sentencias_verificadas or [])
 
     is_coip_escrito = tipo_escrito in (
         "DENUNCIA_FISCALIA_COIP",
         "ESCRITO_FISCALIA_IMPULSO_O_DEFENSA",
         "IMPUGNACION_CONTRAVENCION_TRANSITO_COIP",
     ) or regimen_procesal == "COIP"
+    effective_regime = (
+        "COIP"
+        if is_coip_escrito
+        else ("LOGJCC_CRE" if tipo_escrito == "ACCION_DE_PROTECCION_LOGJCC" else regimen_procesal)
+    )
 
+    allowed_codes = _allowed_ruling_code_set(bundle) if bundle is not None else set()
+    audit_and_redact_text_block(
+        markdown_text or "",
+        allowed_codes=allowed_codes,
+        regimen_procesal=effective_regime,
+        blocked_derogated=derogadas,
+        blocked_foreign=extranjeras,
+        blocked_rulings=bloqueadas_rulings if bundle is not None else [],
+        verified_rulings_used=verificadas_rulings,
+        regime_violations=violaciones_regimen,
+        redact_unverified_rulings=False,
+    )
+
+    # Chequeo adicional explícito por lista de patrones COGEP prohibidos en COIP
+    low = (markdown_text or "").lower()
     if is_coip_escrito:
         for pat in COIP_FORBIDDEN_COGEP_PATTERNS:
-            if pat.lower() in low:
+            if pat.lower() in low and pat not in violaciones_regimen:
                 violaciones_regimen.append(pat)
 
     return {
-        "cumple_ecuador_exclusivo": not derogadas and not extranjeras and not violaciones_regimen,
-        "regimen_procesal": regimen_procesal,
+        "cumple_ecuador_exclusivo": (
+            not derogadas
+            and not extranjeras
+            and not violaciones_regimen
+            and not bloqueadas_rulings
+        ),
+        "regimen_procesal": effective_regime,
         "normas_derogadas_bloqueadas": derogadas,
         "normas_extranjeras_bloqueadas": extranjeras,
+        "sentencias_no_verificadas_bloqueadas": bloqueadas_rulings,
+        "sentencias_citadas_verificadas": verificadas_rulings,
         "violaciones_regimen_procesal": violaciones_regimen,
+        "reformas_y_modulaciones_vigentes_aplicadas": list(reformas_aplicadas or []),
+        "placeholders_evitados_por_dossier": list(placeholders_evitados or []),
     }
 
 
@@ -242,14 +292,53 @@ class PleadingGenerator:
         if not struct.anexos or (docs_rows and len(struct.anexos) < len(annexes)):
             struct.anexos = annexes
 
-        # Regla anti-placeholder innecesario: reemplazar cualquier [COMPLETAR: ...] cuyo dato ya conste en Capa 11 o formulario
-        struct = self._sanitize_unnecessary_placeholders(struct, datos, extra_dossier)
+        # 1. Módulo "Abogado del Diablo": auditar requisitos formales (Art. 142/151 COGEP, Art. 10 LOGJCC, Art. 6 LOPGE, Art. 430/644 COIP) y subsanar omisiones
+        struct, vulns_list, auto_fixes = await self.devils_advocate_audit(
+            struct=struct,
+            tpl=tpl,
+            matter_id=matter.id,
+            regimen_procesal=matter.regimen_procesal,
+            canton=extra_dossier.get("canton") or canton,
+            relato_hechos=relato_hechos,
+            bundle=bundle,
+            dossier_consolidado=dossier_consolidado,
+            telemetry=telemetry,
+        )
+
+        # 2. Regla anti-placeholder innecesario: reemplazar cualquier [COMPLETAR: ...] cuyo dato ya conste en Capa 11 o formulario
+        struct, placeholders_evitados = self._sanitize_unnecessary_placeholders(
+            struct,
+            datos,
+            extra_dossier,
+            fechas_clave=fechas_clave,
+            canton=extra_dossier.get("canton") or canton,
+        )
+
+        # 3. Auditoría de coherencia interna (sentencias verificadas, reformas 2025/2026 y separación COIP/COGEP)
+        struct, reformas_aplicadas, sent_bloqueadas, sent_verificadas = self._sanitize_pleading_coherence(
+            struct=struct,
+            bundle=bundle,
+            tipo_escrito=request.tipo_escrito,
+            regimen_procesal=matter.regimen_procesal,
+        )
+
+        struct.vulnerabilidades_y_blindaje = vulns_list
+        struct.auto_correcciones_abogado_diablo = auto_fixes
 
         markdown = structure_to_markdown(struct)
         placeholders = extract_placeholders(markdown)
         compliance = _audit_pleading_compliance(
-            markdown, tipo_escrito=request.tipo_escrito, regimen_procesal=matter.regimen_procesal
+            markdown,
+            tipo_escrito=request.tipo_escrito,
+            regimen_procesal=matter.regimen_procesal,
+            bundle=bundle,
+            placeholders_evitados=placeholders_evitados,
+            reformas_aplicadas=reformas_aplicadas,
+            sentencias_bloqueadas=sent_bloqueadas,
+            sentencias_verificadas=sent_verificadas,
         )
+        compliance["vulnerabilidades_y_blindaje"] = vulns_list
+        compliance["auto_correcciones_abogado_diablo"] = auto_fixes
         return struct, markdown, placeholders, compliance, model_used
 
     def _resolve_datos_from_dossier(
@@ -383,7 +472,16 @@ class PleadingGenerator:
         struct: GeneratedPleadingStructure,
         datos: DatosPartesYAbogado,
         extra: Dict[str, str],
-    ) -> GeneratedPleadingStructure:
+        *,
+        fechas_clave: str = "",
+        canton: str = "",
+    ) -> Tuple[GeneratedPleadingStructure, List[str]]:
+        placeholders_evitados: List[str] = []
+
+        def _record_avoided(token: str, replacement: str) -> str:
+            placeholders_evitados.append(f"{token} -> {replacement[:60]}")
+            return replacement
+
         def _replace_text(txt: str) -> str:
             if "[COMPLETAR:" not in txt:
                 return txt
@@ -392,8 +490,11 @@ class PleadingGenerator:
                 token = match.group(0)
                 upper = token.upper()
 
-                # No tocar placeholders que pertenecen a testigos o pericias no suministradas
-                if "TESTIGO" in upper or "PERICI" in upper or "EXHIBICI" in upper or "EXCEPCI" in upper:
+                # No tocar placeholders de testigos, pericias ni instrucciones genéricas de adjuntar copias/documentos
+                if any(
+                    k in upper
+                    for k in ("TESTIGO", "PERICI", "EXHIBICI", "EXCEPCI", "ADJUNTAR", "COPIA DE", "DOCUMENTOS HABILITANTES")
+                ):
                     return token
 
                 is_contraparte = any(w in upper for w in ("CONTRAPARTE", "DEMANDAD", "DENUNCIAD"))
@@ -402,54 +503,63 @@ class PleadingGenerator:
                 # 1. Campos de identidad (cédula / RUC)
                 if any(w in upper for w in ("CÉDULA", "CEDULA", "RUC")):
                     val = datos.cedula_ruc_contraparte if is_contraparte else datos.cedula_compareciente
-                    return val.strip() if val.strip() else token
+                    return _record_avoided(token, val.strip()) if val.strip() else token
 
                 # 2. Campos de correo electrónico
                 if any(w in upper for w in ("CORREO", "EMAIL")):
                     val = datos.correo_abogado if is_abogado else datos.correo_compareciente
-                    return val.strip() if val.strip() else token
+                    return _record_avoided(token, val.strip()) if val.strip() else token
 
                 # 3. Campos de dirección / citación
                 if any(w in upper for w in ("CITACIÓN", "CITACION", "DIRECCIÓN", "DIRECCION", "DOMICILIO")):
                     val = datos.direccion_citacion_contraparte if is_contraparte else datos.domicilio_compareciente
-                    return val.strip() if val.strip() else token
+                    return _record_avoided(token, val.strip()) if val.strip() else token
 
                 # 4. Campos del abogado patrocinador
                 if "MATRÍCULA" in upper or "MATRICULA" in upper:
-                    return datos.matricula_abogado.strip() if datos.matricula_abogado.strip() else token
+                    return _record_avoided(token, datos.matricula_abogado.strip()) if datos.matricula_abogado.strip() else token
                 if "CASILLERO" in upper:
-                    return datos.casillero_judicial.strip() if datos.casillero_judicial.strip() else token
+                    return _record_avoided(token, datos.casillero_judicial.strip()) if datos.casillero_judicial.strip() else token
                 if is_abogado and "NOMBRE" in upper:
-                    return datos.nombre_abogado.strip() if datos.nombre_abogado.strip() else token
+                    return _record_avoided(token, datos.nombre_abogado.strip()) if datos.nombre_abogado.strip() else token
 
                 # 5. Campos específicos del compareciente / contraparte (solo si habla de NOMBRE)
                 if "NOMBRE" in upper:
                     val = datos.nombre_contraparte if is_contraparte else datos.nombre_compareciente
-                    return val.strip() if val.strip() else token
+                    return _record_avoided(token, val.strip()) if val.strip() else token
 
-                # 6. Generales adicionales
+                # 6. Generales adicionales y representante legal
                 if "ESTADO CIVIL" in upper and extra.get("estado_civil", "").strip():
-                    return extra["estado_civil"].strip()
+                    return _record_avoided(token, extra["estado_civil"].strip())
                 if ("EDAD" in upper or "FECHA DE NACIMIENTO" in upper) and extra.get("edad_o_fecha_nacimiento", "").strip():
-                    return extra["edad_o_fecha_nacimiento"].strip()
+                    return _record_avoided(token, extra["edad_o_fecha_nacimiento"].strip())
                 if any(w in upper for w in ("PROFESIÓN", "PROFESION", "OCUPACIÓN", "OCUPACION")) and extra.get("profesion_ocupacion", "").strip():
-                    return extra["profesion_ocupacion"].strip()
+                    return _record_avoided(token, extra["profesion_ocupacion"].strip())
                 if any(w in upper for w in ("TELÉFONO", "TELEFONO", "CELULAR")) and extra.get("telefono", "").strip():
-                    return extra["telefono"].strip()
+                    return _record_avoided(token, extra["telefono"].strip())
+                if "REPRESENTANTE LEGAL" in upper and extra.get("representante_legal_contraparte", "").strip():
+                    return _record_avoided(token, extra["representante_legal_contraparte"].strip())
 
-                # 7. Datos del proceso / autoridad
+                # 7. Datos del proceso / autoridad / fechas / territorio
                 if "SATJE" in upper or "NÚMERO DE PROCESO" in upper or "NUMERO DE PROCESO" in upper:
-                    return datos.numero_proceso_satje.strip() if datos.numero_proceso_satje.strip() else token
+                    return _record_avoided(token, datos.numero_proceso_satje.strip()) if datos.numero_proceso_satje.strip() else token
                 if "NDD" in upper or "NOTICIA DEL DELITO" in upper:
-                    return datos.numero_ndd.strip() if datos.numero_ndd.strip() else token
+                    return _record_avoided(token, datos.numero_ndd.strip()) if datos.numero_ndd.strip() else token
                 if "BOLETA" in upper and "FECHA" not in upper:
-                    return datos.numero_boleta.strip() if datos.numero_boleta.strip() else token
+                    return _record_avoided(token, datos.numero_boleta.strip()) if datos.numero_boleta.strip() else token
+                if any(w in upper for w in ("FECHA DE LA CITACIÓN", "FECHA Y HORA", "FECHA DEL ACTO", "FECHA BOLETA")):
+                    f_val = datos.fecha_boleta.strip() or fechas_clave.strip()
+                    return _record_avoided(token, f_val) if f_val else token
                 if "CUANTÍA" in upper or "CUANTIA" in upper:
-                    return datos.cuantia.strip() if datos.cuantia.strip() else token
+                    return _record_avoided(token, datos.cuantia.strip()) if datos.cuantia.strip() else token
+                if ("CANTÓN" in upper or "CANTON" in upper) and (extra.get("canton") or canton).strip():
+                    return _record_avoided(token, (extra.get("canton") or canton).strip())
+                if "PROVINCIA" in upper and extra.get("provincia", "").strip():
+                    return _record_avoided(token, extra["provincia"].strip())
                 if any(w in upper for w in ("UNIDAD JUDICIAL", "JUZGADOR", "FISCALÍA", "FISCALIA")) and extra.get("unidad_judicial", "").strip():
-                    return extra["unidad_judicial"].strip()
+                    return _record_avoided(token, extra["unidad_judicial"].strip())
                 if ("JUEZ" in upper or "FISCAL" in upper) and extra.get("juez_o_fiscal", "").strip():
-                    return extra["juez_o_fiscal"].strip()
+                    return _record_avoided(token, extra["juez_o_fiscal"].strip())
 
                 return token
 
@@ -464,7 +574,7 @@ class PleadingGenerator:
             )
             for s in struct.secciones
         ]
-        return GeneratedPleadingStructure(
+        cleaned_struct = GeneratedPleadingStructure(
             titulo_documento=_replace_text(struct.titulo_documento),
             encabezado_autoridad=_replace_text(struct.encabezado_autoridad),
             referencia_causa=_replace_text(struct.referencia_causa),
@@ -475,7 +585,391 @@ class PleadingGenerator:
             bloque_notificaciones=_replace_text(struct.bloque_notificaciones),
             firma_compareciente=_replace_text(struct.firma_compareciente),
             firma_abogado=_replace_text(struct.firma_abogado),
+            vulnerabilidades_y_blindaje=struct.vulnerabilidades_y_blindaje,
+            auto_correcciones_abogado_diablo=struct.auto_correcciones_abogado_diablo,
         )
+        return cleaned_struct, list(dict.fromkeys(placeholders_evitados))
+
+    async def devils_advocate_audit(
+        self,
+        *,
+        struct: GeneratedPleadingStructure,
+        tpl: PleadingTemplate,
+        matter_id: str,
+        regimen_procesal: str,
+        canton: str,
+        relato_hechos: str,
+        bundle: VerifiedLegalResearchBundle,
+        dossier_consolidado: Optional[Dict[str, Any]],
+        telemetry: CaseTelemetry,
+    ) -> Tuple[GeneratedPleadingStructure, List[Dict[str, Any]], List[str]]:
+        """Módulo Abogado del Diablo para Escritos: detecta omisiones formales y blindaje procesal, corrigiéndolas antes de entregar."""
+        auto_fixes: List[str] = []
+        vulns: List[Dict[str, Any]] = []
+        tipo = tpl.tipo_escrito
+
+        combined_md = structure_to_markdown(struct).lower()
+        relato_low = (relato_hechos or "").lower()
+        dc_text = json.dumps(dossier_consolidado or {}, ensure_ascii=False).lower()
+        all_context_low = f"{combined_md}\n{relato_low}\n{dc_text}"
+
+        def _next_roman() -> str:
+            romans = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII", "XIII"]
+            used = len(struct.secciones)
+            return romans[used] if used < len(romans) else str(used + 1)
+
+        # --- Auditoría Formal y Adversarial Determinista por Tipo de Escrito ---
+        if tipo == "ACCION_DE_PROTECCION_LOGJCC":
+            if "juramento" not in combined_md or "10" not in combined_md:
+                struct.secciones.append(
+                    PleadingSection(
+                        numero_romano=_next_roman(),
+                        titulo="DECLARACIÓN EXPRESA BAJO JURAMENTO (ART. 10 NUM. 6 LOGJCC)",
+                        parrafos=[
+                            "En cumplimiento obligatorio del Art. 10 numeral 6 de la Ley Orgánica de Garantías Jurisdiccionales "
+                            "y Control Constitucional (LOGJCC), DECLARO EXPRESAMENTE BAJO JURAMENTO que no he planteado otra garantía "
+                            "constitucional por los mismos actos u omisiones, contra la misma autoridad o persona y con la misma pretensión."
+                        ],
+                    )
+                )
+                auto_fixes.append("Abogado del Diablo (Art. 10.6 LOGJCC): Se añadió declaración expresa bajo juramento omitida.")
+            if "procuradur" not in combined_md and "pge" not in combined_md:
+                struct.bloque_notificaciones = (
+                    f"{struct.bloque_notificaciones.strip()}\n\n"
+                    "CITACIÓN / NOTIFICACIÓN OBLIGATORIA A LA PROCURADURÍA GENERAL DEL ESTADO (Art. 6 LOPGE): "
+                    "Al accionarse en contra de una entidad u organismo del sector público, solicito se cuente y notifique "
+                    "expresamente al señor Procurador General del Estado o Director Regional respectivo en el casillero judicial "
+                    "o correo institucional de la Procuraduría General del Estado en esta jurisdicción."
+                ).strip()
+                auto_fixes.append("Abogado del Diablo (Art. 6 LOPGE): Se incorporó citación/notificación obligatoria a la Procuraduría General del Estado.")
+            if "42" not in combined_md or ("mera legalidad" not in combined_md and "adecuado y eficaz" not in combined_md):
+                pjo_txt = (
+                    " conforme la regla jurisprudencial vinculante de la Sentencia CCE No. 001-16-PJO-CC"
+                    if _bundle_has_ruling(bundle, "001-16-PJO-CC")
+                    else ""
+                )
+                struct.secciones.append(
+                    PleadingSection(
+                        numero_romano=_next_roman(),
+                        titulo="DIMENSIÓN CONSTITUCIONAL Y SUPERACIÓN DE MERA LEGALIDAD (ARTS. 40 Y 42 LOGJCC)",
+                        parrafos=[
+                            f"La presente acción no versa sobre asuntos de mera legalidad (Art. 42 num. 1 y 4 LOGJCC){pjo_txt}: "
+                            "se impugna la vulneración directa e inmediata al núcleo esencial de derechos constitucionales (Art. 76.7 CRE), "
+                            "demostrando que la vía contencioso-administrativa ordinaria resulta inadecuada e ineficaz para tutelar de forma oportuna e integral el derecho vulnerado."
+                        ],
+                    )
+                )
+                auto_fixes.append("Abogado del Diablo (Art. 42 LOGJCC): Se blindó la argumentación contra causal de mera legalidad.")
+
+            vulns.extend(
+                [
+                    {
+                        "ataque_probable_contraparte_o_juez": "Alegación de improcedencia por mera legalidad o caducidad encubierta del Art. 306 COGEP (Art. 42 num. 1 y 4 LOGJCC).",
+                        "gravedad": "ALTA",
+                        "como_blindarse_desde_ahora": "Acreditar violación directa del derecho a la defensa/motivación y exigir carga probatoria estatal bajo Art. 16 LOGJCC.",
+                    },
+                    {
+                        "ataque_probable_contraparte_o_juez": "Nulidad o suspensión de audiencia por omisión de notificación a la Procuraduría General del Estado (Art. 6 LOPGE) o declaración juramentada (Art. 10.6 LOGJCC).",
+                        "gravedad": "ALTA",
+                        "como_blindarse_desde_ahora": "Se verificó e inyectó la notificación expresa a la PGE y el juramento del Art. 10.6 LOGJCC en el escrito final.",
+                    },
+                    {
+                        "ataque_probable_contraparte_o_juez": "Desestimación por falta de reparación integral cuantificada o ausencia de medidas concretas bajo Art. 18 LOGJCC.",
+                        "gravedad": "MEDIA",
+                        "como_blindarse_desde_ahora": "Precisar en la audiencia la restitución al cargo/situación anterior y reparación económica inmaterial/material.",
+                    },
+                ]
+            )
+
+        elif tipo == "DEMANDA_COGEP":
+            is_public_target = bool(
+                re.search(
+                    r"(?:\b(?:ministerio|municipio|gad|gads|iess|sri)\b|entidad\s+p[úu]blica|instituci[oó]n\s+p[úu]blica|servidor(?:a)?\s+p[úu]blico)",
+                    all_context_low,
+                    re.IGNORECASE,
+                )
+            )
+            has_succession_litis = any(w in all_context_low for w in ("hereder", "sucesi", "comprador", "tercero", "poder falso", "poder falsificado", "escritura"))
+            if "cuant" not in combined_md:
+                struct.secciones.append(
+                    PleadingSection(
+                        numero_romano=_next_roman(),
+                        titulo="CUANTÍA Y PROCEDIMIENTO (ART. 142 NUM. 10 Y 11 COGEP)",
+                        parrafos=[
+                            "En cumplimiento de los numerales 10 y 11 del Art. 142 del COGEP, la cuantía se determina conforme al Art. 144 COGEP "
+                            "([COMPLETAR: CUANTÍA EN USD O INDETERMINADA SEGÚN NATURALEZA]) y el trámite aplicable corresponde al procedimiento previsto en el COGEP."
+                        ],
+                    )
+                )
+                auto_fixes.append("Abogado del Diablo (Art. 142.10-11 COGEP): Se añadió sección obligatoria de Cuantía y Especificación de Procedimiento.")
+            if is_public_target and "procuradur" not in combined_md:
+                struct.bloque_notificaciones = (
+                    f"{struct.bloque_notificaciones.strip()}\n\n"
+                    "CITACIÓN OBLIGATORIA A LA PROCURADURÍA GENERAL DEL ESTADO (Art. 6 LOPGE): "
+                    "Al intervenir una entidad del sector público, cítese/cuéntese con el Procurador General del Estado en su despacho/casillero."
+                ).strip()
+                auto_fixes.append("Abogado del Diablo (Art. 6 LOPGE): Se añadió citación obligatoria a la Procuraduría General del Estado.")
+            if has_succession_litis and ("litisconsorcio" not in combined_md or "comprador" not in combined_md):
+                struct.secciones.append(
+                    PleadingSection(
+                        numero_romano=_next_roman(),
+                        titulo="INTEGRACIÓN DE LITISCONSORCIO NECESARIO Y ANOTACIÓN REGISTRAL (ARTS. 51 Y 146 COGEP)",
+                        parrafos=[
+                            "A fin de evitar nulidad procesal por falta de legítimo contradictor (Art. 51 y Art. 153 num. 3 COGEP), la presente demanda se dirige "
+                            "conjuntamente contra el coheredero enajenante, el tercero comprador adquirente cuyo título se impugna y los demás coherederos conocidos; "
+                            "solicitando además con la calificación la inscripción de la demanda en el Registro de la Propiedad (Art. 146 inc. 5 COGEP) y "
+                            "la citación de prevención al Notario Público interviniente."
+                        ],
+                    )
+                )
+                auto_fixes.append("Abogado del Diablo (Art. 51 COGEP): Se integró cláusula obligatoria de litisconsorcio necesario pasivo con tercero comprador y anotación registral Art. 146 COGEP.")
+
+            vulns.extend(
+                [
+                    {
+                        "ataque_probable_contraparte_o_juez": "Auto de inadmisión (Art. 146 COGEP) o excepción previa por omisión de requisitos del Art. 142 COGEP o falta de documentos habilitantes (Art. 143 COGEP).",
+                        "gravedad": "ALTA",
+                        "como_blindarse_desde_ahora": "Verificar todos los numerales 1..12 del Art. 142 COGEP, cuantía Art. 144 COGEP y copias certificadas/posesión efectiva antes de ingresar en SATJE.",
+                    },
+                    {
+                        "ataque_probable_contraparte_o_juez": "Excepción de falta de legitimación o litisconsorcio necesario incompleto (Art. 153 num. 3 COGEP) al omitir al comprador tercero, cónyuge o PGE.",
+                        "gravedad": "ALTA",
+                        "como_blindarse_desde_ahora": "Asegurar que consten todos los demandados obligatorios en el acápite III (Citación) y solicitar inscripción preventiva de la demanda.",
+                    },
+                    {
+                        "ataque_probable_contraparte_o_juez": "Objeción de prueba documental en audiencia preliminar (Art. 160 COGEP) por documentos simples o falta de pericia/acceso judicial.",
+                        "gravedad": "MEDIA",
+                        "como_blindarse_desde_ahora": "Anunciar pericia grafológica/contable o solicitud motivada de acceso judicial desde el libelo inicial (Art. 142.8 COGEP).",
+                    },
+                ]
+            )
+
+        elif tipo == "CONTESTACION_DEMANDA_COGEP":
+            if "151" not in combined_md or "autenticidad" not in combined_md:
+                struct.secciones.append(
+                    PleadingSection(
+                        numero_romano=_next_roman(),
+                        titulo="PRONUNCIAMIENTO EXPRESO SOBRE PRETENSIONES, HECHOS Y AUTENTICIDAD (ART. 151 COGEP)",
+                        parrafos=[
+                            "En cumplimiento estricto del Art. 151 del COGEP, niego pura, simple y categóricamente todos los fundamentos de hecho y pretensiones "
+                            "no acreditados de la demanda, y objeto expresamente la autenticidad, valor probatorio y eficacia de los documentos simples adjuntos por la parte actora."
+                        ],
+                    )
+                )
+                auto_fixes.append("Abogado del Diablo (Art. 151 COGEP): Se añadió pronunciamiento expreso sobre hechos, pretensiones y autenticidad documental.")
+            vulns.append(
+                {
+                    "ataque_probable_contraparte_o_juez": "Admisión tácita de hechos o documentos de la contraparte si falta negativa pormenorizada (Art. 151 inc. 2 COGEP).",
+                    "gravedad": "ALTA",
+                    "como_blindarse_desde_ahora": "Asegurar que cada hecho de la demanda quede expresamente admitido o negado con sustento documental en el escrito.",
+                }
+            )
+
+        elif tipo == "DENUNCIA_FISCALIA_COIP":
+            if "430" not in combined_md or "reconoc" not in combined_md:
+                struct.peticiones_concretas.insert(
+                    0,
+                    "Se señale día y hora para el reconocimiento de firma y rúbrica conforme al Art. 430 del COIP y se dé inicio a la Investigación Previa (Art. 580 COIP).",
+                )
+                auto_fixes.append("Abogado del Diablo (Art. 430 COIP): Se aseguró petición expresa de reconocimiento de firma y rúbrica.")
+            vulns.append(
+                {
+                    "ataque_probable_contraparte_o_juez": "Archivo de investigación por falta de tipicidad o insuficiencia de indicios iniciales (Art. 586 COIP) al carecer de diligencias precisas.",
+                    "gravedad": "ALTA",
+                    "como_blindarse_desde_ahora": "Enumerar diligencias concretas (pericia documentológica/informática, versiones, oficios a notarías/bancos y cadena de custodia).",
+                }
+            )
+
+        elif tipo == "IMPUGNACION_CONTRAVENCION_TRANSITO_COIP":
+            if "644" not in combined_md or "3 días" not in combined_md and "tres (3) días" not in combined_md:
+                struct.peticiones_concretas.insert(
+                    0,
+                    "Se admita la presente impugnación interpuesta dentro del término fatal de tres (3) días hábiles conforme al Art. 644 del COIP.",
+                )
+                auto_fixes.append("Abogado del Diablo (Art. 644 COIP): Se reforzó oportunidad dentro del término perentorio de 3 días.")
+            if ("celular" in all_context_low or "foto" in all_context_low or "orden judicial" in all_context_low) and "454" not in combined_md:
+                struct.secciones.append(
+                    PleadingSection(
+                        numero_romano=_next_roman(),
+                        titulo="EXCLUSIÓN CONSTITUCIONAL DE PRUEBA ILÍCITA (ART. 76.4 CRE / ARTS. 454.6 Y 476 COIP)",
+                        parrafos=[
+                            "Al amparo de los Arts. 66 numerales 20 y 21, 76 numeral 4 de la Constitución y Arts. 454 numeral 6 y 476 del COIP, "
+                            "solicito la exclusión probatoria absoluta de toda fotografía, captura o dato obtenido del teléfono celular del conductor sin orden previa de juez competente."
+                        ],
+                    )
+                )
+                auto_fixes.append("Abogado del Diablo (Art. 76.4 CRE / Art. 454.6 COIP): Se añadió sección de exclusión de evidencia tomada del celular sin orden judicial.")
+            vulns.extend(
+                [
+                    {
+                        "ataque_probable_contraparte_o_juez": "Inadmisibilidad por vencimiento del término de 3 días hábiles (Art. 644 COIP).",
+                        "gravedad": "ALTA",
+                        "como_blindarse_desde_ahora": "Presentar hoy mismo en ventanilla SATJE con boleta de citación y fecha/hora de notificación.",
+                    },
+                    {
+                        "ataque_probable_contraparte_o_juez": "Valoración del parte/fotos del agente si no se objeta ilicitud probatoria (Art. 76.4 CRE / Art. 454.6 COIP).",
+                        "gravedad": "ALTA",
+                        "como_blindarse_desde_ahora": "Invocar atipicidad (Art. 25 COIP + Art. 57 LOTTTSV), exclusión de evidencia del celular y duda razonable (Art. 5.3 COIP).",
+                    },
+                ]
+            )
+
+        # --- Pase LLM adversarial en vivo si GEMINI_API_KEY está activa ---
+        if self.settings.use_live_llm:
+            sys_adv = (
+                "Eres el abogado contrario más incisivo y el juez más estricto del Ecuador. "
+                "Revisa este borrador de escrito procesal buscando las 3 vulnerabilidades más graves de forma (Art. 142/151 COGEP, "
+                "Art. 10 LOGJCC, Art. 6 LOPGE, Art. 430/644 COIP) o fondo y devuelve vulnerabilidades + cláusula de subsanación si falta algún requisito."
+            )
+            usr_adv = (
+                f"Tipo de escrito: {tipo} | Régimen: {regimen_procesal} | Cantón: {canton}\n"
+                f"Hechos: {relato_hechos[:1200]}\n"
+                f"Borrador actual:\n{structure_to_markdown(struct)[:5500]}"
+            )
+            adv_parsed, _ = await generate_structured_with_gemini(
+                stage="capa_9_devils_advocate",
+                system_instruction=sys_adv,
+                prompt=usr_adv,
+                schema_cls=_PleadingDevilsAdvocateOutput,
+                preferred_model=self.settings.GEMINI_MODEL_FAST,
+                telemetry=telemetry,
+                temperature=0.1,
+                use_flash_semaphore=True,
+            )
+            if adv_parsed.vulnerabilidades_y_blindaje:
+                vulns = [v.model_dump() for v in adv_parsed.vulnerabilidades_y_blindaje[:4]]
+            if adv_parsed.elementos_formales_omitidos and adv_parsed.clausula_subsanacion_sugerida.strip():
+                struct.secciones.append(
+                    PleadingSection(
+                        numero_romano=_next_roman(),
+                        titulo="SUBSANACIÓN DE REQUISITOS FORMALES DE ADMISIBILIDAD",
+                        parrafos=[adv_parsed.clausula_subsanacion_sugerida.strip()],
+                    )
+                )
+                auto_fixes.extend(
+                    f"Abogado del Diablo (LLM): {om}" for om in adv_parsed.elementos_formales_omitidos[:4]
+                )
+
+        if tipo in (
+            "DENUNCIA_FISCALIA_COIP",
+            "ESCRITO_FISCALIA_IMPULSO_O_DEFENSA",
+            "IMPUGNACION_CONTRAVENCION_TRANSITO_COIP",
+        ):
+            _cogep_leak_rx = re.compile(
+                r"\bArts?\.?\s*(?:107|142|143|144|151|152|153|154|160|202|289|292|332|347)\b(?:\s*(?:del|y|num\.?)\s*[\dA-Za-z.]+){0,3}\s*COGEP\b",
+                re.IGNORECASE,
+            )
+
+            def _scrub_cogep_for_coip(txt: str) -> str:
+                res = _cogep_leak_rx.sub("disposición procesal civil ordinaria separada", txt)
+                for pat in COIP_FORBIDDEN_COGEP_PATTERNS:
+                    if pat.lower() in res.lower():
+                        res = re.sub(re.escape(pat), "normativa procesal ordinaria ajena al régimen penal", res, flags=re.IGNORECASE)
+                return res
+
+            scrubbed_any = False
+            for sec in struct.secciones:
+                for i, p in enumerate(sec.parrafos):
+                    clean_p = _scrub_cogep_for_coip(p)
+                    if clean_p != p:
+                        scrubbed_any = True
+                        sec.parrafos[i] = clean_p
+                for i, it in enumerate(sec.items_numerados):
+                    clean_it = _scrub_cogep_for_coip(it)
+                    if clean_it != it:
+                        scrubbed_any = True
+                        sec.items_numerados[i] = clean_it
+            if scrubbed_any:
+                auto_fixes.append(
+                    "Abogado del Diablo (Separación estricta COIP↔COGEP): Se depuraron artículos procesales del COGEP filtrados desde antecedentes civiles."
+                )
+
+        return struct, vulns, auto_fixes
+
+    def _sanitize_pleading_coherence(
+        self,
+        *,
+        struct: GeneratedPleadingStructure,
+        bundle: VerifiedLegalResearchBundle,
+        tipo_escrito: str,
+        regimen_procesal: str,
+    ) -> Tuple[GeneratedPleadingStructure, List[str], List[str], List[str]]:
+        """Asegura cero sentencias inventadas, separación COIP↔COGEP y reflejo obligatorio de reformas 2025/2026."""
+        is_coip_escrito = tipo_escrito in (
+            "DENUNCIA_FISCALIA_COIP",
+            "ESCRITO_FISCALIA_IMPULSO_O_DEFENSA",
+            "IMPUGNACION_CONTRAVENCION_TRANSITO_COIP",
+        ) or regimen_procesal == "COIP"
+        effective_regime = (
+            "COIP"
+            if is_coip_escrito
+            else ("LOGJCC_CRE" if tipo_escrito == "ACCION_DE_PROTECCION_LOGJCC" else regimen_procesal)
+        )
+
+        allowed_codes = _allowed_ruling_code_set(bundle)
+        blocked_derogated: List[str] = []
+        blocked_foreign: List[str] = []
+        blocked_rulings: List[str] = []
+        verified_rulings_used: List[str] = []
+        regime_violations: List[str] = []
+
+        def _audit_txt(val: str) -> str:
+            return audit_and_redact_text_block(
+                val,
+                allowed_codes=allowed_codes,
+                regimen_procesal=effective_regime,
+                blocked_derogated=blocked_derogated,
+                blocked_foreign=blocked_foreign,
+                blocked_rulings=blocked_rulings,
+                verified_rulings_used=verified_rulings_used,
+                regime_violations=regime_violations,
+                redact_unverified_rulings=True,
+            )
+
+        for sec in struct.secciones:
+            sec.titulo = _audit_txt(sec.titulo)
+            sec.parrafos = [_audit_txt(p) for p in sec.parrafos]
+            sec.items_numerados = [_audit_txt(it) for it in sec.items_numerados]
+
+        struct.compareciente_introduccion = _audit_txt(struct.compareciente_introduccion)
+        struct.peticiones_concretas = [_audit_txt(p) for p in struct.peticiones_concretas]
+        struct.bloque_notificaciones = _audit_txt(struct.bloque_notificaciones)
+
+        # Inyectar cualquier reforma 2025/2026 o modulación CCE detectada en Capa 4A/13 que no conste en Fundamentos
+        reforms = _extract_bundle_reforms_2025_2026(bundle)
+        reformas_aplicadas: List[str] = []
+        if reforms:
+            full_low = structure_to_markdown(struct).lower()
+            _stop_kw = {"reforma", "vigente", "modulado", "modulada", "sentencia", "registro", "oficial", "ecuador", "sobre"}
+            notes_to_inject: List[str] = []
+            for ref in reforms:
+                firma = ref["firma"]
+                detalle = ref["detalle"]
+                reformas_aplicadas.append(f"{firma}: {detalle}")
+                tokens = [
+                    w.lower()
+                    for w in re.findall(r"[A-Za-z0-9/-]{4,}", ref["keywords"])
+                    if w.lower() not in _stop_kw
+                ]
+                has_year_req = [t for t in tokens if t in ("2025", "2026")]
+                meaningful_hits = sum(1 for tok in tokens[:6] if tok in full_low)
+                is_reflected = (
+                    meaningful_hits >= min(2, max(1, len(tokens)))
+                    and (not has_year_req or any(y in full_low for y in has_year_req))
+                )
+                if detalle and not is_reflected:
+                    notes_to_inject.append(f"{firma}: {detalle}")
+            if notes_to_inject:
+                target_sec = next(
+                    (s for s in struct.secciones if "FUNDAMENT" in s.titulo.upper() or "DERECHO" in s.titulo.upper()),
+                    struct.secciones[-1],
+                )
+                target_sec.parrafos.append(
+                    "VIGENCIA NORMATIVA ACTUALIZADA Y MODULACIÓN CONSTITUCIONAL (CAPA 4A / CAPA 13): "
+                    + " | ".join(notes_to_inject)
+                )
+
+        return struct, reformas_aplicadas, blocked_rulings, verified_rulings_used
 
     async def _call_gemini_pleading(
         self,
@@ -799,10 +1293,11 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
                     ],
                 ),
             ]
+            s106_suffix = " (Sentencia CCE 106-20-IN/24)" if _bundle_has_ruling(bundle, "106-20-IN/24") else ""
             peticiones = [
                 f"Se señale día y hora para la audiencia única oral y contradictoria conforme al Art. 644 del COIP.",
                 f"En sentencia se ratifique mi estado constitucional de inocencia (Art. 76.2 CRE) por atipicidad (Art. 25 COIP y Art. 57 LOTTTSV), dejando sin efecto la boleta N.° {boleta}, la multa y reducción de puntos.",
-                "Se disponga el levantamiento inmediato de la retención vehicular y se gire el correspondiente oficio de devolución al Centro de Retención Vehicular sin cobro de valores derivados de una retención improcedente (Sentencia CCE 106-20-IN/24).",
+                f"Se disponga el levantamiento inmediato de la retención vehicular y se gire el correspondiente oficio de devolución al Centro de Retención Vehicular sin cobro de valores derivados de una retención improcedente{s106_suffix}.",
             ]
 
         elif tipo == "DENUNCIA_FISCALIA_COIP":
@@ -947,8 +1442,11 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
                 f"domiciliado en {domicilio_actor}, comparezco ante su Autoridad y expongo:"
             )
             secciones = []
-            for idx, sec_title in enumerate(tpl.secciones_obligatorias[:-1], start=1):
+            for idx, raw_sec_title in enumerate(tpl.secciones_obligatorias[:-1], start=1):
                 roman = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"][idx - 1]
+                sec_title = re.sub(r"^[IVX]+\.\s*", "", raw_sec_title.strip())
+                if "001-16-PJO-CC" in sec_title and not _bundle_has_ruling(bundle, "001-16-PJO-CC"):
+                    sec_title = sec_title.replace(" / SENTENCIA 001-16-PJO-CC", "").replace("SENTENCIA 001-16-PJO-CC", "").strip()
                 sec_parrafos = [f"En cumplimiento de {sec_title}:"]
                 sec_items: List[str] = []
                 if "COMPARECENCIA" in sec_title or "GENERALES" in sec_title:
