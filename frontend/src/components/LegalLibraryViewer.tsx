@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   BookOpen,
@@ -15,8 +15,9 @@ import {
 } from "lucide-react";
 import {
   buscarEnPdfBiblioteca,
+  descargarPdfBiblioteca,
+  fetchBibliotecaPdfBlobUrl,
   fetchCatalogoBiblioteca,
-  getBibliotecaPdfDownloadUrl,
   getBibliotecaPdfUrl,
   resolverPdfBiblioteca,
   type LegalCodeCatalogItem,
@@ -101,6 +102,14 @@ export function LegalLibraryViewer({
   const [resolvedPdf, setResolvedPdf] = useState<ResolveLibraryPdfResponse | null>(null);
   const [resolveError, setResolveError] = useState<string | null>(null);
 
+  const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
+  const [loadingPdfBlob, setLoadingPdfBlob] = useState(false);
+  const [pdfBlobError, setPdfBlobError] = useState<string | null>(null);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [isMobileEmbedBlocked, setIsMobileEmbedBlocked] = useState(false);
+  const blobUrlRef = useRef<string | null>(null);
+
   const [articleQuery, setArticleQuery] = useState(initialBuscar);
   const [searchMode, setSearchMode] = useState<"auto" | "articulo" | "palabra">("auto");
   const [searchingArticle, setSearchingArticle] = useState(false);
@@ -111,6 +120,64 @@ export function LegalLibraryViewer({
 
   const [activePage, setActivePage] = useState<number>(1);
   const [viewerNonce, setViewerNonce] = useState<number>(0);
+
+  // Detectar navegadores móviles o pantallas pequeñas donde los iframe PDF nativos suelen fallar
+  useEffect(() => {
+    const checkEmbedSupport = () => {
+      const mobileUa =
+        typeof navigator !== "undefined" &&
+        /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+      const smallViewport =
+        typeof window !== "undefined" &&
+        window.matchMedia("(max-width: 767px)").matches;
+      setIsMobileEmbedBlocked(Boolean(mobileUa || smallViewport));
+    };
+    checkEmbedSupport();
+    window.addEventListener("resize", checkEmbedSupport);
+    return () => window.removeEventListener("resize", checkEmbedSupport);
+  }, []);
+
+  // Limpiar objectURLs al desmontar
+  useEffect(() => {
+    return () => {
+      if (blobUrlRef.current) {
+        window.URL.revokeObjectURL(blobUrlRef.current);
+        blobUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  const loadPdfBlobForSlug = async (slug: string, isCancelled?: () => boolean) => {
+    setLoadingPdfBlob(true);
+    setPdfBlobError(null);
+    if (blobUrlRef.current) {
+      window.URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = null;
+      setPdfBlobUrl(null);
+    }
+    try {
+      const nextUrl = await fetchBibliotecaPdfBlobUrl(slug);
+      if (isCancelled?.()) {
+        window.URL.revokeObjectURL(nextUrl);
+        return;
+      }
+      blobUrlRef.current = nextUrl;
+      setPdfBlobUrl(nextUrl);
+      setViewerNonce((n) => n + 1);
+    } catch (err) {
+      if (!isCancelled?.()) {
+        setPdfBlobError(
+          err instanceof Error
+            ? err.message
+            : "No se pudo cargar la vista previa integrada del PDF."
+        );
+      }
+    } finally {
+      if (!isCancelled?.()) {
+        setLoadingPdfBlob(false);
+      }
+    }
+  };
 
   // Autocompletado reactivo contra /api/v1/biblioteca/catalogo
   useEffect(() => {
@@ -132,6 +199,7 @@ export function LegalLibraryViewer({
       setShowSuggestions(false);
       setResolving(true);
       setResolveError(null);
+      setDownloadError(null);
       setMatches([]);
       setHasSearched(false);
       setLastSearchedQuery("");
@@ -144,6 +212,7 @@ export function LegalLibraryViewer({
         setSearchInput(data.nombre_oficial);
         setViewerNonce((n) => n + 1);
         fetchCatalogoBiblioteca("").then(setCatalogItems).catch(() => {});
+        void loadPdfBlobForSlug(data.slug, () => cancelled);
 
         const artSearch = initialBuscar.trim();
         if (artSearch) {
@@ -161,7 +230,10 @@ export function LegalLibraryViewer({
               }
             }
           } catch {
-            // Si no hay coincidencia literal, deja el PDF abierto en pág. 1
+            if (!cancelled) {
+              setHasSearched(true);
+              setLastSearchedQuery(artSearch);
+            }
           } finally {
             if (!cancelled) setSearchingArticle(false);
           }
@@ -189,6 +261,7 @@ export function LegalLibraryViewer({
     setShowSuggestions(false);
     setResolving(true);
     setResolveError(null);
+    setDownloadError(null);
     setMatches([]);
     setHasSearched(false);
     setLastSearchedQuery("");
@@ -201,8 +274,8 @@ export function LegalLibraryViewer({
       setResolvedPdf(data);
       setSearchInput(data.nombre_oficial);
       setViewerNonce((n) => n + 1);
-      // Actualizar indicadores de caché en el catálogo
       fetchCatalogoBiblioteca("").then(setCatalogItems).catch(() => {});
+      void loadPdfBlobForSlug(data.slug);
     } catch (err) {
       setResolveError(
         err instanceof Error ? err.message : "No se pudo obtener el PDF oficial."
@@ -245,8 +318,38 @@ export function LegalLibraryViewer({
     setViewerNonce((n) => n + 1);
   };
 
-  const pdfViewerUrl = resolvedPdf ? getBibliotecaPdfUrl(resolvedPdf.slug, activePage) : "";
-  const pdfDownloadUrl = resolvedPdf ? getBibliotecaPdfDownloadUrl(resolvedPdf.slug) : "";
+  const handleDownloadPdf = async () => {
+    if (!resolvedPdf || downloadingPdf) return;
+    setDownloadingPdf(true);
+    setDownloadError(null);
+    try {
+      await descargarPdfBiblioteca(
+        resolvedPdf.slug,
+        `${resolvedPdf.slug || "normativa"}.pdf`
+      );
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error ? err.message : "No se pudo descargar el PDF oficial."
+      );
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
+  const baseViewerUrl = resolvedPdf
+    ? pdfBlobUrl || getBibliotecaPdfUrl(resolvedPdf.slug)
+    : "";
+  const pdfViewerUrl = baseViewerUrl
+    ? activePage >= 1
+      ? `${baseViewerUrl}#page=${activePage}`
+      : baseViewerUrl
+    : "";
+
+  const hasPosteriorUpdates = Boolean(
+    resolvedPdf &&
+      (resolvedPdf.alerta_reforma_posterior?.existe_alerta ||
+        (resolvedPdf.reformas_posteriores && resolvedPdf.reformas_posteriores.length > 0))
+  );
 
   return (
     <div className="space-y-5">
@@ -284,7 +387,7 @@ export function LegalLibraryViewer({
                 setShowSuggestions(true);
               }}
               placeholder="Ej. COGEP, COIP, Código Civil, CONA, Tránsito, Ley Orgánica de Defensa del Consumidor..."
-              className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
+              className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
             />
 
             {showSuggestions && catalogItems.length > 0 && (
@@ -324,7 +427,7 @@ export function LegalLibraryViewer({
           <button
             type="submit"
             disabled={resolving || searchInput.trim().length < 2}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {resolving ? (
               <>
@@ -391,16 +494,15 @@ export function LegalLibraryViewer({
             </div>
           )}
 
-          {/* Alerta ámbar y Radar de Reformas Posteriores (Registro Oficial + CCE) */}
-          {(resolvedPdf.alerta_reforma_posterior?.existe_alerta ||
-            (resolvedPdf.reformas_posteriores && resolvedPdf.reformas_posteriores.length > 0)) && (
+          {/* Panel de Reformas 2025-2026 y Radar CCE/RO */}
+          {hasPosteriorUpdates && (
             <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-start gap-2">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                   <div>
                     <p className="font-semibold">
-                      Radar de Reformas Posteriores al PDF (Registro Oficial / CCE)
+                      Panel de Reformas 2025–2026 y Modulaciones Posteriores (Registro Oficial / CCE)
                     </p>
                     {resolvedPdf.alerta_reforma_posterior?.mensaje && (
                       <p className="mt-0.5 text-amber-900">
@@ -471,7 +573,7 @@ export function LegalLibraryViewer({
             </div>
           )}
 
-          {/* Encabezado de vigencia */}
+          {/* Encabezado y Semáforo de Vigencia */}
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
@@ -482,9 +584,26 @@ export function LegalLibraryViewer({
                   <h3 className="text-base font-bold text-slate-900">
                     {resolvedPdf.nombre_oficial}
                   </h3>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
-                    <CheckCircle2 className="h-3 w-3" />
-                    {resolvedPdf.estado_vigencia}
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                      hasPosteriorUpdates
+                        ? "border-amber-300 bg-amber-100 text-amber-950"
+                        : "border-emerald-200 bg-emerald-100 text-emerald-800"
+                    }`}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        hasPosteriorUpdates ? "bg-amber-500" : "bg-emerald-500"
+                      }`}
+                    />
+                    {hasPosteriorUpdates ? (
+                      "Semáforo Ámbar: Con reformas/modulaciones 2025–2026 posteriores"
+                    ) : (
+                      <>
+                        <CheckCircle2 className="h-3 w-3" />
+                        Semáforo Verde: {resolvedPdf.estado_vigencia}
+                      </>
+                    )}
                   </span>
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
@@ -522,29 +641,41 @@ export function LegalLibraryViewer({
                   type="button"
                   onClick={() => handleResolve(resolvedPdf.slug, true)}
                   disabled={resolving}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   Verificar actualización
                 </button>
-                <a
-                  href={pdfDownloadUrl}
-                  download
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                <button
+                  type="button"
+                  onClick={handleDownloadPdf}
+                  disabled={downloadingPdf}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  <Download className="h-3.5 w-3.5" />
-                  Descargar PDF
-                </a>
+                  {downloadingPdf ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  {downloadingPdf ? "Descargando PDF..." : "Descargar PDF"}
+                </button>
                 <a
                   href={pdfViewerUrl}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
                 >
-                  Abrir en nueva pestaña <ExternalLink className="h-3.5 w-3.5" />
+                  Abrir PDF en pestaña nueva <ExternalLink className="h-3.5 w-3.5" />
                 </a>
               </div>
             </div>
+
+            {downloadError && (
+              <div className="mt-3 flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
+                <span>{downloadError}</span>
+              </div>
+            )}
           </div>
 
           {/* Grid: Buscador interno (artículos y palabras) + Visor PDF embebido de pantalla amplia */}
@@ -576,7 +707,7 @@ export function LegalLibraryViewer({
                     }}
                     className={`flex-1 rounded-md px-2 py-1 transition ${
                       searchMode === tab.id
-                        ? "bg-blue-600 text-white shadow-xs"
+                        ? "bg-blue-600 text-white shadow-sm"
                         : "text-slate-600 hover:text-slate-900"
                     }`}
                   >
@@ -597,7 +728,7 @@ export function LegalLibraryViewer({
                       ? "Ej. embriaguez, despido intempestivo, alimentos..."
                       : "Ej. Art. 142, embriaguez, despido intempestivo..."
                   }
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                 />
                 <button
                   type="submit"
@@ -665,40 +796,101 @@ export function LegalLibraryViewer({
               )}
             </div>
 
-            {/* Panel derecho: Visor PDF embebido de pantalla amplia */}
+            {/* Panel derecho: Visor PDF embebido con fallback automático en móvil o bloqueo */}
             <div className="overflow-hidden rounded-2xl border border-slate-300 bg-slate-800 shadow-sm lg:col-span-8">
-              <div className="flex items-center justify-between border-b border-slate-700 bg-slate-900 px-4 py-2 text-xs text-slate-200">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-700 bg-slate-900 px-4 py-2 text-xs text-slate-200">
                 <span className="truncate font-medium">
                   {resolvedPdf.nombre_oficial} — Página {activePage} de {resolvedPdf.total_paginas}
                 </span>
-                <span className="text-[11px] text-slate-400">
-                  Proxy backend verificado
-                </span>
-              </div>
-              <object
-                key={`${resolvedPdf.slug}-${activePage}-${viewerNonce}`}
-                data={pdfViewerUrl}
-                type="application/pdf"
-                className="h-[680px] w-full bg-slate-100"
-              >
-                <iframe
-                  key={`iframe-${resolvedPdf.slug}-${activePage}-${viewerNonce}`}
-                  src={pdfViewerUrl}
-                  title={resolvedPdf.nombre_oficial}
-                  className="h-[680px] w-full border-0 bg-slate-100"
-                />
-                <div className="p-6 text-center text-xs text-slate-200">
-                  Tu navegador bloqueó la vista previa integrada del PDF.{" "}
+                <div className="flex items-center gap-3">
+                  <span className="hidden text-[11px] text-slate-400 sm:inline">
+                    Documento oficial verificado
+                  </span>
                   <a
                     href={pdfViewerUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="font-semibold text-amber-400 underline"
+                    className="inline-flex items-center gap-1 rounded bg-amber-400 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-amber-300"
                   >
-                    Abrir PDF en nueva pestaña
+                    Abrir PDF en pestaña nueva <ExternalLink className="h-3 w-3" />
                   </a>
                 </div>
-              </object>
+              </div>
+
+              {loadingPdfBlob ? (
+                <div className="flex h-[520px] flex-col items-center justify-center gap-3 bg-slate-900/95 p-6 text-center text-xs text-slate-200 sm:h-[680px]">
+                  <Loader2 className="h-6 w-6 animate-spin text-amber-400" />
+                  <p className="font-medium">Cargando documento PDF en el visor seguro...</p>
+                </div>
+              ) : pdfBlobError || isMobileEmbedBlocked ? (
+                <div className="flex min-h-[340px] flex-col items-center justify-center gap-4 bg-slate-900 p-8 text-center text-xs text-slate-200 sm:min-h-[460px]">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-400/20 text-amber-400">
+                    <FileText className="h-6 w-6" />
+                  </div>
+                  <div className="max-w-md space-y-1.5">
+                    <p className="text-sm font-bold text-white">
+                      {pdfBlobError
+                        ? "Vista previa embebida no disponible"
+                        : "Visor optimizado para navegador móvil / tablet"}
+                    </p>
+                    <p className="text-slate-300">
+                      {pdfBlobError ||
+                        "En dispositivos móviles muchos navegadores bloquean los visores PDF integrados dentro de marcos. Abre el cuerpo legal directamente en una pestaña nueva (Página " +
+                          activePage +
+                          ") o descárgalo a tu dispositivo."}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2.5">
+                    <a
+                      href={pdfViewerUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-5 py-2.5 text-xs font-bold text-slate-950 shadow-sm hover:bg-amber-300"
+                    >
+                      <ExternalLink className="h-4 w-4" />
+                      Abrir PDF en pestaña nueva
+                    </a>
+                    <button
+                      type="button"
+                      onClick={handleDownloadPdf}
+                      disabled={downloadingPdf}
+                      className="inline-flex items-center gap-2 rounded-xl border border-slate-600 bg-slate-800 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-700 disabled:opacity-50"
+                    >
+                      {downloadingPdf ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Download className="h-4 w-4" />
+                      )}
+                      {downloadingPdf ? "Descargando..." : "Descargar PDF"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <object
+                  key={`${resolvedPdf.slug}-${activePage}-${viewerNonce}`}
+                  data={pdfViewerUrl}
+                  type="application/pdf"
+                  className="h-[680px] w-full bg-slate-100"
+                >
+                  <iframe
+                    key={`iframe-${resolvedPdf.slug}-${activePage}-${viewerNonce}`}
+                    src={pdfViewerUrl}
+                    title={resolvedPdf.nombre_oficial}
+                    className="h-[680px] w-full border-0 bg-slate-100"
+                  />
+                  <div className="p-8 text-center text-xs text-slate-200">
+                    Tu navegador bloqueó la vista previa integrada del PDF.{" "}
+                    <a
+                      href={pdfViewerUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="ml-1 inline-flex items-center gap-1 rounded-lg bg-amber-400 px-3 py-1.5 font-bold text-slate-950"
+                    >
+                      Abrir PDF en pestaña nueva <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                </object>
+              )}
             </div>
           </div>
         </div>

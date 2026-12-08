@@ -35,6 +35,10 @@ async function proxyRequest(
   const headers = new Headers();
   const contentType = request.headers.get("content-type");
   if (contentType) headers.set("content-type", contentType);
+  const appPin = request.headers.get("x-app-pin");
+  if (appPin) headers.set("x-app-pin", appPin);
+  const accept = request.headers.get("accept");
+  if (accept) headers.set("accept", accept);
 
   const isIdempotent = request.method === "GET" || request.method === "HEAD";
   const bodyBuffer =
@@ -48,7 +52,7 @@ async function proxyRequest(
       method: request.method,
       headers,
       cache: "no-store",
-      signal: AbortSignal.timeout(isIdempotent ? 25000 : 95000),
+      signal: AbortSignal.timeout(isIdempotent ? 30000 : 145000),
     };
     if (bodyBuffer !== undefined) {
       init.body = bodyBuffer;
@@ -70,7 +74,7 @@ async function proxyRequest(
       if (upstream.status >= 500 && upContentType.includes("text/html")) {
         return Response.json(
           {
-            detail: `El servicio Backend en Render respondió HTTP ${upstream.status} mientras despertaba o reiniciaba (${backendBase}). Intenta recargar en unos segundos.`,
+            detail: `El servicio Backend respondió HTTP ${upstream.status} mientras despertaba o reiniciaba (${backendBase}). Intenta recargar en unos segundos.`,
           },
           { status: upstream.status }
         );
@@ -80,6 +84,8 @@ async function proxyRequest(
       if (upContentType) resHeaders.set("content-type", upContentType);
       const disposition = upstream.headers.get("content-disposition");
       if (disposition) resHeaders.set("content-disposition", disposition);
+      const cacheControl = upstream.headers.get("cache-control");
+      if (cacheControl) resHeaders.set("cache-control", cacheControl);
 
       const buffer = await upstream.arrayBuffer();
       return new Response(buffer, {

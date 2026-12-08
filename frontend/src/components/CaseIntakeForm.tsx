@@ -10,7 +10,15 @@ interface CaseIntakeFormProps {
   loading: boolean;
   initialRelato?: string;
   initialCanton?: string;
+  initialFechas?: string;
+  initialDocumentos?: string;
   draftCaseId: string | null;
+  onDraftChange?: (draft: {
+    canton: string;
+    fechas: string;
+    documentos: string;
+    relato: string;
+  }) => void;
   onEnsureDraftCaseId: (draftInfo: {
     materia_id: string;
     canton: string;
@@ -32,19 +40,47 @@ export function CaseIntakeForm({
   loading,
   initialRelato = "",
   initialCanton = "Quito",
+  initialFechas = "",
+  initialDocumentos = "",
   draftCaseId,
+  onDraftChange,
   onEnsureDraftCaseId,
   onSubmit,
 }: CaseIntakeFormProps) {
   const [relato, setRelato] = useState(initialRelato);
-  const [fechas, setFechas] = useState("");
+  const [fechas, setFechas] = useState(initialFechas);
   const [canton, setCanton] = useState(initialCanton);
-  const [documentos, setDocumentos] = useState("");
+  const [documentos, setDocumentos] = useState(initialDocumentos);
 
   useEffect(() => {
-    if (initialRelato) setRelato(initialRelato);
-    if (initialCanton) setCanton(initialCanton);
-  }, [initialRelato, initialCanton, matter.id]);
+    setRelato(initialRelato);
+  }, [initialRelato, matter.id]);
+
+  useEffect(() => {
+    setCanton(initialCanton || "Quito");
+  }, [initialCanton, matter.id]);
+
+  useEffect(() => {
+    setFechas(initialFechas);
+  }, [initialFechas, matter.id]);
+
+  useEffect(() => {
+    setDocumentos(initialDocumentos);
+  }, [initialDocumentos, matter.id]);
+
+  const emitDraftChange = (next: {
+    canton?: string;
+    fechas?: string;
+    documentos?: string;
+    relato?: string;
+  }) => {
+    onDraftChange?.({
+      canton: next.canton ?? canton,
+      fechas: next.fechas ?? fechas,
+      documentos: next.documentos ?? documentos,
+      relato: next.relato ?? relato,
+    });
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,9 +119,13 @@ export function CaseIntakeForm({
           <input
             type="text"
             value={canton}
-            onChange={(e) => setCanton(e.target.value)}
+            onChange={(e) => {
+              const val = e.target.value;
+              setCanton(val);
+              emitDraftChange({ canton: val });
+            }}
             placeholder="Ej. Quito, Guayaquil, Cuenca, Ambato..."
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
           />
         </div>
 
@@ -97,9 +137,13 @@ export function CaseIntakeForm({
           <input
             type="text"
             value={fechas}
-            onChange={(e) => setFechas(e.target.value)}
+            onChange={(e) => {
+              const val = e.target.value;
+              setFechas(val);
+              emitDraftChange({ fechas: val });
+            }}
             placeholder="Ej. 15/01/2026 notificación del acto administrativo"
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
           />
         </div>
       </div>
@@ -112,9 +156,13 @@ export function CaseIntakeForm({
         <input
           type="text"
           value={documentos}
-          onChange={(e) => setDocumentos(e.target.value)}
+          onChange={(e) => {
+            const val = e.target.value;
+            setDocumentos(val);
+            emitDraftChange({ documentos: val });
+          }}
           placeholder="Ej. Contrato, mecanizado IESS, correos electrónicos materializados, memorando..."
-          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
         />
       </div>
 
@@ -127,9 +175,13 @@ export function CaseIntakeForm({
           required
           minLength={20}
           value={relato}
-          onChange={(e) => setRelato(e.target.value)}
+          onChange={(e) => {
+            const val = e.target.value;
+            setRelato(val);
+            emitDraftChange({ relato: val });
+          }}
           placeholder="Describa los hechos cronológicamente con claridad: quién, qué ocurrió, cuándo, dónde y qué actuación pública o privada generó el conflicto..."
-          className="w-full rounded-lg border border-slate-300 p-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+          className="w-full rounded-lg border border-slate-300 bg-white p-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
         />
       </div>
 

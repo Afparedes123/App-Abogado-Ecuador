@@ -211,7 +211,7 @@ export function ConsolidatedDossierPanel({
                         value={actor.nombres_completos || ""}
                         onChange={(e) => updateActor({ nombres_completos: e.target.value })}
                         placeholder="Sin extraer"
-                        className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+                        className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                       />
                     </label>
                     <div className="grid grid-cols-2 gap-1.5">
@@ -222,7 +222,7 @@ export function ConsolidatedDossierPanel({
                           value={actor.cedula_o_ruc || ""}
                           onChange={(e) => updateActor({ cedula_o_ruc: e.target.value })}
                           placeholder="Cédula/RUC"
-                          className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+                          className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                         />
                       </label>
                       <label className="block">
@@ -232,7 +232,7 @@ export function ConsolidatedDossierPanel({
                           value={actor.estado_civil || ""}
                           onChange={(e) => updateActor({ estado_civil: e.target.value })}
                           placeholder="Estado civil"
-                          className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+                          className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                         />
                       </label>
                     </div>
@@ -243,7 +243,7 @@ export function ConsolidatedDossierPanel({
                         value={actor.direccion_domicilio || ""}
                         onChange={(e) => updateActor({ direccion_domicilio: e.target.value })}
                         placeholder="Dirección domiciliaria"
-                        className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+                        className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                       />
                     </label>
                     <div className="grid grid-cols-2 gap-1.5">
@@ -254,7 +254,7 @@ export function ConsolidatedDossierPanel({
                           value={actor.correo_electronico || ""}
                           onChange={(e) => updateActor({ correo_electronico: e.target.value })}
                           placeholder="Correo"
-                          className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+                          className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                         />
                       </label>
                       <label className="block">
@@ -264,7 +264,7 @@ export function ConsolidatedDossierPanel({
                           value={actor.profesion_ocupacion || ""}
                           onChange={(e) => updateActor({ profesion_ocupacion: e.target.value })}
                           placeholder="Profesión"
-                          className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+                          className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                         />
                       </label>
                     </div>
@@ -288,7 +288,7 @@ export function ConsolidatedDossierPanel({
                         value={demandado.nombres_completos || ""}
                         onChange={(e) => updateDemandado({ nombres_completos: e.target.value })}
                         placeholder="Sin extraer"
-                        className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+                        className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                       />
                     </label>
                     <div className="grid grid-cols-2 gap-1.5">
@@ -299,7 +299,7 @@ export function ConsolidatedDossierPanel({
                           value={demandado.cedula_o_ruc || ""}
                           onChange={(e) => updateDemandado({ cedula_o_ruc: e.target.value })}
                           placeholder="Cédula/RUC"
-                          className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+                          className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                         />
                       </label>
                       <label className="block">
@@ -309,7 +309,7 @@ export function ConsolidatedDossierPanel({
                           value={demandado.representante_legal || ""}
                           onChange={(e) => updateDemandado({ representante_legal: e.target.value })}
                           placeholder="Si aplica"
-                          className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+                          className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                         />
                       </label>
                     </div>
@@ -329,7 +329,7 @@ export function ConsolidatedDossierPanel({
                           })
                         }
                         placeholder="Dirección de citación"
-                        className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+                        className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                       />
                     </label>
                     <label className="block">
@@ -339,7 +339,7 @@ export function ConsolidatedDossierPanel({
                         value={demandado.correo_electronico || ""}
                         onChange={(e) => updateDemandado({ correo_electronico: e.target.value })}
                         placeholder="Correo de la contraparte"
-                        className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+                        className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                       />
                     </label>
                   </div>
@@ -362,7 +362,7 @@ export function ConsolidatedDossierPanel({
                         value={proceso.numero_proceso_satje || ""}
                         onChange={(e) => updateProceso({ numero_proceso_satje: e.target.value })}
                         placeholder="Ej. 17203-2026-00123"
-                        className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+                        className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                       />
                     </label>
                     <div className="grid grid-cols-2 gap-1.5">
@@ -373,7 +373,7 @@ export function ConsolidatedDossierPanel({
                           value={proceso.numero_ndd_fiscalia || ""}
                           onChange={(e) => updateProceso({ numero_ndd_fiscalia: e.target.value })}
                           placeholder="Noticia del delito"
-                          className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+                          className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                         />
                       </label>
                       <label className="block">
@@ -383,7 +383,7 @@ export function ConsolidatedDossierPanel({
                           value={proceso.numero_boleta_o_acto || ""}
                           onChange={(e) => updateProceso({ numero_boleta_o_acto: e.target.value })}
                           placeholder="N.° Boleta/Resolución"
-                          className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+                          className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                         />
                       </label>
                     </div>
@@ -396,7 +396,7 @@ export function ConsolidatedDossierPanel({
                           updateProceso({ unidad_judicial_o_fiscalia: e.target.value })
                         }
                         placeholder="Unidad Judicial / Fiscalía competente"
-                        className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+                        className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                       />
                     </label>
                     <div className="grid grid-cols-2 gap-1.5">
@@ -407,7 +407,7 @@ export function ConsolidatedDossierPanel({
                           value={proceso.cuantia_estimada || ""}
                           onChange={(e) => updateProceso({ cuantia_estimada: e.target.value })}
                           placeholder="$ USD o Indeterminada"
-                          className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+                          className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                         />
                       </label>
                       <label className="block">
@@ -417,7 +417,7 @@ export function ConsolidatedDossierPanel({
                           value={proceso.canton || ""}
                           onChange={(e) => updateProceso({ canton: e.target.value })}
                           placeholder="Cantón"
-                          className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+                          className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                         />
                       </label>
                     </div>

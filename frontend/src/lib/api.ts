@@ -19,6 +19,54 @@ export interface HechoRelevante {
   relevancia_juridica: string;
 }
 
+export interface ConflictoViaAnalisis {
+  existe_conflicto_o_riesgo: boolean;
+  via_seleccionada_es_idonea: boolean;
+  via_correcta_recomendada: string;
+  riesgo_inadmision_o_improcedencia: string;
+}
+
+export type EstadoOportunidadPlazo =
+  | "EN_TERMINO"
+  | "ALERTA_PROXIMO_A_VENCER"
+  | "CRITICO_INMINENTE"
+  | "POSIBLEMENTE_CADUCADO_O_PRESCRITO"
+  | "SIN_CADUCIDAD_CONSTITUCIONAL"
+  | "INDETERMINADO_SIN_FECHA";
+
+export interface ComputoPlazoProcesal {
+  fecha_referencia_actual: string;
+  fecha_hecho_o_notificacion_detectada: string;
+  dias_transcurridos: number | null;
+  plazo_o_termino_legal_aplicable: string;
+  estado_oportunidad: EstadoOportunidadPlazo;
+  detalle_calculo_y_advertencia: string;
+}
+
+export interface LitisconsorcioAnalisis {
+  requiere_integracion_litisconsorcio: boolean;
+  debe_contar_con_pge: boolean;
+  terceros_obligatorios: string[];
+  riesgo_nulidad_procesal: string;
+}
+
+export interface ProcedibilidadAnalisis {
+  existe_prejudicialidad_penal_civil: boolean;
+  requiere_agotamiento_via_administrativa: boolean;
+  mediacion_obligatoria_o_recomendada: string;
+  requisitos_previos_obligatorios: string[];
+  detalle_procedibilidad: string;
+}
+
+export interface AuditoriaTrampasProcesales {
+  conflicto_vias_y_subsidiariedad: ConflictoViaAnalisis;
+  computo_caducidad_prescripcion: ComputoPlazoProcesal;
+  litisconsorcio_y_terceros_obligatorios: LitisconsorcioAnalisis;
+  procedibilidad_y_prejudicialidad: ProcedibilidadAnalisis;
+  nivel_alerta_trampas: "BAJO" | "MEDIO" | "ALTO" | "CRITICO";
+  resumen_ejecutivo_trampas: string;
+}
+
 export interface DiagnosisPayload {
   hechos_relevantes: HechoRelevante[];
   problema_juridico_principal: string;
@@ -30,6 +78,10 @@ export interface DiagnosisPayload {
   materia_corresponde: boolean;
   materia_sugerida_id: string | null;
   justificacion_materia: string;
+  articulos_clave?: string[];
+  terminos_busqueda_normativa?: string[];
+  terminos_busqueda_jurisprudencia?: string[];
+  auditoria_trampas_procesales?: AuditoriaTrampasProcesales | null;
 }
 
 export interface DiagnosisResponse {
@@ -40,6 +92,8 @@ export interface DiagnosisResponse {
   diagnostico: DiagnosisPayload;
   problema_juridico_actual: string;
   provider_mode: string;
+  model_used?: string;
+  auditoria_trampas_procesales?: AuditoriaTrampasProcesales | null;
 }
 
 export interface NormativaVerificada {
@@ -109,6 +163,33 @@ export interface VerifiedLegalResearchBundle {
   resumen_busqueda_cascada?: CascadingSearchMetadata | null;
 }
 
+export interface AntinomiaYColisionAnalisis {
+  aplica_resolucion_antinomias: boolean;
+  normas_o_derechos_en_colision: string;
+  criterio_art_425_cre: string;
+  principio_interpretativo_aplicable: string;
+  conclusion_aplicativa: string;
+}
+
+export interface PlanEstrategicoAlternativo {
+  plan_a_estrategia_principal: string;
+  plan_b_estrategia_subsidiaria: string;
+  supuesto_de_activacion_plan_b: string;
+}
+
+export interface GuionTacticoAudiencia {
+  tipo_audiencia: string;
+  puntos_alegato_apertura: string[];
+  preguntas_clave_contrainterrogatorio: string[];
+  puntos_alegato_cierre: string[];
+}
+
+export interface VulnerabilidadYBlindaje {
+  ataque_probable_contraparte_o_juez: string;
+  gravedad: "ALTA" | "MEDIA";
+  como_blindarse_desde_ahora: string;
+}
+
 export interface StrategyResponse {
   case_id: string;
   materia_id: string;
@@ -157,6 +238,10 @@ export interface StrategyResponse {
       neutralizacion_precedentes_adversos: string[];
       reconvencion_o_salidas_alternativas: string;
     } | null;
+    resolucion_antinomias?: AntinomiaYColisionAnalisis | null;
+    estrategia_dual_planes?: PlanEstrategicoAlternativo | null;
+    estrategia_audiencia?: GuionTacticoAudiencia | null;
+    vulnerabilidades_y_blindaje?: VulnerabilidadYBlindaje[];
   };
   compliance_report: {
     cumple_ecuador_exclusivo: boolean;
@@ -165,6 +250,10 @@ export interface StrategyResponse {
     normas_extranjeras_bloqueadas: string[];
     sentencias_no_verificadas_bloqueadas: string[];
     violaciones_regimen_procesal?: string[];
+    sentencias_citadas_verificadas?: string[];
+    reformas_y_modulaciones_vigentes_aplicadas?: string[];
+    placeholders_evitados_por_dossier?: string[];
+    alertas_coherencia?: string[];
   };
   refinamientos?: RefinementItem[];
   telemetria: {
@@ -176,6 +265,10 @@ export interface StrategyResponse {
     provider_mode: string;
     model_used?: string;
   };
+  resolucion_antinomias?: AntinomiaYColisionAnalisis | null;
+  estrategia_dual_planes?: PlanEstrategicoAlternativo | null;
+  estrategia_audiencia?: GuionTacticoAudiencia | null;
+  vulnerabilidades_y_blindaje?: VulnerabilidadYBlindaje[];
 }
 
 export type TipoConsultaRefinamiento =
@@ -229,6 +322,126 @@ export interface RefinementResponse {
 }
 
 const CASE_SNAPSHOT_STORAGE_KEY = "app_abogado_case_snapshots_v1";
+const ACTIVE_WORKSPACE_STORAGE_KEY = "app_abogado_active_workspace_v1";
+const QUICK_CONSULT_STORAGE_KEY = "app_abogado_quick_consult_v1";
+const APP_PIN_STORAGE_KEY = "app_abogado_access_pin_v1";
+
+type AccessPinPromptHandler = (reason?: string) => Promise<string | null>;
+let accessPinPromptHandler: AccessPinPromptHandler | null = null;
+let pendingPinRequest: Promise<string | null> | null = null;
+
+export function registerAccessPinHandler(
+  handler: AccessPinPromptHandler
+): () => void {
+  accessPinPromptHandler = handler;
+  return () => {
+    if (accessPinPromptHandler === handler) {
+      accessPinPromptHandler = null;
+    }
+  };
+}
+
+export function getStoredAccessPin(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return window.sessionStorage.getItem(APP_PIN_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setStoredAccessPin(pin: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    const clean = pin.trim();
+    if (clean) {
+      window.sessionStorage.setItem(APP_PIN_STORAGE_KEY, clean);
+    } else {
+      window.sessionStorage.removeItem(APP_PIN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignorar errores de almacenamiento de sesión
+  }
+}
+
+export function clearStoredAccessPin(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(APP_PIN_STORAGE_KEY);
+  } catch {
+    // Ignorar errores de almacenamiento de sesión
+  }
+}
+
+async function requestAccessPinInteractive(reason?: string): Promise<string | null> {
+  if (!accessPinPromptHandler) return null;
+  if (!pendingPinRequest) {
+    pendingPinRequest = accessPinPromptHandler(reason).finally(() => {
+      pendingPinRequest = null;
+    });
+  }
+  return pendingPinRequest;
+}
+
+export async function apiFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit
+): Promise<Response> {
+  const buildHeaders = (pinValue: string): Headers => {
+    const headers = new Headers(init?.headers || undefined);
+    if (pinValue) {
+      headers.set("X-App-Pin", pinValue);
+    }
+    return headers;
+  };
+
+  let currentPin = getStoredAccessPin();
+  let res = await fetch(input, {
+    ...init,
+    headers: buildHeaders(currentPin),
+  });
+  if (res.status !== 401) return res;
+
+  // Si otra petición concurrente ya obtuvo un nuevo PIN, reintentar antes de abrir modal
+  const updatedPin = getStoredAccessPin();
+  if (updatedPin && updatedPin !== currentPin) {
+    currentPin = updatedPin;
+    res = await fetch(input, {
+      ...init,
+      headers: buildHeaders(currentPin),
+    });
+    if (res.status !== 401) return res;
+  }
+
+  let reason =
+    "Esta plataforma está protegida. Ingresa el PIN de acceso autorizado para continuar.";
+  if (currentPin) {
+    clearStoredAccessPin();
+    reason =
+      "El PIN guardado ya no es válido. Ingresa nuevamente el PIN de acceso autorizado.";
+  }
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const entered = await requestAccessPinInteractive(reason);
+    if (!entered) {
+      return res;
+    }
+    setStoredAccessPin(entered);
+    currentPin = entered;
+    res = await fetch(input, {
+      ...init,
+      headers: buildHeaders(currentPin),
+    });
+    if (res.status !== 401) {
+      return res;
+    }
+    clearStoredAccessPin();
+    reason =
+      "El PIN ingresado es incorrecto. Verifica la clave de acceso e intenta nuevamente.";
+  }
+
+  return res;
+}
 
 export interface CaseSessionSnapshot {
   case_id: string;
@@ -247,9 +460,94 @@ export interface CaseSessionSnapshot {
   } | null;
   refinamientos?: RefinementItem[];
   telemetria?: StrategyResponse["telemetria"] | null;
+  updated_at?: string;
+}
+
+export interface CaseDetailResponse {
+  case_id: string;
+  materia_id: string;
+  canton: string;
+  relato_original: string;
+  fechas_clave: string;
+  documentos_disponibles: string;
+  problema_juridico_actual: string;
+  postura: string;
+  diagnostico: DiagnosisPayload;
+  investigacion?: StrategyResponse["investigacion"] | null;
+  estrategia?: {
+    estrategia: StrategyResponse["estrategia"];
+    compliance_report: StrategyResponse["compliance_report"];
+  } | null;
+  refinamientos?: RefinementItem[];
+  telemetria?: StrategyResponse["telemetria"] | null;
+}
+
+export interface ActiveWorkspaceState {
+  activeCaseId: string | null;
+  draftCaseId: string | null;
+  materiaId: string;
+  canton: string;
+  fechas: string;
+  documentos: string;
+  relato: string;
+  updatedAt: string;
+}
+
+export function saveActiveWorkspaceState(
+  state: Omit<ActiveWorkspaceState, "updatedAt">
+): void {
+  if (typeof window === "undefined") return;
+  const payload: ActiveWorkspaceState = {
+    ...state,
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    window.localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    try {
+      window.sessionStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignorar cuota excedida
+    }
+  }
+}
+
+export function loadActiveWorkspaceState(): ActiveWorkspaceState | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw =
+      window.localStorage.getItem(ACTIVE_WORKSPACE_STORAGE_KEY) ||
+      window.sessionStorage.getItem(ACTIVE_WORKSPACE_STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as ActiveWorkspaceState;
+  } catch {
+    return null;
+  }
+}
+
+export function clearActiveWorkspaceState(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(ACTIVE_WORKSPACE_STORAGE_KEY);
+    window.sessionStorage.removeItem(ACTIVE_WORKSPACE_STORAGE_KEY);
+  } catch {
+    // Ignorar errores de almacenamiento
+  }
 }
 
 const memoryCaseSnapshots = new Map<string, CaseSessionSnapshot>();
+
+function readSnapshotMap(): Record<string, CaseSessionSnapshot> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw =
+      window.localStorage.getItem(CASE_SNAPSHOT_STORAGE_KEY) ||
+      window.sessionStorage.getItem(CASE_SNAPSHOT_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, CaseSessionSnapshot>) : {};
+  } catch {
+    return {};
+  }
+}
 
 export function saveCaseSnapshot(snapshot: CaseSessionSnapshot): void {
   if (!snapshot.case_id) return;
@@ -257,16 +555,32 @@ export function saveCaseSnapshot(snapshot: CaseSessionSnapshot): void {
   const merged: CaseSessionSnapshot = {
     ...existing,
     ...snapshot,
+    updated_at: new Date().toISOString(),
   };
   memoryCaseSnapshots.set(snapshot.case_id, merged);
   if (typeof window !== "undefined") {
+    const mapObj = readSnapshotMap();
+    mapObj[snapshot.case_id] = merged;
+    const entries = Object.entries(mapObj);
+    const trimmed =
+      entries.length > 10
+        ? Object.fromEntries(
+            entries
+              .sort((a, b) =>
+                String(b[1]?.updated_at || "").localeCompare(String(a[1]?.updated_at || ""))
+              )
+              .slice(0, 10)
+          )
+        : mapObj;
+    const serialized = JSON.stringify(trimmed);
     try {
-      const raw = window.sessionStorage.getItem(CASE_SNAPSHOT_STORAGE_KEY);
-      const mapObj = raw ? (JSON.parse(raw) as Record<string, CaseSessionSnapshot>) : {};
-      mapObj[snapshot.case_id] = merged;
-      window.sessionStorage.setItem(CASE_SNAPSHOT_STORAGE_KEY, JSON.stringify(mapObj));
+      window.localStorage.setItem(CASE_SNAPSHOT_STORAGE_KEY, serialized);
     } catch {
-      // Ignorar cuota de sessionStorage
+      try {
+        window.sessionStorage.setItem(CASE_SNAPSHOT_STORAGE_KEY, serialized);
+      } catch {
+        // Ignorar cuota de almacenamiento
+      }
     }
   }
 }
@@ -275,17 +589,10 @@ export function getCaseSnapshot(caseId: string): CaseSessionSnapshot | null {
   const fromMem = memoryCaseSnapshots.get(caseId);
   if (fromMem) return fromMem;
   if (typeof window !== "undefined") {
-    try {
-      const raw = window.sessionStorage.getItem(CASE_SNAPSHOT_STORAGE_KEY);
-      if (raw) {
-        const mapObj = JSON.parse(raw) as Record<string, CaseSessionSnapshot>;
-        if (mapObj[caseId]) {
-          memoryCaseSnapshots.set(caseId, mapObj[caseId]);
-          return mapObj[caseId];
-        }
-      }
-    } catch {
-      // Ignorar errores de parseo
+    const mapObj = readSnapshotMap();
+    if (mapObj[caseId]) {
+      memoryCaseSnapshots.set(caseId, mapObj[caseId]);
+      return mapObj[caseId];
     }
   }
   return null;
@@ -295,7 +602,7 @@ async function rehidratarCasoSiFalta(caseId: string): Promise<boolean> {
   const snapshot = getCaseSnapshot(caseId);
   if (!snapshot) return false;
   try {
-    const res = await fetch(`${API_BASE}/api/v1/casos/rehidratar`, {
+    const res = await apiFetch(`${API_BASE}/api/v1/casos/rehidratar`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(snapshot),
@@ -325,7 +632,7 @@ async function fetchWithWakeupRetry(url: string, attempts: number = 3): Promise<
   let lastError: unknown = null;
   for (let i = 0; i < attempts; i++) {
     try {
-      const res = await fetch(url, { cache: "no-store" });
+      const res = await apiFetch(url, { cache: "no-store" });
       if ((res.status === 502 || res.status === 503 || res.status === 504) && i < attempts - 1) {
         await new Promise((r) => setTimeout(r, delays[i] || 3000));
         continue;
@@ -353,6 +660,19 @@ export async function fetchMaterias(): Promise<LegalMatter[]> {
   return res.json();
 }
 
+export async function obtenerCaso(caseId: string): Promise<CaseDetailResponse> {
+  const res = await fetchWithCaseRehydrate(caseId, () =>
+    apiFetch(`${API_BASE}/api/v1/casos/${encodeURIComponent(caseId)}`, {
+      cache: "no-store",
+    })
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `No se pudo recuperar el caso (HTTP ${res.status}).`);
+  }
+  return res.json();
+}
+
 export async function crearCasoBorrador(payload: {
   materia_id: string;
   canton?: string;
@@ -360,7 +680,7 @@ export async function crearCasoBorrador(payload: {
   fechas_clave?: string;
   documentos_disponibles?: string;
 }): Promise<{ case_id: string; materia_id: string; canton: string }> {
-  const res = await fetch(`${API_BASE}/api/v1/casos/borrador`, {
+  const res = await apiFetch(`${API_BASE}/api/v1/casos/borrador`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -391,9 +711,9 @@ export async function diagnosticarCaso(payload: {
   case_id?: string;
 }): Promise<DiagnosisResponse> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 90000);
+  const timer = setTimeout(() => controller.abort(), 120000);
   try {
-    const res = await fetch(`${API_BASE}/api/v1/casos/diagnosticar`, {
+    const res = await apiFetch(`${API_BASE}/api/v1/casos/diagnosticar`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -408,7 +728,7 @@ export async function diagnosticarCaso(payload: {
     return res.json();
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
-      throw new Error("Tiempo de espera agotado (90s) al ejecutar el diagnóstico.");
+      throw new Error("Tiempo de espera agotado (120s) al ejecutar el diagnóstico.");
     }
     throw err;
   } finally {
@@ -421,7 +741,7 @@ export async function actualizarProblemaJuridico(
   problemaJuridicoEditado: string
 ): Promise<{ case_id: string; problema_juridico_actual: string }> {
   const res = await fetchWithCaseRehydrate(caseId, () =>
-    fetch(`${API_BASE}/api/v1/casos/${caseId}/problema`, {
+    apiFetch(`${API_BASE}/api/v1/casos/${caseId}/problema`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ problema_juridico_editado: problemaJuridicoEditado }),
@@ -437,10 +757,10 @@ export async function construirEstrategia(
   problemaConfirmado?: string
 ): Promise<StrategyResponse> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 95000);
+  const timer = setTimeout(() => controller.abort(), 140000);
   try {
     const res = await fetchWithCaseRehydrate(caseId, () =>
-      fetch(`${API_BASE}/api/v1/casos/${caseId}/estrategia`, {
+      apiFetch(`${API_BASE}/api/v1/casos/${caseId}/estrategia`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -462,7 +782,7 @@ export async function construirEstrategia(
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
       throw new Error(
-        "Tiempo de espera agotado (95s) al construir la estrategia. Intenta nuevamente."
+        "Tiempo de espera agotado (140s) al construir la estrategia. Intenta nuevamente."
       );
     }
     throw err;
@@ -480,7 +800,7 @@ export async function preguntarYRefinarCaso(
   }
 ): Promise<RefinementResponse> {
   const res = await fetchWithCaseRehydrate(caseId, () =>
-    fetch(`${API_BASE}/api/v1/casos/${caseId}/preguntar`, {
+    apiFetch(`${API_BASE}/api/v1/casos/${caseId}/preguntar`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -649,7 +969,7 @@ export interface DocumentUploadResponse {
 
 export async function fetchDocumentosCaso(caseId: string): Promise<DossierListResponse> {
   const res = await fetchWithCaseRehydrate(caseId, () =>
-    fetch(`${API_BASE}/api/v1/casos/${caseId}/documentos`, {
+    apiFetch(`${API_BASE}/api/v1/casos/${caseId}/documentos`, {
       cache: "no-store",
     })
   );
@@ -661,7 +981,7 @@ export async function fetchDossierConsolidado(
   caseId: string
 ): Promise<ConsolidatedDossierData> {
   const res = await fetchWithCaseRehydrate(caseId, () =>
-    fetch(`${API_BASE}/api/v1/casos/${caseId}/dossier-consolidado`, {
+    apiFetch(`${API_BASE}/api/v1/casos/${caseId}/dossier-consolidado`, {
       cache: "no-store",
     })
   );
@@ -674,7 +994,7 @@ export async function actualizarDossierConsolidado(
   payload: ConsolidatedDossierData
 ): Promise<ConsolidatedDossierData> {
   const res = await fetchWithCaseRehydrate(caseId, () =>
-    fetch(`${API_BASE}/api/v1/casos/${caseId}/dossier-consolidado`, {
+    apiFetch(`${API_BASE}/api/v1/casos/${caseId}/dossier-consolidado`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -703,10 +1023,10 @@ export async function subirDocumentoCaso(
   };
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 90000);
+  const timer = setTimeout(() => controller.abort(), 120000);
   try {
     const res = await fetchWithCaseRehydrate(caseId, () =>
-      fetch(`${API_BASE}/api/v1/casos/${caseId}/documentos`, {
+      apiFetch(`${API_BASE}/api/v1/casos/${caseId}/documentos`, {
         method: "POST",
         body: buildForm(),
         signal: controller.signal,
@@ -720,7 +1040,7 @@ export async function subirDocumentoCaso(
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
       throw new Error(
-        "Tiempo de espera agotado (90s) procesando el archivo. Verifica que el Backend esté despierto o intenta con un PDF digital / archivo más pequeño."
+        "Tiempo de espera agotado (120s) procesando el archivo. Verifica que el Backend esté despierto o intenta con un PDF digital / archivo más pequeño."
       );
     }
     throw err;
@@ -738,7 +1058,7 @@ export async function eliminarDocumentoCaso(
   dossier_consolidado?: ConsolidatedDossierData | null;
 }> {
   const res = await fetchWithCaseRehydrate(caseId, () =>
-    fetch(`${API_BASE}/api/v1/casos/${caseId}/documentos/${docId}`, {
+    apiFetch(`${API_BASE}/api/v1/casos/${caseId}/documentos/${docId}`, {
       method: "DELETE",
     })
   );
@@ -750,7 +1070,7 @@ export async function recalcularCruceCaso(
   caseId: string
 ): Promise<DossierCrossExamination> {
   const res = await fetchWithCaseRehydrate(caseId, () =>
-    fetch(`${API_BASE}/api/v1/casos/${caseId}/documentos/cruce`, {
+    apiFetch(`${API_BASE}/api/v1/casos/${caseId}/documentos/cruce`, {
       method: "POST",
     })
   );
@@ -765,7 +1085,7 @@ export async function rediagnosticarConDocumentos(
   caseId: string
 ): Promise<DiagnosisResponse> {
   const res = await fetchWithCaseRehydrate(caseId, () =>
-    fetch(`${API_BASE}/api/v1/casos/${caseId}/rediagnosticar`, {
+    apiFetch(`${API_BASE}/api/v1/casos/${caseId}/rediagnosticar`, {
       method: "POST",
     })
   );
@@ -812,9 +1132,44 @@ export interface PleadingOut {
   contenido_markdown: string;
   placeholders_pendientes: string[];
   compliance_report: Record<string, unknown>;
+  vulnerabilidades_y_blindaje?: VulnerabilidadYBlindaje[];
+  auto_correcciones_abogado_diablo?: string[];
   model_used: string;
   created_at: string;
   updated_at: string;
+}
+
+function extractFilenameFromDisposition(
+  disposition: string | null,
+  fallback: string
+): string {
+  if (!disposition) return fallback;
+  const utf8Match = disposition.match(/filename\*=UTF-8''([^;\n]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      const decoded = decodeURIComponent(utf8Match[1].trim().replace(/['"]/g, ""));
+      if (decoded) return decoded;
+    } catch {
+      // Continuar con filename estándar
+    }
+  }
+  const plainMatch = disposition.match(/filename="?([^";\n]+)"?/i);
+  if (plainMatch?.[1]) {
+    const clean = plainMatch[1].trim();
+    if (clean) return clean;
+  }
+  return fallback;
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => window.URL.revokeObjectURL(url), 2000);
 }
 
 export async function fetchTiposEscrito(
@@ -823,7 +1178,7 @@ export async function fetchTiposEscrito(
 ): Promise<PleadingTypeInfo[]> {
   const qs = new URLSearchParams({ materia_id: materiaId });
   if (postura) qs.set("postura", postura);
-  const res = await fetch(`${API_BASE}/api/v1/escritos/tipos?${qs.toString()}`, {
+  const res = await apiFetch(`${API_BASE}/api/v1/escritos/tipos?${qs.toString()}`, {
     cache: "no-store",
   });
   if (!res.ok) throw new Error("No se pudieron cargar los tipos de escrito compatibles.");
@@ -832,7 +1187,7 @@ export async function fetchTiposEscrito(
 
 export async function fetchEscritosCaso(caseId: string): Promise<PleadingOut[]> {
   const res = await fetchWithCaseRehydrate(caseId, () =>
-    fetch(`${API_BASE}/api/v1/casos/${caseId}/escritos`, {
+    apiFetch(`${API_BASE}/api/v1/casos/${caseId}/escritos`, {
       cache: "no-store",
     })
   );
@@ -849,10 +1204,10 @@ export async function generarEscritoProcesal(
   }
 ): Promise<PleadingOut> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 85000);
+  const timer = setTimeout(() => controller.abort(), 120000);
   try {
     const res = await fetchWithCaseRehydrate(caseId, () =>
-      fetch(`${API_BASE}/api/v1/casos/${caseId}/escritos/generar`, {
+      apiFetch(`${API_BASE}/api/v1/casos/${caseId}/escritos/generar`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -868,7 +1223,7 @@ export async function generarEscritoProcesal(
     return res.json();
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
-      throw new Error("Tiempo de espera agotado (85s) redactando el escrito. Intenta nuevamente.");
+      throw new Error("Tiempo de espera agotado (120s) redactando el escrito. Intenta nuevamente.");
     }
     throw err;
   } finally {
@@ -882,7 +1237,7 @@ export async function actualizarEscritoProcesal(
   payload: { titulo?: string; contenido_markdown: string }
 ): Promise<PleadingOut> {
   const res = await fetchWithCaseRehydrate(caseId, () =>
-    fetch(`${API_BASE}/api/v1/casos/${caseId}/escritos/${escritoId}`, {
+    apiFetch(`${API_BASE}/api/v1/casos/${caseId}/escritos/${escritoId}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -900,40 +1255,40 @@ export async function exportarEscritoDocx(
   escritoId: string
 ): Promise<void> {
   const res = await fetchWithCaseRehydrate(caseId, () =>
-    fetch(`${API_BASE}/api/v1/casos/${caseId}/escritos/${escritoId}/exportar-docx`)
+    apiFetch(`${API_BASE}/api/v1/casos/${caseId}/escritos/${escritoId}/exportar-docx`)
   );
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || `No se pudo exportar el escrito a Word (HTTP ${res.status}).`);
   }
   const blob = await res.blob();
-  const url = window.URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `escrito_${escritoId.slice(0, 8)}.docx`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => window.URL.revokeObjectURL(url), 1500);
+  if (!blob || blob.size === 0) {
+    throw new Error("El archivo Word generado está vacío. Intenta nuevamente.");
+  }
+  const filename = extractFilenameFromDisposition(
+    res.headers.get("content-disposition"),
+    `escrito_${escritoId.slice(0, 8)}.docx`
+  );
+  triggerBlobDownload(blob, filename);
 }
 
 export async function exportarDocx(caseId: string): Promise<void> {
   const res = await fetchWithCaseRehydrate(caseId, () =>
-    fetch(`${API_BASE}/api/v1/casos/${caseId}/exportar-docx`)
+    apiFetch(`${API_BASE}/api/v1/casos/${caseId}/exportar-docx`)
   );
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || `No se pudo exportar el documento Word (HTTP ${res.status}).`);
   }
   const blob = await res.blob();
-  const url = window.URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `dictamen_estrategico_${caseId.slice(0, 8)}.docx`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => window.URL.revokeObjectURL(url), 1500);
+  if (!blob || blob.size === 0) {
+    throw new Error("El dictamen Word generado está vacío. Intenta nuevamente.");
+  }
+  const filename = extractFilenameFromDisposition(
+    res.headers.get("content-disposition"),
+    `dictamen_estrategico_${caseId.slice(0, 8)}.docx`
+  );
+  triggerBlobDownload(blob, filename);
 }
 
 // ==========================================
@@ -1016,6 +1371,43 @@ export function getBibliotecaPdfDownloadUrl(slug: string): string {
   return `${API_BASE}/api/v1/biblioteca/pdf/${encodeURIComponent(slug)}/descargar`;
 }
 
+export async function fetchBibliotecaPdfBlobUrl(slug: string): Promise<string> {
+  const res = await apiFetch(getBibliotecaPdfUrl(slug), { cache: "no-store" });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(
+      err.detail || `No se pudo cargar el documento PDF oficial (HTTP ${res.status}).`
+    );
+  }
+  const blob = await res.blob();
+  if (!blob || blob.size === 0) {
+    throw new Error("El PDF recibido del servidor está vacío.");
+  }
+  return window.URL.createObjectURL(blob);
+}
+
+export async function descargarPdfBiblioteca(
+  slug: string,
+  fallbackFilename?: string
+): Promise<void> {
+  const res = await apiFetch(getBibliotecaPdfDownloadUrl(slug), { cache: "no-store" });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(
+      err.detail || `No se pudo descargar el PDF oficial (HTTP ${res.status}).`
+    );
+  }
+  const blob = await res.blob();
+  if (!blob || blob.size === 0) {
+    throw new Error("El archivo PDF recibido está vacío.");
+  }
+  const filename = extractFilenameFromDisposition(
+    res.headers.get("content-disposition"),
+    fallbackFilename || `${slug}.pdf`
+  );
+  triggerBlobDownload(blob, filename);
+}
+
 export async function fetchCatalogoBiblioteca(
   q: string = ""
 ): Promise<LegalCodeCatalogItem[]> {
@@ -1034,7 +1426,7 @@ export async function resolverPdfBiblioteca(
   query: string,
   forceRefresh: boolean = false
 ): Promise<ResolveLibraryPdfResponse> {
-  const res = await fetch(`${API_BASE}/api/v1/biblioteca/resolver`, {
+  const res = await apiFetch(`${API_BASE}/api/v1/biblioteca/resolver`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ query, force_refresh: forceRefresh }),
@@ -1054,7 +1446,7 @@ export async function buscarEnPdfBiblioteca(
   modo?: "auto" | "articulo" | "palabra"
 ): Promise<PdfSearchResponse> {
   const modeParam = modo && modo !== "auto" ? `&modo=${encodeURIComponent(modo)}` : "";
-  const res = await fetch(
+  const res = await apiFetch(
     `${API_BASE}/api/v1/biblioteca/pdf/${encodeURIComponent(slug)}/buscar?q=${encodeURIComponent(query)}${modeParam}`,
     { cache: "no-store" }
   );
@@ -1136,10 +1528,35 @@ export interface QuickConsultHistoryItem {
   created_at: string;
 }
 
+export interface StoredQuickConsultState {
+  pregunta: string;
+  materiaOpcional: string;
+  activeResult: QuickConsultResponse | null;
+}
+
+export function saveQuickConsultState(state: StoredQuickConsultState): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(QUICK_CONSULT_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignorar cuota de almacenamiento
+  }
+}
+
+export function loadQuickConsultState(): StoredQuickConsultState | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(QUICK_CONSULT_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as StoredQuickConsultState) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function ejecutarConsultaRapida(
   payload: QuickConsultRequest
 ): Promise<QuickConsultResponse> {
-  const res = await fetch(`${API_BASE}/api/v1/consultas-rapidas`, {
+  const res = await apiFetch(`${API_BASE}/api/v1/consultas-rapidas`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -1157,7 +1574,7 @@ export async function fetchHistorialConsultasRapidas(
 ): Promise<QuickConsultHistoryItem[]> {
   const params = new URLSearchParams({ limit: String(limit) });
   if (q.trim()) params.set("q", q.trim());
-  const res = await fetch(`${API_BASE}/api/v1/consultas-rapidas?${params.toString()}`, {
+  const res = await apiFetch(`${API_BASE}/api/v1/consultas-rapidas?${params.toString()}`, {
     cache: "no-store",
   });
   if (!res.ok) {
@@ -1169,7 +1586,7 @@ export async function fetchHistorialConsultasRapidas(
 export async function fetchConsultaRapidaDetalle(
   consultId: string
 ): Promise<QuickConsultResponse> {
-  const res = await fetch(
+  const res = await apiFetch(
     `${API_BASE}/api/v1/consultas-rapidas/${encodeURIComponent(consultId)}`,
     { cache: "no-store" }
   );
@@ -1180,7 +1597,7 @@ export async function fetchConsultaRapidaDetalle(
 }
 
 export async function eliminarConsultaRapida(consultId: string): Promise<void> {
-  const res = await fetch(
+  const res = await apiFetch(
     `${API_BASE}/api/v1/consultas-rapidas/${encodeURIComponent(consultId)}`,
     { method: "DELETE" }
   );

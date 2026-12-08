@@ -3,14 +3,20 @@
 import { useState } from "react";
 import {
   AlertCircle,
+  AlertTriangle,
   Check,
   Copy,
   Download,
   ExternalLink,
   FileCheck2,
   Gavel,
+  GitBranch,
+  Loader2,
+  Mic,
   Scale,
+  ShieldAlert,
   ShieldCheck,
+  Swords,
 } from "lucide-react";
 import { exportarDocx, type RefinementItem, type StrategyResponse } from "@/lib/api";
 import { CaseRefinementChat } from "@/components/CaseRefinementChat";
@@ -65,6 +71,205 @@ export function StrategyViewer({
     }
   };
 
+  const resolucionAntinomias =
+    result.resolucion_antinomias || result.estrategia.resolucion_antinomias || null;
+  const estrategiaDual =
+    result.estrategia_dual_planes || result.estrategia.estrategia_dual_planes || null;
+  const guionAudiencia =
+    result.estrategia_audiencia || result.estrategia.estrategia_audiencia || null;
+  const vulnerabilidades =
+    (result.vulnerabilidades_y_blindaje && result.vulnerabilidades_y_blindaje.length > 0
+      ? result.vulnerabilidades_y_blindaje
+      : result.estrategia.vulnerabilidades_y_blindaje) || [];
+
+  const hasDualPlans = Boolean(
+    estrategiaDual &&
+      (estrategiaDual.plan_a_estrategia_principal ||
+        estrategiaDual.plan_b_estrategia_subsidiaria)
+  );
+  const hasAntinomias = Boolean(
+    resolucionAntinomias &&
+      (resolucionAntinomias.aplica_resolucion_antinomias ||
+        resolucionAntinomias.normas_o_derechos_en_colision)
+  );
+  const hasGuionAudiencia = Boolean(
+    guionAudiencia &&
+      (guionAudiencia.puntos_alegato_apertura.length > 0 ||
+        guionAudiencia.preguntas_clave_contrainterrogatorio.length > 0 ||
+        guionAudiencia.puntos_alegato_cierre.length > 0)
+  );
+
+  const renderFase2TacticalBlocks = () => (
+    <div className="space-y-5">
+      {/* Plan A vs Plan B */}
+      {hasDualPlans && estrategiaDual && (
+        <div className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/40 p-4">
+          <h3 className="flex items-center gap-2 text-sm font-bold text-indigo-950">
+            <GitBranch className="h-4 w-4 text-indigo-600" />
+            Arquitectura Estratégica Dual: Plan A vs. Plan B
+          </h3>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div className="rounded-lg border border-blue-200 bg-white p-3.5">
+              <span className="inline-block rounded bg-blue-600 px-2 py-0.5 text-[10px] font-bold uppercase text-white">
+                Plan A — Estrategia Principal
+              </span>
+              <p className="mt-2 text-xs leading-relaxed text-slate-800">
+                {estrategiaDual.plan_a_estrategia_principal}
+              </p>
+            </div>
+            <div className="rounded-lg border border-indigo-200 bg-white p-3.5">
+              <span className="inline-block rounded bg-indigo-600 px-2 py-0.5 text-[10px] font-bold uppercase text-white">
+                Plan B — Estrategia Subsidiaria / Contingencia
+              </span>
+              <p className="mt-2 text-xs leading-relaxed text-slate-800">
+                {estrategiaDual.plan_b_estrategia_subsidiaria}
+              </p>
+            </div>
+          </div>
+          {estrategiaDual.supuesto_de_activacion_plan_b && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs text-amber-950">
+              <strong>Supuesto de activación del Plan B:</strong>{" "}
+              {estrategiaDual.supuesto_de_activacion_plan_b}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Resolución de Antinomias (Art. 425 CRE) */}
+      {hasAntinomias && resolucionAntinomias && (
+        <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs">
+          <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+            <Scale className="h-4 w-4 text-blue-600" />
+            Resolución de Antinomias y Jerarquía Normativa (Art. 425 CRE)
+          </h3>
+          {resolucionAntinomias.normas_o_derechos_en_colision && (
+            <p className="text-slate-800">
+              <strong>Normas o derechos en colisión:</strong>{" "}
+              {resolucionAntinomias.normas_o_derechos_en_colision}
+            </p>
+          )}
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+            {resolucionAntinomias.criterio_art_425_cre && (
+              <div className="rounded-lg border border-slate-200 bg-white p-3">
+                <p className="font-semibold text-slate-900">Criterio Jerárquico / Especialidad</p>
+                <p className="mt-1 text-slate-700">{resolucionAntinomias.criterio_art_425_cre}</p>
+              </div>
+            )}
+            {resolucionAntinomias.principio_interpretativo_aplicable && (
+              <div className="rounded-lg border border-slate-200 bg-white p-3">
+                <p className="font-semibold text-slate-900">Principio Interpretativo Aplicable</p>
+                <p className="mt-1 text-slate-700">
+                  {resolucionAntinomias.principio_interpretativo_aplicable}
+                </p>
+              </div>
+            )}
+          </div>
+          {resolucionAntinomias.conclusion_aplicativa && (
+            <p className="rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-blue-950">
+              <strong>Conclusión aplicativa:</strong> {resolucionAntinomias.conclusion_aplicativa}
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Contra-Auditoría (Abogado del Diablo) */}
+      {vulnerabilidades.length > 0 && (
+        <div className="space-y-3 rounded-xl border border-rose-200 bg-rose-50/40 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 text-sm font-bold text-rose-950">
+              <Swords className="h-4 w-4 text-rose-600" />
+              Contra-Auditoría (Abogado del Diablo)
+            </h3>
+            <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-800">
+              {vulnerabilidades.length} punto(s) de ataque y blindaje
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {vulnerabilidades.map((v, idx) => {
+              const isAlta = v.gravedad === "ALTA";
+              return (
+                <div
+                  key={idx}
+                  className={`space-y-2 rounded-lg border bg-white p-3.5 text-xs ${
+                    isAlta ? "border-rose-300" : "border-amber-300"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900">
+                      Flanco #{idx + 1}
+                    </span>
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                        isAlta
+                          ? "bg-rose-600 text-white"
+                          : "bg-amber-400 text-slate-950"
+                      }`}
+                    >
+                      Gravedad {v.gravedad}
+                    </span>
+                  </div>
+                  <p className="text-slate-800">
+                    <strong className="text-rose-900">Ataque probable:</strong>{" "}
+                    {v.ataque_probable_contraparte_o_juez}
+                  </p>
+                  <div className="rounded-md border border-emerald-200 bg-emerald-50/70 p-2.5 text-emerald-950">
+                    <strong>Cómo blindarse desde ahora:</strong>{" "}
+                    {v.como_blindarse_desde_ahora}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Guion Táctico para Audiencia */}
+      {hasGuionAudiencia && guionAudiencia && (
+        <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/80 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+              <Mic className="h-4 w-4 text-blue-600" />
+              Guion Táctico para Audiencia
+            </h3>
+            {guionAudiencia.tipo_audiencia && (
+              <span className="rounded-full bg-slate-900 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
+                {guionAudiencia.tipo_audiencia}
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div className="rounded-lg border border-slate-200 bg-white p-3.5 text-xs">
+              <h4 className="mb-1.5 font-bold text-blue-900">Alegato de Apertura</h4>
+              <ul className="list-disc space-y-1 pl-4 text-slate-700">
+                {guionAudiencia.puntos_alegato_apertura.map((pt, i) => (
+                  <li key={i}>{pt}</li>
+                ))}
+              </ul>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-white p-3.5 text-xs">
+              <h4 className="mb-1.5 font-bold text-rose-900">
+                Preguntas Clave de Contrainterrogatorio
+              </h4>
+              <ol className="list-decimal space-y-1 pl-4 text-slate-700">
+                {guionAudiencia.preguntas_clave_contrainterrogatorio.map((q, i) => (
+                  <li key={i}>{q}</li>
+                ))}
+              </ol>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-white p-3.5 text-xs">
+              <h4 className="mb-1.5 font-bold text-emerald-900">Alegato de Cierre</h4>
+              <ul className="list-disc space-y-1 pl-4 text-slate-700">
+                {guionAudiencia.puntos_alegato_cierre.map((pt, i) => (
+                  <li key={i}>{pt}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
   const refCount = result.refinamientos?.length ?? 0;
 
   const tabs: Array<{ key: TabKey; label: string }> = [
@@ -108,9 +313,13 @@ export function StrategyViewer({
             type="button"
             onClick={handleExport}
             disabled={exporting}
-            className="inline-flex items-center gap-2 rounded-lg bg-amber-400 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-amber-300 disabled:opacity-60"
+            className="inline-flex items-center gap-2 rounded-lg bg-amber-400 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            <Download className="h-4 w-4" />
+            {exporting ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Download className="h-4 w-4" />
+            )}
             {exporting ? "Generando Word..." : "Exportar Word (.docx)"}
           </button>
         </div>
@@ -180,6 +389,8 @@ export function StrategyViewer({
                 </p>
               </div>
             </div>
+
+            {renderFase2TacticalBlocks()}
           </div>
         )}
 
@@ -564,6 +775,8 @@ export function StrategyViewer({
               </>
               );
             })()}
+
+            {renderFase2TacticalBlocks()}
           </div>
         )}
 
@@ -591,54 +804,128 @@ export function StrategyViewer({
         )}
 
         {activeTab === "auditoria" && (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div className="rounded-lg border border-slate-200 p-4">
-              <h4 className="mb-2 flex items-center gap-1.5 font-semibold text-slate-900">
-                <FileCheck2 className="h-4 w-4 text-emerald-600" />
-                ComplianceGuard (Filtro Anti-Alucinaciones)
-              </h4>
-              <ul className="space-y-1.5 text-sm text-slate-700">
-                <li>
-                  Exclusividad Ecuador:{" "}
-                  <strong>
-                    {result.compliance_report.cumple_ecuador_exclusivo ? "VERIFICADA" : "OBSERVADA"}
-                  </strong>
-                </li>
-                <li>
-                  Régimen procesal:{" "}
-                  <strong>{result.compliance_report.regimen_procesal || "N/A"}</strong>
-                </li>
-                <li>
-                  Normas derogadas bloqueadas:{" "}
-                  {result.compliance_report.normas_derogadas_bloqueadas.length}
-                </li>
-                <li>
-                  Normas extranjeras bloqueadas:{" "}
-                  {result.compliance_report.normas_extranjeras_bloqueadas.length}
-                </li>
-                <li>
-                  Sentencias no verificadas bloqueadas:{" "}
-                  {result.compliance_report.sentencias_no_verificadas_bloqueadas.length}
-                </li>
-                <li>
-                  Violaciones de régimen procesal:{" "}
-                  {result.compliance_report.violaciones_regimen_procesal?.length ?? 0}
-                </li>
-              </ul>
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="rounded-lg border border-slate-200 p-4">
+                <h4 className="mb-2 flex items-center gap-1.5 font-semibold text-slate-900">
+                  <FileCheck2 className="h-4 w-4 text-emerald-600" />
+                  Control de Cumplimiento Normativo (Anti-Alucinaciones)
+                </h4>
+                <ul className="space-y-1.5 text-sm text-slate-700">
+                  <li>
+                    Exclusividad Ecuador:{" "}
+                    <strong>
+                      {result.compliance_report.cumple_ecuador_exclusivo ? "VERIFICADA" : "OBSERVADA"}
+                    </strong>
+                  </li>
+                  <li>
+                    Régimen procesal:{" "}
+                    <strong>{result.compliance_report.regimen_procesal || "No especificado"}</strong>
+                  </li>
+                  <li>
+                    Normas derogadas bloqueadas:{" "}
+                    {result.compliance_report.normas_derogadas_bloqueadas.length}
+                  </li>
+                  <li>
+                    Normas extranjeras bloqueadas:{" "}
+                    {result.compliance_report.normas_extranjeras_bloqueadas.length}
+                  </li>
+                  <li>
+                    Sentencias no verificadas bloqueadas:{" "}
+                    {result.compliance_report.sentencias_no_verificadas_bloqueadas.length}
+                  </li>
+                  <li>
+                    Violaciones de régimen procesal:{" "}
+                    {result.compliance_report.violaciones_regimen_procesal?.length ?? 0}
+                  </li>
+                </ul>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 p-4">
+                <h4 className="mb-2 font-semibold text-slate-900">
+                  Telemetría del Caso
+                </h4>
+                <ul className="space-y-1.5 text-sm text-slate-700">
+                  <li>
+                    Modelo usado: {result.telemetria.model_used || result.telemetria.provider_mode}
+                  </li>
+                  <li>Latencia total: {result.telemetria.total_latency_ms} ms</li>
+                  <li>Tokens consumidos: {result.telemetria.total_tokens}</li>
+                  <li>Aciertos de caché (vigencia 15 días): {result.telemetria.cache_hits}</li>
+                  <li>Consultas nuevas en vivo: {result.telemetria.cache_misses}</li>
+                </ul>
+              </div>
             </div>
 
-            <div className="rounded-lg border border-slate-200 p-4">
-              <h4 className="mb-2 font-semibold text-slate-900">
-                Telemetría del Caso
-              </h4>
-              <ul className="space-y-1.5 text-sm text-slate-700">
-                <li>Modelo usado: {result.telemetria.model_used || result.telemetria.provider_mode}</li>
-                <li>Latencia total: {result.telemetria.total_latency_ms} ms</li>
-                <li>Tokens consumidos: {result.telemetria.total_tokens}</li>
-                <li>Cache hits (15d TTL): {result.telemetria.cache_hits}</li>
-                <li>Cache misses: {result.telemetria.cache_misses}</li>
-              </ul>
-            </div>
+            {((result.compliance_report.alertas_coherencia?.length ?? 0) > 0 ||
+              (result.compliance_report.reformas_y_modulaciones_vigentes_aplicadas?.length ?? 0) > 0 ||
+              (result.compliance_report.sentencias_citadas_verificadas?.length ?? 0) > 0) && (
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {result.compliance_report.sentencias_citadas_verificadas &&
+                  result.compliance_report.sentencias_citadas_verificadas.length > 0 && (
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-4 text-xs">
+                      <h5 className="mb-1.5 font-semibold text-emerald-950">
+                        Sentencias Verificadas Citadas en el Dictamen
+                      </h5>
+                      <ul className="list-disc space-y-1 pl-4 text-emerald-900">
+                        {result.compliance_report.sentencias_citadas_verificadas.map((s, idx) => (
+                          <li key={idx}>{s}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                {result.compliance_report.reformas_y_modulaciones_vigentes_aplicadas &&
+                  result.compliance_report.reformas_y_modulaciones_vigentes_aplicadas.length > 0 && (
+                    <div className="rounded-lg border border-blue-200 bg-blue-50/40 p-4 text-xs">
+                      <h5 className="mb-1.5 font-semibold text-blue-950">
+                        Reformas y Modulaciones Vigentes Aplicadas
+                      </h5>
+                      <ul className="list-disc space-y-1 pl-4 text-blue-900">
+                        {result.compliance_report.reformas_y_modulaciones_vigentes_aplicadas.map(
+                          (rf, idx) => (
+                            <li key={idx}>{rf}</li>
+                          )
+                        )}
+                      </ul>
+                    </div>
+                  )}
+
+                {result.compliance_report.alertas_coherencia &&
+                  result.compliance_report.alertas_coherencia.length > 0 && (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-4 text-xs md:col-span-2">
+                      <h5 className="mb-1.5 flex items-center gap-1.5 font-semibold text-amber-950">
+                        <AlertTriangle className="h-4 w-4 text-amber-600" />
+                        Alertas de Coherencia Interna
+                      </h5>
+                      <ul className="list-disc space-y-1 pl-4 text-amber-900">
+                        {result.compliance_report.alertas_coherencia.map((al, idx) => (
+                          <li key={idx}>{al}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+              </div>
+            )}
+
+            {(result.compliance_report.placeholders_evitados_por_dossier?.length ?? 0) > 0 && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs">
+                <h5 className="mb-1.5 flex items-center gap-1.5 font-semibold text-slate-900">
+                  <ShieldAlert className="h-4 w-4 text-blue-600" />
+                  Campos Resueltos Automáticamente desde Dossier Documental
+                </h5>
+                <div className="flex flex-wrap gap-1.5">
+                  {result.compliance_report.placeholders_evitados_por_dossier?.map((campo, idx) => (
+                    <span
+                      key={idx}
+                      className="rounded border border-slate-200 bg-white px-2 py-0.5 font-medium text-slate-700"
+                    >
+                      {campo}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

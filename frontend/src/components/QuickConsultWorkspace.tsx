@@ -29,9 +29,19 @@ import {
   eliminarConsultaRapida,
   fetchConsultaRapidaDetalle,
   fetchHistorialConsultasRapidas,
+  loadQuickConsultState,
+  saveQuickConsultState,
   type QuickConsultHistoryItem,
   type QuickConsultResponse,
 } from "@/lib/api";
+
+const CONSULT_TYPE_LABELS: Record<string, string> = {
+  SANCION_O_ESCALA: "Sanción o Escala",
+  PROCEDIMIENTO_TRAMITE: "Procedimiento y Trámite",
+  REGIMEN_DERECHOS: "Régimen de Derechos",
+  PLAZO_PRESCRIPCION: "Plazo o Prescripción",
+  OTRO: "Consulta Jurídica",
+};
 
 const EXAMPLE_CHIPS: string[] = [
   "Sanción por conducir en estado de embriaguez",
@@ -59,6 +69,7 @@ interface QuickConsultWorkspaceProps {
 export function QuickConsultWorkspace({ onEscalateToCase }: QuickConsultWorkspaceProps) {
   const router = useRouter();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const stateHydratedRef = useRef(false);
 
   const [pregunta, setPregunta] = useState("");
   const [materiaOpcional, setMateriaOpcional] = useState("");
@@ -74,6 +85,25 @@ export function QuickConsultWorkspace({ onEscalateToCase }: QuickConsultWorkspac
   const [historyFilter, setHistoryFilter] = useState("");
   const [historyItems, setHistoryItems] = useState<QuickConsultHistoryItem[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
+
+  useEffect(() => {
+    const saved = loadQuickConsultState();
+    if (saved) {
+      if (saved.pregunta) setPregunta(saved.pregunta);
+      if (saved.materiaOpcional) setMateriaOpcional(saved.materiaOpcional);
+      if (saved.activeResult) setActiveResult(saved.activeResult);
+    }
+    stateHydratedRef.current = true;
+  }, []);
+
+  useEffect(() => {
+    if (!stateHydratedRef.current) return;
+    saveQuickConsultState({
+      pregunta,
+      materiaOpcional,
+      activeResult,
+    });
+  }, [pregunta, materiaOpcional, activeResult]);
 
   const refreshHistory = (q: string = historyFilter) => {
     setLoadingHistory(true);
@@ -276,7 +306,7 @@ export function QuickConsultWorkspace({ onEscalateToCase }: QuickConsultWorkspac
               <select
                 value={materiaOpcional}
                 onChange={(e) => setMateriaOpcional(e.target.value)}
-                className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 focus:border-blue-500 focus:outline-none"
+                className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
               >
                 {MATTER_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -302,7 +332,7 @@ export function QuickConsultWorkspace({ onEscalateToCase }: QuickConsultWorkspac
                   }
                 }}
                 placeholder="Escribe tu duda jurídica puntual (Enter para consultar, Shift + Enter para salto de línea)..."
-                className="w-full resize-none rounded-xl border border-slate-300 bg-white p-3 pr-28 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
+                className="w-full resize-none rounded-xl border border-slate-300 bg-white p-3 pr-28 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
               />
               <button
                 type="submit"
@@ -365,7 +395,8 @@ export function QuickConsultWorkspace({ onEscalateToCase }: QuickConsultWorkspac
                       {activeResult.materia_detectada}
                     </span>
                     <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-700">
-                      {activeResult.tipo_consulta.replaceAll("_", " ")}
+                      {CONSULT_TYPE_LABELS[activeResult.tipo_consulta] ||
+                        activeResult.tipo_consulta.replaceAll("_", " ")}
                     </span>
                     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
                       <CheckCircle2 className="h-3 w-3" />
@@ -634,7 +665,7 @@ export function QuickConsultWorkspace({ onEscalateToCase }: QuickConsultWorkspac
                     value={followUpText}
                     onChange={(e) => setFollowUpText(e.target.value)}
                     placeholder="Hacer una aclaración o repregunta sobre este tema (ej. ¿Y si hubo reincidencia?)..."
-                    className="w-full rounded-xl border border-slate-300 py-2 pl-9 pr-3 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                   />
                 </div>
                 <button
@@ -672,7 +703,7 @@ export function QuickConsultWorkspace({ onEscalateToCase }: QuickConsultWorkspac
                 value={historyFilter}
                 onChange={(e) => setHistoryFilter(e.target.value)}
                 placeholder="Filtrar historial..."
-                className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-2.5 text-xs focus:border-blue-500 focus:bg-white focus:outline-none"
+                className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
               />
             </div>
 

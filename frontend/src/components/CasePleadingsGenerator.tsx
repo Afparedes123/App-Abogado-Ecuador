@@ -377,7 +377,7 @@ export function CasePleadingsGenerator({
               <select
                 value={selectedTipo}
                 onChange={(e) => setSelectedTipo(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
               >
                 {tipos.map((t) => (
                   <option key={t.tipo_escrito} value={t.tipo_escrito}>
@@ -402,7 +402,7 @@ export function CasePleadingsGenerator({
               value={instrucciones}
               onChange={(e) => setInstrucciones(e.target.value)}
               placeholder="Ej. Solicitar devolución inmediata del vehículo retenido o medida cautelar..."
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
             />
           </div>
         </div>
@@ -426,28 +426,28 @@ export function CasePleadingsGenerator({
                   placeholder="Nombre del Abogado/a"
                   value={datos.nombre_abogado || ""}
                   onChange={(e) => updateDatos({ nombre_abogado: e.target.value })}
-                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                 />
                 <input
                   type="text"
                   placeholder="Matrícula Foro / Colegio"
                   value={datos.matricula_abogado || ""}
                   onChange={(e) => updateDatos({ matricula_abogado: e.target.value })}
-                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                 />
                 <input
                   type="text"
                   placeholder="Casillero Judicial"
                   value={datos.casillero_judicial || ""}
                   onChange={(e) => updateDatos({ casillero_judicial: e.target.value })}
-                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                 />
                 <input
                   type="text"
                   placeholder="Correo de notificaciones"
                   value={datos.correo_abogado || ""}
                   onChange={(e) => updateDatos({ correo_abogado: e.target.value })}
-                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                 />
               </div>
             </div>
@@ -469,49 +469,49 @@ export function CasePleadingsGenerator({
                   placeholder="Nombre compareciente / cliente"
                   value={datos.nombre_compareciente || ""}
                   onChange={(e) => updateDatos({ nombre_compareciente: e.target.value })}
-                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                 />
                 <input
                   type="text"
                   placeholder="Cédula / RUC compareciente"
                   value={datos.cedula_compareciente || ""}
                   onChange={(e) => updateDatos({ cedula_compareciente: e.target.value })}
-                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                 />
                 <input
                   type="text"
                   placeholder="Correo compareciente"
                   value={datos.correo_compareciente || ""}
                   onChange={(e) => updateDatos({ correo_compareciente: e.target.value })}
-                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                 />
                 <input
                   type="text"
                   placeholder="Domicilio compareciente"
                   value={datos.domicilio_compareciente || ""}
                   onChange={(e) => updateDatos({ domicilio_compareciente: e.target.value })}
-                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                 />
                 <input
                   type="text"
                   placeholder="Nombre contraparte / demandado / denunciado"
                   value={datos.nombre_contraparte || ""}
                   onChange={(e) => updateDatos({ nombre_contraparte: e.target.value })}
-                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                 />
                 <input
                   type="text"
                   placeholder="Cédula / RUC contraparte"
                   value={datos.cedula_ruc_contraparte || ""}
                   onChange={(e) => updateDatos({ cedula_ruc_contraparte: e.target.value })}
-                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                 />
                 <input
                   type="text"
                   placeholder="Dirección de citación / notificación contraparte"
                   value={datos.direccion_citacion_contraparte || ""}
                   onChange={(e) => updateDatos({ direccion_citacion_contraparte: e.target.value })}
-                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                 />
                 <input
                   type="text"
@@ -523,7 +523,7 @@ export function CasePleadingsGenerator({
                       numero_ndd: e.target.value,
                     })
                   }
-                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                 />
                 <input
                   type="text"
@@ -535,7 +535,7 @@ export function CasePleadingsGenerator({
                       cuantia: e.target.value,
                     })
                   }
-                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                 />
               </div>
             </div>
@@ -634,9 +634,13 @@ export function CasePleadingsGenerator({
                 type="button"
                 onClick={handleExport}
                 disabled={exporting}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-slate-950 shadow-sm hover:bg-amber-300 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-slate-950 shadow-sm hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                <Download className="h-3.5 w-3.5" />
+                {exporting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
                 {exporting ? "Generando Word (.docx)..." : "Descargar Escrito en Word (.docx)"}
               </button>
             </div>
@@ -674,6 +678,54 @@ export function CasePleadingsGenerator({
             </div>
           )}
 
+          {/* Blindaje y Auto-correcciones del Abogado del Diablo (Fase 2) */}
+          {((activeEscrito.auto_correcciones_abogado_diablo?.length ?? 0) > 0 ||
+            (activeEscrito.vulnerabilidades_y_blindaje?.length ?? 0) > 0) && (
+            <div className="space-y-2 rounded-lg border border-indigo-200 bg-indigo-50/40 p-3.5 text-xs">
+              <p className="font-bold text-indigo-950">
+                Auto-auditoría y Blindaje Procesal del Escrito
+              </p>
+              {activeEscrito.auto_correcciones_abogado_diablo &&
+                activeEscrito.auto_correcciones_abogado_diablo.length > 0 && (
+                  <ul className="list-disc space-y-0.5 pl-4 text-indigo-900">
+                    {activeEscrito.auto_correcciones_abogado_diablo.map((corr, idx) => (
+                      <li key={idx}>{corr}</li>
+                    ))}
+                  </ul>
+                )}
+              {activeEscrito.vulnerabilidades_y_blindaje &&
+                activeEscrito.vulnerabilidades_y_blindaje.length > 0 && (
+                  <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                    {activeEscrito.vulnerabilidades_y_blindaje.map((v, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded border border-rose-200 bg-white p-2.5 text-[11px]"
+                      >
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                          <span className="font-semibold text-rose-900">
+                            Riesgo detectado
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              v.gravedad === "ALTA"
+                                ? "bg-rose-600 text-white"
+                                : "bg-amber-400 text-slate-950"
+                            }`}
+                          >
+                            {v.gravedad}
+                          </span>
+                        </div>
+                        <p className="text-slate-700">{v.ataque_probable_contraparte_o_juez}</p>
+                        <p className="mt-1 text-emerald-800">
+                          <strong>Blindaje:</strong> {v.como_blindarse_desde_ahora}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+            </div>
+          )}
+
           {/* Editor de texto limpio para ajustar párrafos */}
           <div>
             <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-500">
@@ -684,7 +736,7 @@ export function CasePleadingsGenerator({
               rows={22}
               value={editedMarkdown}
               onChange={(e) => setEditedMarkdown(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 p-4 font-serif text-sm leading-relaxed text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              className="w-full rounded-lg border border-slate-300 bg-white p-4 font-serif text-sm leading-relaxed text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
             />
           </div>
         </div>

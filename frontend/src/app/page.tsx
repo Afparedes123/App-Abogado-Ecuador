@@ -3,11 +3,16 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, BookOpen, RefreshCw, Scale, Zap } from "lucide-react";
 import {
+  clearActiveWorkspaceState,
   construirEstrategia,
   crearCasoBorrador,
   diagnosticarCaso,
   fetchMaterias,
+  getCaseSnapshot,
+  loadActiveWorkspaceState,
+  obtenerCaso,
   rediagnosticarConDocumentos,
+  saveActiveWorkspaceState,
   saveCaseSnapshot,
   type DiagnosisResponse,
   type LegalMatter,
@@ -61,15 +66,85 @@ export default function HomePage() {
   const [strategy, setStrategy] = useState<StrategyResponse | null>(null);
   const [draftRelato, setDraftRelato] = useState("");
   const [draftCanton, setDraftCanton] = useState("Quito");
+  const [draftFechas, setDraftFechas] = useState("");
+  const [draftDocumentos, setDraftDocumentos] = useState("");
   const [draftCaseId, setDraftCaseId] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<"casos" | "consultas" | "biblioteca">("casos");
   const draftPromiseRef = useRef<Promise<string> | null>(null);
+  const workspaceHydratedRef = useRef(false);
 
   const [loadingMaterias, setLoadingMaterias] = useState(true);
   const [loadingDiagnosis, setLoadingDiagnosis] = useState(false);
   const [refreshingDiagnosis, setRefreshingDiagnosis] = useState(false);
   const [loadingStrategy, setLoadingStrategy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const applyCaseSnapshotToUI = (
+    snap: NonNullable<ReturnType<typeof getCaseSnapshot>>,
+    matterList: LegalMatter[]
+  ) => {
+    const matched = matterList.find((m) => m.id === snap.materia_id) || matterList[0];
+    if (matched) setSelectedMatter(matched);
+    setDraftCanton(snap.canton || "Quito");
+    setDraftFechas(snap.fechas_clave || "");
+    setDraftDocumentos(snap.documentos_disponibles || "");
+    setDraftRelato(snap.relato_original || "");
+    lastIntakeRef.current = {
+      relato_hechos: snap.relato_original || "",
+      fechas_clave: snap.fechas_clave || "",
+      canton: snap.canton || "Quito",
+      documentos_disponibles: snap.documentos_disponibles || "",
+    };
+
+    const diagPayload = snap.diagnostico;
+    const hasValidDiag = Boolean(
+      diagPayload && Array.isArray(diagPayload.hechos_relevantes) && diagPayload.hechos_relevantes.length > 0
+    );
+
+    if (hasValidDiag && diagPayload && matched) {
+      setDraftCaseId(snap.case_id);
+      setDiagnosis({
+        case_id: snap.case_id,
+        materia_id: matched.id,
+        materia_nombre: matched.nombre,
+        canton: snap.canton || "Quito",
+        diagnostico: diagPayload,
+        problema_juridico_actual:
+          snap.problema_juridico_actual || diagPayload.problema_juridico_principal,
+        provider_mode: "sesion_recuperada",
+        auditoria_trampas_procesales: diagPayload.auditoria_trampas_procesales ?? null,
+      });
+    } else {
+      setDraftCaseId(snap.case_id);
+    }
+
+    if (snap.estrategia && snap.investigacion && matched) {
+      setStrategy({
+        case_id: snap.case_id,
+        materia_id: matched.id,
+        materia_nombre: matched.nombre,
+        canton: snap.canton || "Quito",
+        postura: (snap.postura as PosturaLitigio) || "ACCIONANTE",
+        problema_juridico: snap.problema_juridico_actual,
+        investigacion: snap.investigacion,
+        estrategia: snap.estrategia.estrategia,
+        compliance_report: snap.estrategia.compliance_report,
+        refinamientos: snap.refinamientos || [],
+        telemetria: snap.telemetria || {
+          stage_timings_ms: {},
+          total_latency_ms: 0,
+          total_tokens: 0,
+          cache_hits: 0,
+          cache_misses: 0,
+          provider_mode: "sesion_recuperada",
+        },
+        resolucion_antinomias: snap.estrategia.estrategia.resolucion_antinomias ?? null,
+        estrategia_dual_planes: snap.estrategia.estrategia.estrategia_dual_planes ?? null,
+        estrategia_audiencia: snap.estrategia.estrategia.estrategia_audiencia ?? null,
+        vulnerabilidades_y_blindaje: snap.estrategia.estrategia.vulnerabilidades_y_blindaje ?? [],
+      });
+    }
+  };
 
   const loadMaterias = () => {
     setLoadingMaterias(true);
@@ -81,15 +156,88 @@ export default function HomePage() {
           const sp = new URLSearchParams(window.location.search);
           const escPregunta = sp.get("escalar_pregunta");
           const escMateria = sp.get("escalar_materia");
+          const vistaParam = sp.get("vista");
+          const caseIdParam = sp.get("case_id");
+
           if (escPregunta) {
             const matched = matchMatterIdFromHint(escMateria || escPregunta, data);
             setSelectedMatter(matched || data[0]);
             setDraftRelato(escPregunta);
+            setDraftCanton("Quito");
+            setDraftFechas("");
+            setDraftDocumentos("");
+            setDraftCaseId(null);
+            setDiagnosis(null);
+            setStrategy(null);
             setActiveSection("casos");
+            workspaceHydratedRef.current = true;
+            return;
+          }
+
+          if (vistaParam === "consultas" || vistaParam === "biblioteca" || vistaParam === "casos") {
+            setActiveSection(vistaParam);
+          }
+
+          const saved = loadActiveWorkspaceState();
+          const targetCaseId = caseIdParam || saved?.activeCaseId || saved?.draftCaseId || null;
+
+          if (saved) {
+            const matchedSaved =
+              data.find((m) => m.id === saved.materiaId) || data[0];
+            setSelectedMatter(matchedSaved);
+            setDraftCanton(saved.canton || "Quito");
+            setDraftFechas(saved.fechas || "");
+            setDraftDocumentos(saved.documentos || "");
+            setDraftRelato(saved.relato || "");
+            setDraftCaseId(saved.draftCaseId || null);
+            lastIntakeRef.current = {
+              relato_hechos: saved.relato || "",
+              fechas_clave: saved.fechas || "",
+              canton: saved.canton || "Quito",
+              documentos_disponibles: saved.documentos || "",
+            };
           } else {
             setSelectedMatter(data[0]);
           }
+
+          if (targetCaseId) {
+            const snap = getCaseSnapshot(targetCaseId);
+            if (snap) {
+              applyCaseSnapshotToUI(snap, data);
+            }
+            if (!snap || (snap.diagnostico && Object.keys(snap.diagnostico).length > 0)) {
+              obtenerCaso(targetCaseId)
+                .then((detail) => {
+                  const hasDiag = Boolean(
+                    detail.diagnostico &&
+                      Array.isArray(detail.diagnostico.hechos_relevantes) &&
+                      detail.diagnostico.hechos_relevantes.length > 0
+                  );
+                  const refreshedSnap = {
+                    case_id: detail.case_id,
+                    materia_id: detail.materia_id,
+                    canton: detail.canton,
+                    relato_original: detail.relato_original,
+                    fechas_clave: detail.fechas_clave,
+                    documentos_disponibles: detail.documentos_disponibles,
+                    problema_juridico_actual: detail.problema_juridico_actual,
+                    postura: detail.postura,
+                    diagnostico: hasDiag ? detail.diagnostico : null,
+                    investigacion: detail.investigacion ?? null,
+                    estrategia: detail.estrategia ?? null,
+                    refinamientos: detail.refinamientos || [],
+                    telemetria: detail.telemetria ?? null,
+                  };
+                  saveCaseSnapshot(refreshedSnap);
+                  applyCaseSnapshotToUI(refreshedSnap, data);
+                })
+                .catch(() => {
+                  // Conservar snapshot local si existe
+                });
+            }
+          }
         }
+        workspaceHydratedRef.current = true;
       })
       .catch((err) => setError(err instanceof Error ? err.message : "No se pudo cargar el catálogo de materias jurídicas."))
       .finally(() => setLoadingMaterias(false));
@@ -100,11 +248,39 @@ export default function HomePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (!workspaceHydratedRef.current || !selectedMatter) return;
+    const currentCaseId = strategy?.case_id || diagnosis?.case_id || draftCaseId || null;
+    saveActiveWorkspaceState({
+      activeCaseId: currentCaseId,
+      draftCaseId,
+      materiaId: selectedMatter.id,
+      canton: draftCanton,
+      fechas: draftFechas,
+      documentos: draftDocumentos,
+      relato: draftRelato,
+    });
+  }, [
+    selectedMatter,
+    draftCanton,
+    draftFechas,
+    draftDocumentos,
+    draftRelato,
+    draftCaseId,
+    diagnosis,
+    strategy,
+  ]);
+
   const handleSelectMatter = (matter: LegalMatter) => {
+    if (selectedMatter?.id === matter.id && !diagnosis && !strategy) {
+      return;
+    }
     setSelectedMatter(matter);
     setDiagnosis(null);
     setStrategy(null);
     setDraftRelato("");
+    setDraftFechas("");
+    setDraftDocumentos("");
     setDraftCaseId(null);
     draftPromiseRef.current = null;
     setError(null);
@@ -174,7 +350,11 @@ export default function HomePage() {
         fechas_clave: payload.fechas_clave,
         documentos_disponibles: payload.documentos_disponibles,
         problema_juridico_actual: res.problema_juridico_actual,
-        diagnostico: res.diagnostico,
+        diagnostico: {
+          ...res.diagnostico,
+          auditoria_trampas_procesales:
+            res.auditoria_trampas_procesales ?? res.diagnostico.auditoria_trampas_procesales,
+        },
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error inesperado en diagnóstico.");
@@ -198,7 +378,11 @@ export default function HomePage() {
         fechas_clave: lastIntakeRef.current.fechas_clave,
         documentos_disponibles: lastIntakeRef.current.documentos_disponibles,
         problema_juridico_actual: res.problema_juridico_actual,
-        diagnostico: res.diagnostico,
+        diagnostico: {
+          ...res.diagnostico,
+          auditoria_trampas_procesales:
+            res.auditoria_trampas_procesales ?? res.diagnostico.auditoria_trampas_procesales,
+        },
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error actualizando diagnóstico.");
@@ -292,6 +476,8 @@ export default function HomePage() {
     setStrategy(null);
     setDraftRelato(contextText);
     setDraftCanton(canton || "Quito");
+    setDraftFechas("");
+    setDraftDocumentos("");
     setDraftCaseId(null);
     draftPromiseRef.current = null;
     setError(null);
@@ -305,6 +491,8 @@ export default function HomePage() {
     setStrategy(null);
     setDraftCaseId(null);
     draftPromiseRef.current = null;
+    setDraftFechas("");
+    setDraftDocumentos("");
     setDraftRelato(
       `${consult.pregunta}\n\nAntecedente jurídico preliminar identificado: ${consult.respuesta_directa}`
     );
@@ -317,8 +505,12 @@ export default function HomePage() {
     setDiagnosis(null);
     setStrategy(null);
     setDraftRelato("");
+    setDraftFechas("");
+    setDraftDocumentos("");
+    setDraftCanton("Quito");
     setDraftCaseId(null);
     draftPromiseRef.current = null;
+    clearActiveWorkspaceState();
     setError(null);
   };
 
@@ -380,16 +572,17 @@ export default function HomePage() {
               Códigos y Leyes (PDF)
             </button>
 
-            {diagnosis && activeSection === "casos" && (
-              <button
-                type="button"
-                onClick={handleReset}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                Nuevo Caso
-              </button>
-            )}
+            {(diagnosis || draftCaseId || draftRelato.trim().length > 0) &&
+              activeSection === "casos" && (
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Nuevo Caso
+                </button>
+              )}
           </nav>
         </div>
       </header>
@@ -430,7 +623,7 @@ export default function HomePage() {
                 Conectando con el catálogo jurídico ecuatoriano...
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                Si el servidor estuvo inactivo en Render, el encendido inicial puede tomar 20–35 segundos de forma automática.
+                Si el servidor estuvo inactivo, el encendido inicial puede tomar unos segundos de forma automática.
               </p>
             </div>
           ) : (
@@ -447,7 +640,15 @@ export default function HomePage() {
               loading={loadingDiagnosis}
               initialRelato={draftRelato}
               initialCanton={draftCanton}
+              initialFechas={draftFechas}
+              initialDocumentos={draftDocumentos}
               draftCaseId={draftCaseId}
+              onDraftChange={(d) => {
+                setDraftCanton(d.canton);
+                setDraftFechas(d.fechas);
+                setDraftDocumentos(d.documentos);
+                setDraftRelato(d.relato);
+              }}
               onEnsureDraftCaseId={handleEnsureDraftCaseId}
               onSubmit={handleDiagnose}
             />

@@ -45,6 +45,26 @@ const QUICK_PROMPTS_BY_MATTER: Record<string, string[]> = {
   ],
 };
 
+const REF_TIPO_LABELS: Record<string, string> = {
+  ESTRATEGICA: "Estratégica",
+  PROBATORIA: "Probatoria",
+  PROCEDIMENTAL: "Procedimental",
+  SANCION_O_RESPONSABILIDAD: "Sanción / Responsabilidad",
+  DERIVACION_MATERIA: "Derivación de materia",
+};
+
+const SECCION_DESTINO_LABELS: Record<string, string> = {
+  pretension_tecnica: "Pretensión técnica",
+  excepciones_previas: "Excepciones previas",
+  nulidades_procesales: "Nulidades procesales",
+  defensa_de_fondo: "Defensa de fondo",
+  ataque_prueba_motivacion: "Ataque probatorio",
+  neutralizacion_precedentes_adversos: "Neutralización de precedentes",
+  reconvencion_o_salidas_alternativas: "Salidas alternativas / reconvención",
+  medidas_cautelares_o_preventivas: "Medidas cautelares",
+  mapa_riesgos_excepciones: "Mapa de riesgos",
+};
+
 export function CaseRefinementChat({
   caseId,
   materiaId,
@@ -148,7 +168,7 @@ export function CaseRefinementChat({
             value={pregunta}
             onChange={(e) => setPregunta(e.target.value)}
             placeholder="Escriba su pregunta probatoria, procedimental (ej. paso a paso y documentos) o sobre acciones conexas contra funcionarios..."
-            className="w-full rounded-lg border border-slate-300 bg-white p-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+            className="w-full rounded-lg border border-slate-300 bg-white p-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -205,12 +225,12 @@ export function CaseRefinementChat({
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="rounded bg-blue-100 px-2 py-0.5 text-[11px] font-semibold text-blue-800">
-                        {ref.tipo_detectado}
+                        {REF_TIPO_LABELS[ref.tipo_detectado] || ref.tipo_detectado}
                       </span>
                       {ref.incorporado_en_estrategia && (
                         <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
                           <CheckCircle2 className="h-3 w-3" />
-                          Incorporado en {ref.seccion_destino}
+                          Incorporado en {SECCION_DESTINO_LABELS[ref.seccion_destino] || ref.seccion_destino}
                         </span>
                       )}
                     </div>

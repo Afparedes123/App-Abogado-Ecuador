@@ -275,7 +275,7 @@ export function CaseDocumentsVault({
             <select
               value={categoria}
               onChange={(e) => setCategoria(e.target.value as CategoriaDocumental)}
-              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
             >
               {CATEGORIES.map((c) => (
                 <option key={c.value} value={c.value}>
@@ -297,7 +297,7 @@ export function CaseDocumentsVault({
                   ? "Ej. Factura pagada directo en gasolinera"
                   : "Ej. Boleta sin firma ni testigo"
               }
-              className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
             />
           </div>
         </div>
