@@ -22,7 +22,11 @@ class Settings(BaseSettings):
     GEMINI_MODEL_REASONING: str = "gemini-3.5-flash-lite"
     GEMINI_MODEL_FAST: str = "gemini-3.5-flash-lite"
     GEMINI_TIMEOUT_SECONDS: float = 30.0
-    GEMINI_MAX_RETRIES: int = 2
+    GEMINI_MAX_RETRIES: int = 3
+
+    SEARCH_TIMEOUT_SECONDS: float = 15.0
+    SEARCH_MAX_RETRIES: int = 3
+    STAGE_TIMEOUT_SECONDS: float = 85.0
 
     DATABASE_URL: str = "sqlite:///./legaltech_local.db"
 
@@ -31,7 +35,13 @@ class Settings(BaseSettings):
 
     CACHE_TTL_DAYS: int = 15
 
-    CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
+    # Clave maestra opcional: si está definida en .env, protege /api/v1/* con cabecera X-App-Pin
+    APP_ACCESS_PIN: str = ""
+
+    # Orígenes CORS permitidos (local + producción Vercel/Netlify/Render)
+    ALLOWED_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
+    CORS_ORIGINS: str = ""
+    CORS_ORIGIN_REGEX: str = r"https://.*\.onrender\.com"
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod
@@ -44,8 +54,29 @@ class Settings(BaseSettings):
         return value
 
     @property
+    def sync_database_url(self) -> str:
+        url = self.DATABASE_URL
+        if url.startswith("sqlite+aiosqlite://"):
+            return url.replace("sqlite+aiosqlite://", "sqlite://", 1)
+        if url.startswith("postgresql+asyncpg://"):
+            return url.replace("postgresql+asyncpg://", "postgresql://", 1)
+        return url
+
+    @property
+    def allowed_origins_list(self) -> List[str]:
+        merged: List[str] = []
+        seen = set()
+        for raw in (self.ALLOWED_ORIGINS, self.CORS_ORIGINS):
+            for origin in (raw or "").split(","):
+                clean = origin.strip().rstrip("/")
+                if clean and clean not in seen:
+                    seen.add(clean)
+                    merged.append(clean)
+        return merged
+
+    @property
     def cors_origins_list(self) -> List[str]:
-        return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+        return self.allowed_origins_list
 
     @property
     def use_live_llm(self) -> bool:

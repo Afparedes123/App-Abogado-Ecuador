@@ -1,7 +1,7 @@
 import json
 import uuid
 from datetime import datetime, timezone
-from typing import List, Literal, Optional
+from typing import List, Literal
 from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
@@ -193,7 +193,6 @@ INSTRUCCIONES OBLIGATORIAS:
             preferred_model=self.settings.GEMINI_MODEL_FAST,
             telemetry=telemetry,
             temperature=0.15,
-            allow_flash_quota_fallback=True,
         )
 
     def _deterministic_refinement(

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 import logging
 import re
-from typing import Dict, List, Literal, Optional, Sequence, Tuple
+from typing import List, Literal, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -17,7 +17,7 @@ from app.schemas.research import (
     VerifiedPrecedent,
 )
 from app.schemas.strategy import SentenciaVerificada
-from app.services.gemini_client import generate_structured_with_gemini
+from app.services.gemini_client import GeminiExecutionError, generate_structured_with_gemini
 from app.services.live_jurisprudence_fetcher import RawRulingCandidate
 
 logger = logging.getLogger(__name__)
@@ -433,96 +433,93 @@ class GeminiRulingEvaluatorClient:
                 candidates, problema_juridico, postura, relato_hechos, dossier_summary
             )
 
-        try:
-            batch = await self._call_gemini_judge_batch(
-                candidates, problema_juridico, postura, relato_hechos, dossier_summary, nivel_busqueda, telemetry
+        batch = await self._call_gemini_judge_batch(
+            candidates, problema_juridico, postura, relato_hechos, dossier_summary, nivel_busqueda, telemetry
+        )
+        if not batch or not batch.evaluaciones:
+            raise GeminiExecutionError(
+                "El juez jurisprudencial Gemini no devolvió evaluaciones estructuradas.",
+                stage="jurisprudence_judge_capa12",
+                model=self.settings.GEMINI_MODEL_FAST,
+                http_status=502,
             )
-            if not batch or not batch.evaluaciones:
-                return self._deterministic_judge_level(
-                    candidates, problema_juridico, postura, relato_hechos, dossier_summary
-                )
 
-            favorables: List[SentenciaVerificada] = []
-            adversas: List[SentenciaVerificada] = []
-            precedentes: List[VerifiedPrecedent] = []
-            descartados = 0
-            literal_failures = 0
-            seen_idx = set()
+        favorables: List[SentenciaVerificada] = []
+        adversas: List[SentenciaVerificada] = []
+        precedentes: List[VerifiedPrecedent] = []
+        descartados = 0
+        literal_failures = 0
+        seen_idx = set()
 
-            for item in batch.evaluaciones:
-                idx = item.indice_candidato
-                if idx < 0 or idx >= len(candidates) or idx in seen_idx:
-                    continue
-                seen_idx.add(idx)
-                cand = candidates[idx]
+        for item in batch.evaluaciones:
+            idx = item.indice_candidato
+            if idx < 0 or idx >= len(candidates) or idx in seen_idx:
+                continue
+            seen_idx.add(idx)
+            cand = candidates[idx]
 
-                if not item.es_aplicable:
-                    descartados += 1
-                    continue
-                if nivel_busqueda == "NIVEL_1_ANALOGIA_DIRECTA" and item.score_factico < min_factico:
-                    descartados += 1
-                    continue
-                if nivel_busqueda == "NIVEL_2_INSTITUCION_JURIDICA" and item.score_juridico < min_juridico:
-                    descartados += 1
-                    continue
-                if nivel_busqueda == "NIVEL_3_PRECEDENTE_VINCULANTE_TRANSVERSAL" and max(item.score_juridico, item.score_factico) < min_juridico:
-                    descartados += 1
-                    continue
+            if not item.es_aplicable:
+                descartados += 1
+                continue
+            if nivel_busqueda == "NIVEL_1_ANALOGIA_DIRECTA" and item.score_factico < min_factico:
+                descartados += 1
+                continue
+            if nivel_busqueda == "NIVEL_2_INSTITUCION_JURIDICA" and item.score_juridico < min_juridico:
+                descartados += 1
+                continue
+            if nivel_busqueda == "NIVEL_3_PRECEDENTE_VINCULANTE_TRANSVERSAL" and max(item.score_juridico, item.score_factico) < min_juridico:
+                descartados += 1
+                continue
 
-                ok, verified_span, ratio_sim = verify_literal_excerpt(
-                    item.extracto_literal_verificado, cand.texto_fuente, min_ratio=0.85
-                )
-                if not ok:
-                    logger.info(
-                        "Descartado precedente %s por verificación literal (sim=%.2f)",
-                        cand.numero_sentencia,
-                        ratio_sim,
-                    )
-                    descartados += 1
-                    literal_failures += 1
-                    continue
-
-                ubicacion = item.ubicacion_extracto or _detect_ubicacion_from_text(
-                    verified_span, cand.ubicacion_sugerida
-                )
-                como_citar = item.como_citar_en_escrito or self._build_citation_text(
-                    cand.organo,
+            ok, verified_span, ratio_sim = verify_literal_excerpt(
+                item.extracto_literal_verificado, cand.texto_fuente, min_ratio=0.85
+            )
+            if not ok:
+                logger.info(
+                    "Descartado precedente %s por verificación literal (sim=%.2f)",
                     cand.numero_sentencia,
-                    cand.fecha_sentencia,
-                    ubicacion,
-                    verified_span,
-                    item.por_que_sirve_en_este_caso,
+                    ratio_sim,
                 )
-                sent, prec = self._to_outputs(
-                    cand,
-                    item.clasificacion,
-                    item.nivel_vinculacion,
-                    verified_span,
-                    ubicacion,
-                    item.ratio_decidendi,
-                    item.por_que_sirve_en_este_caso,
-                    como_citar,
-                    item.score_factico,
-                    item.score_juridico,
-                )
-                precedentes.append(prec)
-                if item.clasificacion == "ADVERSO_CRITICO":
-                    adversas.append(sent)
-                else:
-                    favorables.append(sent)
+                descartados += 1
+                literal_failures += 1
+                continue
 
-            return LevelEvaluationResult(
-                favorables=favorables,
-                adversas=adversas,
-                precedentes=precedentes,
-                descartados_count=descartados,
-                fallo_verificacion_literal=literal_failures,
+            ubicacion = item.ubicacion_extracto or _detect_ubicacion_from_text(
+                verified_span, cand.ubicacion_sugerida
             )
-        except Exception as exc:
-            logger.warning("Fallo LLM Judge Capa 12 (%s); aplicando juez determinístico verificado.", exc)
-            return self._deterministic_judge_level(
-                candidates, problema_juridico, postura, relato_hechos, dossier_summary
+            como_citar = item.como_citar_en_escrito or self._build_citation_text(
+                cand.organo,
+                cand.numero_sentencia,
+                cand.fecha_sentencia,
+                ubicacion,
+                verified_span,
+                item.por_que_sirve_en_este_caso,
             )
+            sent, prec = self._to_outputs(
+                cand,
+                item.clasificacion,
+                item.nivel_vinculacion,
+                verified_span,
+                ubicacion,
+                item.ratio_decidendi,
+                item.por_que_sirve_en_este_caso,
+                como_citar,
+                item.score_factico,
+                item.score_juridico,
+            )
+            precedentes.append(prec)
+            if item.clasificacion == "ADVERSO_CRITICO":
+                adversas.append(sent)
+            else:
+                favorables.append(sent)
+
+        return LevelEvaluationResult(
+            favorables=favorables,
+            adversas=adversas,
+            precedentes=precedentes,
+            descartados_count=descartados,
+            fallo_verificacion_literal=literal_failures,
+        )
 
     async def evaluate_candidates(
         self,

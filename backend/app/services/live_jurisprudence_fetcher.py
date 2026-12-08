@@ -5,17 +5,20 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 import logging
 import re
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+import time
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
 import httpx
-import fitz  # PyMuPDF
+import pymupdf
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.security import is_safe_public_http_url, sanitize_sensitive_text
 from app.core.telemetry import CaseTelemetry
 from app.domain.legal_catalog import get_matter_or_default
 from app.services.auto_cache_service import AutoCacheService
+from app.services.search_client import ExternalSearchError, tavily_search_sync_with_retry, tavily_search_with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +75,7 @@ STOPWORDS_ES = {
 
 
 def _is_official_jurisprudence_url(url: str) -> bool:
-    if not url:
+    if not is_safe_public_http_url(url):
         return False
     try:
         parsed = urlparse(url.strip())
@@ -660,49 +663,57 @@ class CascadingJurisprudenceSearch:
             return self._custom_tavily_fn(query, list(domains), max_results)
         if not self.settings.use_live_search:
             return []
-        try:
-            from tavily import TavilyClient
-            client = TavilyClient(api_key=self.settings.TAVILY_API_KEY)
-            resp = client.search(
-                query=query,
-                search_depth="basic",
-                max_results=max_results,
-                include_domains=list(domains),
-            )
-            return resp.get("results", []) or []
-        except Exception as exc:
-            logger.warning("Tavily jurisprudence search error for '%s': %s", query, exc)
-            return []
+        return tavily_search_sync_with_retry(
+            stage="capa_4b_jurisprudencia_tavily",
+            query=query,
+            include_domains=domains,
+            max_results=max_results,
+        )
 
     def _download_and_extract_text(self, url: str) -> Tuple[str, str]:
-        """Descarga PDF o ficha HTML oficial y retorna (texto_limpio, fuente_tipo)."""
+        """Descarga PDF o ficha HTML oficial con reintentos ante 429/503/timeout y cierre seguro de PyMuPDF."""
         if self._custom_fetch_text_fn is not None:
             txt = self._custom_fetch_text_fn(url)
             return txt, "PDF_OFICIAL" if url.lower().endswith(".pdf") else "FICHA_OFICIAL"
         if not _is_official_jurisprudence_url(url):
             return "", "RECHAZADA"
-        try:
-            with httpx.Client(timeout=8.0, follow_redirects=True) as client:
-                resp = client.get(url, headers={"User-Agent": "LexEcuador-LegalIR/1.0"})
-                if resp.status_code >= 400:
-                    return "", "HTTP_ERROR"
-                ctype = (resp.headers.get("content-type") or "").lower()
-                if "pdf" in ctype or url.lower().endswith(".pdf"):
-                    doc = fitz.open(stream=resp.content, filetype="pdf")
-                    pages: List[str] = []
-                    for i, page in enumerate(doc[:18]):
-                        ptxt = re.sub(r"\s+", " ", page.get_text("text") or "").strip()
-                        if ptxt:
-                            pages.append(f"[Pág. {i + 1}] {ptxt}")
-                    doc.close()
-                    return "\n".join(pages)[:45000], "PDF_OFICIAL"
 
-                raw_text = _extract_html_text(resp.text)
-                ftipo = "BOLETIN_OFICIAL" if "boletin" in url.lower() else "FICHA_OFICIAL"
-                return raw_text[:35000], ftipo
-        except Exception as exc:
-            logger.debug("Download jurisprudence text failed for %s: %s", url, exc)
-            return "", "ERROR_DESCARGA"
+        attempts = 3
+        for attempt in range(attempts):
+            try:
+                with httpx.Client(timeout=10.0, follow_redirects=True) as client:
+                    resp = client.get(url, headers={"User-Agent": "LexEcuador-LegalIR/1.0"})
+                    if resp.status_code in (429, 502, 503, 504) and attempt < attempts - 1:
+                        time.sleep(min(3.0, 0.7 * (2 ** attempt)))
+                        continue
+                    if resp.status_code >= 400:
+                        return "", "HTTP_ERROR"
+                    ctype = (resp.headers.get("content-type") or "").lower()
+                    if "pdf" in ctype or url.lower().endswith(".pdf"):
+                        doc = pymupdf.open(stream=resp.content, filetype="pdf")
+                        try:
+                            pages: List[str] = []
+                            for i in range(min(18, len(doc))):
+                                ptxt = re.sub(r"\s+", " ", doc[i].get_text("text") or "").strip()
+                                if ptxt:
+                                    pages.append(f"[Pág. {i + 1}] {ptxt}")
+                            return "\n".join(pages)[:45000], "PDF_OFICIAL"
+                        finally:
+                            doc.close()
+
+                    raw_text = _extract_html_text(resp.text)
+                    ftipo = "BOLETIN_OFICIAL" if "boletin" in url.lower() else "FICHA_OFICIAL"
+                    return raw_text[:35000], ftipo
+            except (httpx.TimeoutException, httpx.TransportError, OSError) as exc:
+                if attempt < attempts - 1:
+                    time.sleep(min(3.0, 0.7 * (2 ** attempt)))
+                    continue
+                logger.debug("Download jurisprudence text failed for %s: %s", url, sanitize_sensitive_text(str(exc)))
+                return "", "ERROR_DESCARGA"
+            except Exception as exc:
+                logger.debug("Download jurisprudence text failed for %s: %s", url, sanitize_sensitive_text(str(exc)))
+                return "", "ERROR_DESCARGA"
+        return "", "ERROR_DESCARGA"
 
     def _classify_organo_and_id(self, url: str, title: str, text: str) -> Tuple[str, str]:
         low = f"{url} {title}".lower()
@@ -725,15 +736,46 @@ class CascadingJurisprudenceSearch:
     ) -> List[RawRulingCandidate]:
         if not queries:
             return []
-        tasks = [
-            asyncio.to_thread(self._tavily_search, q, JURISPRUDENCE_OFFICIAL_DOMAINS, 3)
-            for q in queries
-        ]
-        results_per_query = await asyncio.gather(*tasks, return_exceptions=True)
+
+        use_live_tavily = self._custom_tavily_fn is None and self.settings.use_live_search
+        stage_timeout = max(6.0, self.settings.SEARCH_TIMEOUT_SECONDS * 2)
+
+        async def _query_one(q: str) -> List[Dict[str, Any]]:
+            if use_live_tavily:
+                return await tavily_search_with_retry(
+                    stage=f"capa_4b_{nivel.lower()}",
+                    query=q,
+                    include_domains=JURISPRUDENCE_OFFICIAL_DOMAINS,
+                    max_results=3,
+                )
+            return await asyncio.to_thread(self._tavily_search, q, JURISPRUDENCE_OFFICIAL_DOMAINS, 3)
+
+        try:
+            results_per_query = await asyncio.wait_for(
+                asyncio.gather(*[_query_one(q) for q in queries], return_exceptions=True),
+                timeout=stage_timeout,
+            )
+        except asyncio.TimeoutError as exc:
+            if use_live_tavily:
+                raise ExternalSearchError(
+                    f"Tiempo de espera agotado buscando jurisprudencia oficial ({nivel}).",
+                    stage=f"capa_4b_{nivel.lower()}",
+                    http_status=504,
+                ) from exc
+            return []
 
         hit_items: List[Dict[str, Any]] = []
+        errors: List[ExternalSearchError] = []
         for idx, res in enumerate(results_per_query):
-            if isinstance(res, Exception) or not isinstance(res, list):
+            if isinstance(res, Exception):
+                err = (
+                    res
+                    if isinstance(res, ExternalSearchError)
+                    else ExternalSearchError(str(res), stage=f"capa_4b_{nivel.lower()}")
+                )
+                errors.append(err)
+                continue
+            if not isinstance(res, list):
                 continue
             for item in res:
                 url = str(item.get("url") or "").strip()
@@ -742,12 +784,23 @@ class CascadingJurisprudenceSearch:
                 seen_urls.add(url)
                 hit_items.append({"query": queries[idx], **item})
 
-        # Descargar hasta 4 textos oficiales por nivel en paralelo
+        if use_live_tavily and not hit_items and errors and len(errors) == len(queries):
+            raise errors[0]
+
+        # Descargar hasta 4 textos oficiales por nivel en paralelo con timeout acotado
         selected_hits = hit_items[:4]
         if not selected_hits:
             return []
-        dl_tasks = [asyncio.to_thread(self._download_and_extract_text, h["url"]) for h in selected_hits]
-        dl_results = await asyncio.gather(*dl_tasks, return_exceptions=True)
+        try:
+            dl_results = await asyncio.wait_for(
+                asyncio.gather(
+                    *[asyncio.to_thread(self._download_and_extract_text, h["url"]) for h in selected_hits],
+                    return_exceptions=True,
+                ),
+                timeout=max(8.0, self.settings.SEARCH_TIMEOUT_SECONDS),
+            )
+        except asyncio.TimeoutError:
+            dl_results = []
 
         candidates: List[RawRulingCandidate] = []
         for hit, dl in zip(selected_hits, dl_results):

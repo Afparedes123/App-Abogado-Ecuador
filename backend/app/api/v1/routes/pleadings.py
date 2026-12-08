@@ -1,10 +1,18 @@
+import asyncio
 import json
 import uuid
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
+from app.api.v1.error_handlers import (
+    ensure_valid_id_segment,
+    llm_error_response,
+    timeout_error_response,
+)
+from app.core.config import get_settings
+from app.core.security import sanitize_header_filename
 from app.core.telemetry import CaseTelemetry
 from app.db.models import CasoDocumento, CasoEscrito, CasoUsuario, get_db
 from app.domain.legal_catalog import get_matter_or_default, resolve_matter_id
@@ -79,6 +87,7 @@ async def generar_escrito(
     payload: PleadingGenerateRequest,
     db: Session = Depends(get_db),
 ):
+    case_id = ensure_valid_id_segment(case_id, "case_id")
     caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
     if not caso:
         raise HTTPException(status_code=404, detail="Caso no encontrado.")
@@ -139,35 +148,34 @@ async def generar_escrito(
         )
 
     telemetry = CaseTelemetry()
+    settings = get_settings()
+    stage_timeout = max(0.05, float(settings.STAGE_TIMEOUT_SECONDS))
     try:
         with telemetry.track_stage("capa_9_escrito_procesal"):
-            struct, markdown, placeholders, _compliance, model_used = await pleading_generator.generate_pleading(
-                materia_id=caso.materia_id,
-                canton=caso.canton,
-                postura=caso.postura or ("ACCIONADO" if "CONTESTACION" in tpl.tipo_escrito or "IMPUGNACION" in tpl.tipo_escrito else "ACCIONANTE"),
-                relato_hechos=caso.relato_original,
-                fechas_clave=caso.fechas_clave,
-                problema_juridico=caso.problema_juridico_editado,
-                diagnostico=diagnostico,
-                bundle=bundle,
-                estrategia=estrategia,
-                refinamientos=refinamientos,
-                docs_rows=docs_rows,
-                cruce_expediente=cruce,
-                dossier_consolidado=dossier_consolidado,
-                request=payload,
-                telemetry=telemetry,
+            struct, markdown, placeholders, _compliance, model_used = await asyncio.wait_for(
+                pleading_generator.generate_pleading(
+                    materia_id=caso.materia_id,
+                    canton=caso.canton,
+                    postura=caso.postura or ("ACCIONADO" if "CONTESTACION" in tpl.tipo_escrito or "IMPUGNACION" in tpl.tipo_escrito else "ACCIONANTE"),
+                    relato_hechos=caso.relato_original,
+                    fechas_clave=caso.fechas_clave,
+                    problema_juridico=caso.problema_juridico_editado,
+                    diagnostico=diagnostico,
+                    bundle=bundle,
+                    estrategia=estrategia,
+                    refinamientos=refinamientos,
+                    docs_rows=docs_rows,
+                    cruce_expediente=cruce,
+                    dossier_consolidado=dossier_consolidado,
+                    request=payload,
+                    telemetry=telemetry,
+                ),
+                timeout=stage_timeout,
             )
+    except asyncio.TimeoutError:
+        return timeout_error_response("capa_9_escrito_procesal", stage_timeout)
     except GeminiExecutionError as exc:
-        return JSONResponse(
-            status_code=exc.http_status,
-            content={
-                "detail": f"Error en motor Gemini ({exc.stage}, modelo {exc.model}): {exc.message}",
-                "error_llm": exc.message,
-                "stage": exc.stage,
-                "model": exc.model,
-            },
-        )
+        return llm_error_response(exc)
 
     escrito_id = str(uuid.uuid4())
     row = CasoEscrito(
@@ -192,6 +200,7 @@ def listar_escritos_caso(
     case_id: str,
     db: Session = Depends(get_db),
 ) -> List[PleadingOut]:
+    case_id = ensure_valid_id_segment(case_id, "case_id")
     caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
     if not caso:
         raise HTTPException(status_code=404, detail="Caso no encontrado.")
@@ -213,6 +222,8 @@ def actualizar_escrito(
     payload: PleadingUpdateRequest,
     db: Session = Depends(get_db),
 ) -> PleadingOut:
+    case_id = ensure_valid_id_segment(case_id, "case_id")
+    escrito_id = ensure_valid_id_segment(escrito_id, "escrito_id")
     caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
     if not caso:
         raise HTTPException(status_code=404, detail="Caso no encontrado.")
@@ -244,6 +255,8 @@ def exportar_escrito_docx(
     escrito_id: str,
     db: Session = Depends(get_db),
 ) -> Response:
+    case_id = ensure_valid_id_segment(case_id, "case_id")
+    escrito_id = ensure_valid_id_segment(escrito_id, "escrito_id")
     row = (
         db.query(CasoEscrito)
         .filter(CasoEscrito.id == escrito_id, CasoEscrito.case_id == case_id)
@@ -257,7 +270,10 @@ def exportar_escrito_docx(
         structure=struct,
         markdown_text=row.contenido_markdown,
     )
-    filename = f"escrito_{row.tipo_escrito.lower()}_{row.id[:8]}.docx"
+    filename = sanitize_header_filename(
+        f"escrito_{row.tipo_escrito.lower()}_{row.id[:8]}.docx",
+        fallback="escrito.docx",
+    )
     return Response(
         content=docx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",

@@ -1,13 +1,21 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import JSONResponse
 from sqlalchemy import desc, or_
 from sqlalchemy.orm import Session
 
+from app.api.v1.error_handlers import (
+    ensure_valid_id_segment,
+    llm_error_response,
+    search_error_response,
+    timeout_error_response,
+)
+from app.core.config import get_settings
+from app.core.security import sanitize_sensitive_text
 from app.db.models import ConsultaRapida, get_db
 from app.schemas.quick_consult import (
     QuickConsultHistoryItem,
@@ -16,6 +24,7 @@ from app.schemas.quick_consult import (
 )
 from app.services.gemini_client import GeminiExecutionError
 from app.services.quick_consult_service import QuickConsultService
+from app.services.search_client import ExternalSearchError
 
 router = APIRouter(prefix="/api/v1/consultas-rapidas", tags=["Consultas Jurídicas Rápidas"])
 
@@ -27,22 +36,23 @@ async def crear_consulta_rapida(
     payload: QuickConsultRequest,
     db: Session = Depends(get_db),
 ):
+    settings = get_settings()
+    stage_timeout = max(0.05, float(settings.STAGE_TIMEOUT_SECONDS))
     try:
-        return await quick_consult_service.ask(db=db, payload=payload)
-    except GeminiExecutionError as exc:
-        return JSONResponse(
-            status_code=exc.http_status,
-            content={
-                "detail": f"Error en motor rápido ({exc.stage}, modelo {exc.model}): {exc.message}",
-                "error_llm": exc.message,
-                "stage": exc.stage,
-                "model": exc.model,
-            },
+        return await asyncio.wait_for(
+            quick_consult_service.ask(db=db, payload=payload),
+            timeout=stage_timeout,
         )
+    except asyncio.TimeoutError:
+        return timeout_error_response("consulta_rapida", stage_timeout)
+    except ExternalSearchError as exc:
+        return search_error_response(exc)
+    except GeminiExecutionError as exc:
+        return llm_error_response(exc)
     except Exception as exc:
         raise HTTPException(
             status_code=500,
-            detail=f"Error procesando consulta jurídica rápida: {exc}",
+            detail=f"Error procesando consulta jurídica rápida: {sanitize_sensitive_text(str(exc))}",
         ) from exc
 
 
@@ -93,6 +103,7 @@ def obtener_consulta_rapida(
     consult_id: str,
     db: Session = Depends(get_db),
 ) -> QuickConsultResponse:
+    consult_id = ensure_valid_id_segment(consult_id, "consult_id")
     row = db.query(ConsultaRapida).filter(ConsultaRapida.id == consult_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Consulta rápida no encontrada.")
@@ -104,6 +115,7 @@ def eliminar_consulta_rapida(
     consult_id: str,
     db: Session = Depends(get_db),
 ) -> dict:
+    consult_id = ensure_valid_id_segment(consult_id, "consult_id")
     row = db.query(ConsultaRapida).filter(ConsultaRapida.id == consult_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Consulta rápida no encontrada.")

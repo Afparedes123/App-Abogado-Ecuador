@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import List, Optional
 
@@ -7,6 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
+from app.core.security import sanitize_header_filename, sanitize_sensitive_text
 from app.db.models import NormativaPdfCache, get_db, utc_now
 from app.domain.legal_codes_catalog import search_catalog
 from app.schemas.legal_library import (
@@ -57,18 +60,27 @@ async def resolver_pdf_normativo(
     payload: ResolveLibraryPdfRequest,
     db: Session = Depends(get_db),
 ) -> ResolveLibraryPdfResponse:
+    settings = get_settings()
     try:
-        return await library_service.resolve_and_fetch_updated_pdf(
-            db=db,
-            query_o_slug=payload.query,
-            force_refresh=payload.force_refresh,
+        return await asyncio.wait_for(
+            library_service.resolve_and_fetch_updated_pdf(
+                db=db,
+                query_o_slug=payload.query,
+                force_refresh=payload.force_refresh,
+            ),
+            timeout=max(30.0, settings.STAGE_TIMEOUT_SECONDS),
         )
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(
+            status_code=504,
+            detail=f"Tiempo de espera agotado verificando y descargando el PDF oficial para '{payload.query}'.",
+        ) from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail=sanitize_sensitive_text(str(exc))) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=500,
-            detail=f"Error resolviendo PDF normativo para '{payload.query}': {exc}",
+            detail=f"Error resolviendo PDF normativo para '{payload.query}': {sanitize_sensitive_text(str(exc))}",
         ) from exc
 
 
@@ -81,13 +93,14 @@ def ver_pdf_normativo_inline(
     if not pdf_path:
         raise HTTPException(
             status_code=404,
-            detail=f"PDF normativo '{slug}' no se encuentra en caché. Invoca primero POST /api/v1/biblioteca/resolver.",
+            detail=f"PDF normativo '{sanitize_header_filename(slug)}' no se encuentra en caché. Invoca primero POST /api/v1/biblioteca/resolver.",
         )
+    safe_filename = sanitize_header_filename(pdf_path.name, fallback="normativa.pdf")
     return FileResponse(
         path=str(pdf_path),
         media_type="application/pdf",
         headers={
-            "Content-Disposition": f'inline; filename="{pdf_path.name}"',
+            "Content-Disposition": f'inline; filename="{safe_filename}"',
             "Cache-Control": "public, max-age=3600",
         },
     )
@@ -102,12 +115,13 @@ def descargar_pdf_normativo(
     if not pdf_path:
         raise HTTPException(
             status_code=404,
-            detail=f"PDF normativo '{slug}' no se encuentra disponible para descarga.",
+            detail=f"PDF normativo '{sanitize_header_filename(slug)}' no se encuentra disponible para descarga.",
         )
+    safe_filename = sanitize_header_filename(pdf_path.name, fallback="normativa.pdf")
     return FileResponse(
         path=str(pdf_path),
         media_type="application/pdf",
-        filename=pdf_path.name,
+        filename=safe_filename,
     )
 
 
@@ -121,6 +135,6 @@ def buscar_en_pdf_normativo(
     try:
         return library_service.search_article_in_pdf(db=db, slug=slug, query=q, modo=modo)
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=404, detail=sanitize_sensitive_text(str(exc))) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=sanitize_sensitive_text(str(exc))) from exc

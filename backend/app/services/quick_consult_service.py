@@ -25,6 +25,7 @@ from app.schemas.quick_consult import (
     TipoConsultaRapida,
 )
 from app.services.gemini_client import generate_structured_with_gemini
+from app.services.search_client import ExternalSearchError, tavily_search_with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -134,19 +135,13 @@ class QuickConsultService:
             return self._custom_tavily_fn(query, list(QUICK_OFFICIAL_DOMAINS), 3)
         if not self.settings.use_live_search:
             return []
-        try:
-            from tavily import TavilyClient
-            client = TavilyClient(api_key=self.settings.TAVILY_API_KEY)
-            resp = client.search(
-                query=query,
-                search_depth="basic",
-                max_results=3,
-                include_domains=list(QUICK_OFFICIAL_DOMAINS),
-            )
-            return resp.get("results", []) or []
-        except Exception as exc:
-            logger.warning("Tavily consulta rápida falló '%s': %s", query, exc)
-            return []
+        from app.services.search_client import tavily_search_sync_with_retry
+        return tavily_search_sync_with_retry(
+            stage="capa_15_consulta_rapida_tavily",
+            query=query,
+            include_domains=QUICK_OFFICIAL_DOMAINS,
+            max_results=3,
+        )
 
     async def _run_live_verification(
         self, queries: List[str]
@@ -154,23 +149,47 @@ class QuickConsultService:
         if not queries or (not self.settings.use_live_search and self._custom_tavily_fn is None):
             return [], False
 
+        use_live_tavily = self._custom_tavily_fn is None and self.settings.use_live_search
         bounded_queries = queries[:2]
+
+        async def _call_one(q: str) -> List[Dict[str, Any]]:
+            if use_live_tavily:
+                return await tavily_search_with_retry(
+                    stage="capa_15_consulta_rapida_tavily",
+                    query=q,
+                    include_domains=QUICK_OFFICIAL_DOMAINS,
+                    max_results=3,
+                    timeout_seconds=min(10.0, self.settings.SEARCH_TIMEOUT_SECONDS),
+                )
+            return await asyncio.to_thread(self._tavily_quick_search, q)
+
         try:
             results = await asyncio.wait_for(
-                asyncio.gather(
-                    *[asyncio.to_thread(self._tavily_quick_search, q) for q in bounded_queries],
-                    return_exceptions=True,
-                ),
-                timeout=8.0,
+                asyncio.gather(*[_call_one(q) for q in bounded_queries], return_exceptions=True),
+                timeout=max(10.0, self.settings.SEARCH_TIMEOUT_SECONDS),
             )
-        except asyncio.TimeoutError:
-            logger.warning("Timeout de 8s en verificación en vivo Tavily para consulta rápida.")
+        except asyncio.TimeoutError as exc:
+            if use_live_tavily:
+                raise ExternalSearchError(
+                    "Tiempo de espera agotado verificando normativa en el Registro Oficial (Tavily).",
+                    stage="capa_15_consulta_rapida_tavily",
+                    http_status=504,
+                ) from exc
             return [], False
 
         evidence: List[Dict[str, str]] = []
+        errors: List[ExternalSearchError] = []
         seen_urls = set()
         for res in results:
-            if isinstance(res, Exception) or not isinstance(res, list):
+            if isinstance(res, Exception):
+                err = (
+                    res
+                    if isinstance(res, ExternalSearchError)
+                    else ExternalSearchError(str(res), stage="capa_15_consulta_rapida_tavily")
+                )
+                errors.append(err)
+                continue
+            if not isinstance(res, list):
                 continue
             for item in res:
                 u = str(item.get("url") or "").strip()
@@ -184,6 +203,10 @@ class QuickConsultService:
                         "extracto": str(item.get("content") or "")[:450],
                     }
                 )
+
+        if use_live_tavily and not evidence and errors and len(errors) == len(bounded_queries):
+            raise errors[0]
+
         return evidence[:5], len(evidence) > 0
 
     def _deterministic_answer(
@@ -523,17 +546,18 @@ class QuickConsultService:
                 system_instruction=detect_sys,
                 prompt=detect_prompt,
                 schema_cls=_NormDetectionSchema,
-                preferred_model="gemini-2.5-flash",
+                preferred_model=self.settings.GEMINI_MODEL_FAST,
                 telemetry=telemetry,
                 temperature=0.05,
                 use_flash_semaphore=True,
+                timeout_seconds=15.0,
             )
 
             cached_norms = self._query_local_norm_cache(
                 db, [*detected.articulos_y_leyes, payload.pregunta]
             )
 
-            # --- PASO 2: Verificación veloz en vivo con Tavily (máx. 2 consultas en paralelo, timeout 8s) ---
+            # --- PASO 2: Verificación veloz en vivo con Tavily (máx. 2 consultas en paralelo) ---
             queries_to_run = []
             for q in (detected.queries_tavily or [])[:2]:
                 q_clean = q.strip()
@@ -549,7 +573,7 @@ class QuickConsultService:
 
             live_evidence, verificado_vivo = await self._run_live_verification(queries_to_run)
 
-            # --- PASO 3: Generación estructurada con Gemini 2.5 Flash ---
+            # --- PASO 3: Generación estructurada con Gemini Flash ---
             answer_sys = (
                 f"FECHA ACTUAL DEL SISTEMA: {today_str} (Año {current_year}). "
                 "Eres un Abogado Litigante Senior experto exclusivamente en normativa vigente de la República del Ecuador. "
@@ -576,10 +600,11 @@ class QuickConsultService:
                 system_instruction=answer_sys,
                 prompt=answer_prompt,
                 schema_cls=_StructuredQuickAnswerSchema,
-                preferred_model="gemini-2.5-flash",
+                preferred_model=self.settings.GEMINI_MODEL_FAST,
                 telemetry=telemetry,
                 temperature=0.1,
                 use_flash_semaphore=True,
+                timeout_seconds=22.0,
             )
 
         structured = _sanitize_ecuador_compliance(structured)

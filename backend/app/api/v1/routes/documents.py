@@ -1,10 +1,17 @@
+import asyncio
 import json
 import uuid
 from typing import List, Optional, get_args
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
+from app.api.v1.error_handlers import (
+    ensure_valid_id_segment,
+    llm_error_response,
+    search_error_response,
+    timeout_error_response,
+)
+from app.core.config import get_settings
 from app.core.telemetry import CaseTelemetry
 from app.db.models import CasoDocumento, CasoUsuario, get_db
 from app.schemas.documents import (
@@ -26,6 +33,7 @@ from app.services.document_processor import (
 )
 from app.services.dossier_consolidator import DossierConsolidator
 from app.services.gemini_client import GeminiExecutionError
+from app.services.search_client import ExternalSearchError
 
 router = APIRouter(prefix="/api/v1/casos", tags=["Bóveda Documental (Capa 8)"])
 
@@ -144,6 +152,7 @@ async def subir_documento_caso(
     nota_abogado: str = Form(""),
     db: Session = Depends(get_db),
 ):
+    case_id = ensure_valid_id_segment(case_id, "case_id")
     caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
     if not caso:
         raise HTTPException(status_code=404, detail="Caso no encontrado.")
@@ -164,28 +173,39 @@ async def subir_documento_caso(
     raw_bytes = await file.read()
     doc_id = str(uuid.uuid4())
     telemetry = CaseTelemetry()
+    settings = get_settings()
+    stage_timeout = max(0.05, float(settings.STAGE_TIMEOUT_SECONDS))
+    stored_rel_path: Optional[str] = None
+    doc_committed = False
 
     try:
         with telemetry.track_stage("capa_8_extraccion_archivo"):
-            processed = await doc_processor.process_and_store(
-                case_id=case_id,
-                doc_id=doc_id,
-                filename=file.filename or "documento",
-                content=raw_bytes,
-                content_type=file.content_type,
-                telemetry=telemetry,
+            processed = await asyncio.wait_for(
+                doc_processor.process_and_store(
+                    case_id=case_id,
+                    doc_id=doc_id,
+                    filename=file.filename or "documento",
+                    content=raw_bytes,
+                    content_type=file.content_type,
+                    telemetry=telemetry,
+                ),
+                timeout=stage_timeout,
             )
+            stored_rel_path = processed.ruta_almacenamiento
 
         with telemetry.track_stage("capa_8_perfil_documental"):
-            profile = await dossier_analyzer.extract_document_profile(
-                materia_id=caso.materia_id,
-                nombre_archivo=processed.nombre_archivo,
-                origen=origen_clean,
-                categoria_documental=cat_clean,
-                nota_abogado=nota_abogado.strip(),
-                texto_extraido=processed.texto_extraido,
-                relato_usuario=caso.relato_original,
-                telemetry=telemetry,
+            profile = await asyncio.wait_for(
+                dossier_analyzer.extract_document_profile(
+                    materia_id=caso.materia_id,
+                    nombre_archivo=processed.nombre_archivo,
+                    origen=origen_clean,
+                    categoria_documental=cat_clean,
+                    nota_abogado=nota_abogado.strip(),
+                    texto_extraido=processed.texto_extraido,
+                    relato_usuario=caso.relato_original,
+                    telemetry=telemetry,
+                ),
+                timeout=stage_timeout,
             )
 
         ent_dict = profile.entidades_extraidas.model_dump()
@@ -216,20 +236,36 @@ async def subir_documento_caso(
         db.add(doc_row)
         db.commit()
         db.refresh(doc_row)
+        doc_committed = True
 
-        cruce, consolidated = await _recompute_cross_exam(caso, db, telemetry)
-    except DocumentValidationError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.message)
-    except GeminiExecutionError as exc:
-        return JSONResponse(
-            status_code=exc.http_status,
-            content={
-                "detail": f"Error en motor Gemini ({exc.stage}, modelo {exc.model}): {exc.message}",
-                "error_llm": exc.message,
-                "stage": exc.stage,
-                "model": exc.model,
-            },
+        cruce, consolidated = await asyncio.wait_for(
+            _recompute_cross_exam(caso, db, telemetry),
+            timeout=stage_timeout,
         )
+    except DocumentValidationError as exc:
+        if stored_rel_path and not doc_committed:
+            delete_stored_file(stored_rel_path)
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+    except asyncio.TimeoutError:
+        db.rollback()
+        if stored_rel_path and not doc_committed:
+            delete_stored_file(stored_rel_path)
+        return timeout_error_response("capa_8_documentos", stage_timeout)
+    except ExternalSearchError as exc:
+        db.rollback()
+        if stored_rel_path and not doc_committed:
+            delete_stored_file(stored_rel_path)
+        return search_error_response(exc)
+    except GeminiExecutionError as exc:
+        db.rollback()
+        if stored_rel_path and not doc_committed:
+            delete_stored_file(stored_rel_path)
+        return llm_error_response(exc)
+    except Exception:
+        db.rollback()
+        if stored_rel_path and not doc_committed:
+            delete_stored_file(stored_rel_path)
+        raise
 
     return DocumentUploadResponse(
         documento=_row_to_doc_out(doc_row),
@@ -244,6 +280,7 @@ def listar_documentos_caso(
     case_id: str,
     db: Session = Depends(get_db),
 ) -> DossierListResponse:
+    case_id = ensure_valid_id_segment(case_id, "case_id")
     caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
     if not caso:
         raise HTTPException(status_code=404, detail="Caso no encontrado.")
@@ -278,7 +315,9 @@ async def eliminar_documento_caso(
     case_id: str,
     doc_id: str,
     db: Session = Depends(get_db),
-) -> dict:
+):
+    case_id = ensure_valid_id_segment(case_id, "case_id")
+    doc_id = ensure_valid_id_segment(doc_id, "doc_id")
     caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
     if not caso:
         raise HTTPException(status_code=404, detail="Caso no encontrado.")
@@ -296,7 +335,18 @@ async def eliminar_documento_caso(
     db.commit()
 
     telemetry = CaseTelemetry()
-    cruce, consolidated = await _recompute_cross_exam(caso, db, telemetry)
+    settings = get_settings()
+    stage_timeout = max(0.05, float(settings.STAGE_TIMEOUT_SECONDS))
+    try:
+        cruce, consolidated = await asyncio.wait_for(
+            _recompute_cross_exam(caso, db, telemetry),
+            timeout=stage_timeout,
+        )
+    except asyncio.TimeoutError:
+        return timeout_error_response("capa_8_recalculo_post_eliminacion", stage_timeout)
+    except GeminiExecutionError as exc:
+        return llm_error_response(exc)
+
     return {
         "deleted": True,
         "doc_id": doc_id,
@@ -310,23 +360,23 @@ async def recalcular_cruce_expediente(
     case_id: str,
     db: Session = Depends(get_db),
 ):
+    case_id = ensure_valid_id_segment(case_id, "case_id")
     caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
     if not caso:
         raise HTTPException(status_code=404, detail="Caso no encontrado.")
 
     telemetry = CaseTelemetry()
+    settings = get_settings()
+    stage_timeout = max(0.05, float(settings.STAGE_TIMEOUT_SECONDS))
     try:
-        cruce, _consolidated = await _recompute_cross_exam(caso, db, telemetry)
-    except GeminiExecutionError as exc:
-        return JSONResponse(
-            status_code=exc.http_status,
-            content={
-                "detail": f"Error en motor Gemini ({exc.stage}, modelo {exc.model}): {exc.message}",
-                "error_llm": exc.message,
-                "stage": exc.stage,
-                "model": exc.model,
-            },
+        cruce, _consolidated = await asyncio.wait_for(
+            _recompute_cross_exam(caso, db, telemetry),
+            timeout=stage_timeout,
         )
+    except asyncio.TimeoutError:
+        return timeout_error_response("capa_8_cruce_expediente", stage_timeout)
+    except GeminiExecutionError as exc:
+        return llm_error_response(exc)
 
     if cruce is None:
         return DossierCrossExamination(
@@ -344,6 +394,7 @@ async def obtener_dossier_consolidado(
     case_id: str,
     db: Session = Depends(get_db),
 ):
+    case_id = ensure_valid_id_segment(case_id, "case_id")
     caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
     if not caso:
         raise HTTPException(status_code=404, detail="Caso no encontrado.")
@@ -367,27 +418,26 @@ async def obtener_dossier_consolidado(
         else None
     )
     docs_data = _docs_rows_to_cross_input(rows)
+    settings = get_settings()
+    stage_timeout = max(0.05, float(settings.STAGE_TIMEOUT_SECONDS))
     try:
-        consolidated = await dossier_consolidator.consolidate(
-            materia_id=caso.materia_id,
-            canton=caso.canton,
-            postura=caso.postura or "ACCIONADO",
-            relato_usuario=caso.relato_original,
-            fechas_clave=caso.fechas_clave,
-            docs_data=docs_data,
-            cruce_expediente=cruce,
-            telemetry=telemetry,
+        consolidated = await asyncio.wait_for(
+            dossier_consolidator.consolidate(
+                materia_id=caso.materia_id,
+                canton=caso.canton,
+                postura=caso.postura or "ACCIONADO",
+                relato_usuario=caso.relato_original,
+                fechas_clave=caso.fechas_clave,
+                docs_data=docs_data,
+                cruce_expediente=cruce,
+                telemetry=telemetry,
+            ),
+            timeout=stage_timeout,
         )
+    except asyncio.TimeoutError:
+        return timeout_error_response("capa_11_dossier_consolidado", stage_timeout)
     except GeminiExecutionError as exc:
-        return JSONResponse(
-            status_code=exc.http_status,
-            content={
-                "detail": f"Error en motor Gemini ({exc.stage}, modelo {exc.model}): {exc.message}",
-                "error_llm": exc.message,
-                "stage": exc.stage,
-                "model": exc.model,
-            },
-        )
+        return llm_error_response(exc)
     caso.dossier_consolidado_json = consolidated.model_dump_json()
     db.commit()
     return consolidated
@@ -399,6 +449,7 @@ def actualizar_dossier_consolidado(
     payload: ConsolidatedDossierData,
     db: Session = Depends(get_db),
 ) -> ConsolidatedDossierData:
+    case_id = ensure_valid_id_segment(case_id, "case_id")
     caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
     if not caso:
         raise HTTPException(status_code=404, detail="Caso no encontrado.")

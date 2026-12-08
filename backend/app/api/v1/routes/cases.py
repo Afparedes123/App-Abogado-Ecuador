@@ -1,10 +1,19 @@
+import asyncio
 import json
 import uuid
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
+from app.api.v1.error_handlers import (
+    ensure_valid_id_segment,
+    llm_error_response,
+    search_error_response,
+    timeout_error_response,
+)
+from app.core.config import get_settings
+from app.core.security import sanitize_header_filename
 from app.core.telemetry import CaseTelemetry
 from app.db.models import CasoUsuario, get_db
 from app.domain.legal_catalog import MATTERS_BY_ID, get_matter_or_default, resolve_matter_id
@@ -32,6 +41,7 @@ from app.services.docx_exporter import build_strategy_docx
 from app.services.gemini_client import GeminiExecutionError
 from app.services.refinement_engine import RefinementEngine, apply_refinement_to_strategy
 from app.services.research_orchestrator import ResearchOrchestrator
+from app.services.search_client import ExternalSearchError
 from app.services.strategy_engine import ComplianceGuard, GeminiStrategicOpinionGenerator
 
 router = APIRouter(prefix="/api/v1/casos", tags=["Casos y Estrategia"])
@@ -41,17 +51,7 @@ research_orchestrator = ResearchOrchestrator()
 strategy_engine = GeminiStrategicOpinionGenerator()
 refinement_engine = RefinementEngine()
 
-
-def _llm_error_response(exc: GeminiExecutionError) -> JSONResponse:
-    return JSONResponse(
-        status_code=exc.http_status,
-        content={
-            "detail": f"Error en motor Gemini ({exc.stage}, modelo {exc.model}): {exc.message}",
-            "error_llm": exc.message,
-            "stage": exc.stage,
-            "model": exc.model,
-        },
-    )
+_llm_error_response = llm_error_response
 
 
 def _load_refinements(raw: str) -> List[RefinementItem]:
@@ -137,7 +137,8 @@ def rehidratar_caso(
     payload: RehydrateCaseRequest,
     db: Session = Depends(get_db),
 ) -> dict:
-    existing = db.query(CasoUsuario).filter(CasoUsuario.id == payload.case_id).first()
+    clean_case_id = ensure_valid_id_segment(payload.case_id, "case_id")
+    existing = db.query(CasoUsuario).filter(CasoUsuario.id == clean_case_id).first()
     if existing:
         return {"rehydrated": False, "case_id": existing.id}
 
@@ -145,7 +146,7 @@ def rehidratar_caso(
     matter = get_matter_or_default(resolved_id)
 
     caso = CasoUsuario(
-        id=payload.case_id,
+        id=clean_case_id,
         materia_id=matter.id,
         canton=payload.canton.strip() or "Quito",
         relato_original=payload.relato_original.strip(),
@@ -186,17 +187,25 @@ async def diagnosticar_caso(
     existing_caso = None
     dossier_context = ""
     if payload.case_id:
-        existing_caso = db.query(CasoUsuario).filter(CasoUsuario.id == payload.case_id).first()
+        clean_id = ensure_valid_id_segment(payload.case_id, "case_id")
+        existing_caso = db.query(CasoUsuario).filter(CasoUsuario.id == clean_id).first()
         if existing_caso:
             dossier_context = _build_dossier_context(existing_caso, db)
 
     normalized_payload = payload.model_copy(update={"materia_id": resolved_id})
     telemetry = CaseTelemetry()
+    settings = get_settings()
+    stage_timeout = max(0.05, float(settings.STAGE_TIMEOUT_SECONDS))
     try:
         with telemetry.track_stage("capa_3_diagnostico"):
-            diagnostico, provider_mode = await diagnosis_engine.generate_diagnosis(
-                normalized_payload, telemetry, dossier_summary=dossier_context
+            diagnostico, provider_mode = await asyncio.wait_for(
+                diagnosis_engine.generate_diagnosis(
+                    normalized_payload, telemetry, dossier_summary=dossier_context
+                ),
+                timeout=stage_timeout,
             )
+    except asyncio.TimeoutError:
+        return timeout_error_response("capa_3_diagnostico", stage_timeout)
     except GeminiExecutionError as exc:
         return _llm_error_response(exc)
 
@@ -246,6 +255,7 @@ async def rediagnosticar_con_documentos(
     case_id: str,
     db: Session = Depends(get_db),
 ):
+    case_id = ensure_valid_id_segment(case_id, "case_id")
     caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
     if not caso:
         raise HTTPException(status_code=404, detail="Caso no encontrado.")
@@ -259,11 +269,18 @@ async def rediagnosticar_con_documentos(
         documentos_disponibles=caso.documentos_disponibles,
     )
     telemetry = CaseTelemetry()
+    settings = get_settings()
+    stage_timeout = max(0.05, float(settings.STAGE_TIMEOUT_SECONDS))
     try:
         with telemetry.track_stage("capa_3_rediagnostico_dossier"):
-            diagnostico, provider_mode = await diagnosis_engine.generate_diagnosis(
-                req, telemetry, dossier_summary=dossier_context
+            diagnostico, provider_mode = await asyncio.wait_for(
+                diagnosis_engine.generate_diagnosis(
+                    req, telemetry, dossier_summary=dossier_context
+                ),
+                timeout=stage_timeout,
             )
+    except asyncio.TimeoutError:
+        return timeout_error_response("capa_3_rediagnostico_dossier", stage_timeout)
     except GeminiExecutionError as exc:
         return _llm_error_response(exc)
 
@@ -291,6 +308,7 @@ def actualizar_problema_juridico(
     payload: DiagnosisUpdateRequest,
     db: Session = Depends(get_db),
 ) -> dict:
+    case_id = ensure_valid_id_segment(case_id, "case_id")
     caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
     if not caso:
         raise HTTPException(status_code=404, detail="Caso no encontrado.")
@@ -309,6 +327,7 @@ async def construir_estrategia(
     payload: StrategyRequest,
     db: Session = Depends(get_db),
 ):
+    case_id = ensure_valid_id_segment(case_id, "case_id")
     caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
     if not caso:
         raise HTTPException(status_code=404, detail="Caso no encontrado.")
@@ -329,8 +348,11 @@ async def construir_estrategia(
             dossier_consolidado_dict = None
 
     telemetry = CaseTelemetry()
-    try:
-        bundle = await research_orchestrator.execute(
+    settings = get_settings()
+    combined_timeout = max(0.05, float(settings.STAGE_TIMEOUT_SECONDS) * 1.5)
+
+    async def _run_research_and_strategy():
+        bundle_res = await research_orchestrator.execute(
             db=db,
             materia_id=caso.materia_id,
             problema_juridico=problema_final,
@@ -345,16 +367,27 @@ async def construir_estrategia(
         )
 
         with telemetry.track_stage("capa_5_estrategia"):
-            estrategia, compliance = await strategy_engine.generate_strategy(
+            estrategia_res, compliance_res = await strategy_engine.generate_strategy(
                 materia_id=caso.materia_id,
                 canton=caso.canton,
                 relato_hechos=caso.relato_original,
                 problema_juridico=problema_final,
                 postura=payload.postura,
-                bundle=bundle,
+                bundle=bundle_res,
                 telemetry=telemetry,
                 dossier_summary=dossier_context,
             )
+        return bundle_res, estrategia_res, compliance_res
+
+    try:
+        bundle, estrategia, compliance = await asyncio.wait_for(
+            _run_research_and_strategy(),
+            timeout=combined_timeout,
+        )
+    except asyncio.TimeoutError:
+        return timeout_error_response("capa_4_5_investigacion_y_estrategia", combined_timeout)
+    except ExternalSearchError as exc:
+        return search_error_response(exc)
     except GeminiExecutionError as exc:
         return _llm_error_response(exc)
 
@@ -393,6 +426,7 @@ async def preguntar_y_afinar_estrategia(
     payload: RefinementRequest,
     db: Session = Depends(get_db),
 ):
+    case_id = ensure_valid_id_segment(case_id, "case_id")
     caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
     if not caso:
         raise HTTPException(status_code=404, detail="Caso no encontrado.")
@@ -413,20 +447,27 @@ async def preguntar_y_afinar_estrategia(
     )
 
     telemetry = CaseTelemetry()
+    settings = get_settings()
+    stage_timeout = max(0.05, float(settings.STAGE_TIMEOUT_SECONDS))
     try:
         with telemetry.track_stage("capa_6_refinamiento"):
-            item = await refinement_engine.answer_and_refine(
-                materia_id=caso.materia_id,
-                canton=caso.canton,
-                postura=postura,
-                relato_hechos=caso.relato_original,
-                problema_juridico=caso.problema_juridico_editado,
-                bundle=bundle,
-                estrategia_actual=estrategia_actual,
-                refinamientos_previos=refinamientos_previos,
-                request=payload,
-                telemetry=telemetry,
+            item = await asyncio.wait_for(
+                refinement_engine.answer_and_refine(
+                    materia_id=caso.materia_id,
+                    canton=caso.canton,
+                    postura=postura,
+                    relato_hechos=caso.relato_original,
+                    problema_juridico=caso.problema_juridico_editado,
+                    bundle=bundle,
+                    estrategia_actual=estrategia_actual,
+                    refinamientos_previos=refinamientos_previos,
+                    request=payload,
+                    telemetry=telemetry,
+                ),
+                timeout=stage_timeout,
             )
+    except asyncio.TimeoutError:
+        return timeout_error_response("capa_6_refinamiento", stage_timeout)
     except GeminiExecutionError as exc:
         return _llm_error_response(exc)
 
@@ -464,6 +505,7 @@ async def preguntar_y_afinar_estrategia(
 
 @router.get("/{case_id}", response_model=CaseDetailResponse)
 def obtener_caso(case_id: str, db: Session = Depends(get_db)) -> CaseDetailResponse:
+    case_id = ensure_valid_id_segment(case_id, "case_id")
     caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
     if not caso:
         raise HTTPException(status_code=404, detail="Caso no encontrado.")
@@ -487,6 +529,7 @@ def obtener_caso(case_id: str, db: Session = Depends(get_db)) -> CaseDetailRespo
 
 @router.get("/{case_id}/exportar-docx")
 def exportar_docx(case_id: str, db: Session = Depends(get_db)) -> Response:
+    case_id = ensure_valid_id_segment(case_id, "case_id")
     caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
     if not caso:
         raise HTTPException(status_code=404, detail="Caso no encontrado.")
@@ -519,7 +562,10 @@ def exportar_docx(case_id: str, db: Session = Depends(get_db)) -> Response:
     )
 
     docx_bytes = build_strategy_docx(strategy_resp)
-    filename = f"dictamen_{caso.materia_id}_{caso.id[:8]}.docx"
+    filename = sanitize_header_filename(
+        f"dictamen_{caso.materia_id}_{caso.id[:8]}.docx",
+        fallback="dictamen.docx",
+    )
     return Response(
         content=docx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",

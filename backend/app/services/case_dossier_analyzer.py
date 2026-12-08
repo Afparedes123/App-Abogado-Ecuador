@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 from typing import Any, Dict, List, Optional
@@ -11,6 +12,11 @@ from app.schemas.documents import (
     DossierCrossExamination,
     EntidadesExtraidas,
     ExtractedDocumentProfile,
+)
+from app.services.document_processor import (
+    HEAVY_DOC_CHUNK_THRESHOLD,
+    build_preservative_legal_digest,
+    split_legal_text_into_chunks,
 )
 from app.services.gemini_client import generate_structured_with_gemini
 
@@ -51,6 +57,59 @@ class CaseDossierAnalyzer:
             texto_extraido=texto_extraido,
         )
 
+    @staticmethod
+    def _merge_profiles(profiles: List[ExtractedDocumentProfile]) -> ExtractedDocumentProfile:
+        if len(profiles) == 1:
+            return profiles[0]
+
+        def _dedup(seq: List[str], limit: int = 40) -> List[str]:
+            out: List[str] = []
+            seen = set()
+            for item in seq:
+                clean = (item or "").strip()
+                k = clean.lower()
+                if clean and k not in seen:
+                    seen.add(k)
+                    out.append(clean)
+                if len(out) >= limit:
+                    break
+            return out
+
+        ent = EntidadesExtraidas(
+            personas=_dedup([x for p in profiles for x in p.entidades_extraidas.personas]),
+            cedulas_ruc=_dedup([x for p in profiles for x in p.entidades_extraidas.cedulas_ruc]),
+            fechas_exactas=_dedup([x for p in profiles for x in p.entidades_extraidas.fechas_exactas]),
+            montos=_dedup([x for p in profiles for x in p.entidades_extraidas.montos]),
+            numeros_juicio_satje=_dedup([x for p in profiles for x in p.entidades_extraidas.numeros_juicio_satje]),
+            noticias_del_delito=_dedup([x for p in profiles for x in p.entidades_extraidas.noticias_del_delito]),
+            numeros_boleta=_dedup([x for p in profiles for x in p.entidades_extraidas.numeros_boleta]),
+            direcciones=_dedup([x for p in profiles for x in p.entidades_extraidas.direcciones]),
+            placas=_dedup([x for p in profiles for x in p.entidades_extraidas.placas]),
+            folios=_dedup([x for p in profiles for x in p.entidades_extraidas.folios]),
+        )
+
+        auds = [p.auditoria_adversaria for p in profiles if p.auditoria_adversaria is not None]
+        merged_aud = (
+            AuditoriaAdversaria(
+                afirmaciones_sin_respaldo=_dedup([x for a in auds for x in a.afirmaciones_sin_respaldo], 25),
+                vicios_forma_o_motivacion=_dedup([x for a in auds for x in a.vicios_forma_o_motivacion], 25),
+                plazos_vencidos_o_caducidad=_dedup([x for a in auds for x in a.plazos_vencidos_o_caducidad], 25),
+                contradicciones_internas=_dedup([x for a in auds for x in a.contradicciones_internas], 25),
+                observaciones_clave=" | ".join(_dedup([a.observaciones_clave for a in auds], 5)),
+            )
+            if auds
+            else None
+        )
+
+        resumenes = _dedup([p.resumen_probatorio for p in profiles], 6)
+        return ExtractedDocumentProfile(
+            resumen_probatorio=" ".join(resumenes) or "Documento procesado por bloques.",
+            hechos_verificables=_dedup([x for p in profiles for x in p.hechos_verificables], 30),
+            citas_literales_relevantes=_dedup([x for p in profiles for x in p.citas_literales_relevantes], 20),
+            entidades_extraidas=ent,
+            auditoria_adversaria=merged_aud,
+        )
+
     async def _gemini_extract_profile(
         self,
         *,
@@ -77,8 +136,22 @@ class CaseDossierAnalyzer:
             else "Como el documento es de origen PROPIO, deja `auditoria_adversaria`: null."
         )
 
-        prompt = f"""
-Analiza el siguiente documento incorporado al expediente judicial ecuatoriano:
+        if len(texto_extraido or "") > HEAVY_DOC_CHUNK_THRESHOLD:
+            raw_chunks = split_legal_text_into_chunks(texto_extraido, chunk_size=18_000, overlap=600)
+            if len(raw_chunks) > 5:
+                # Preservar bloque inicial, bloques clave intermedios condensados y bloque final (parte resolutiva)
+                mid_text = "\n\n".join(raw_chunks[1:-1])
+                mid_digest = build_preservative_legal_digest(mid_text, threshold=18_000, budget=18_000)
+                blocks = [raw_chunks[0], mid_digest, raw_chunks[-1]]
+            else:
+                blocks = raw_chunks
+        else:
+            blocks = [texto_extraido]
+
+        async def _extract_block(block_idx: int, total_blocks: int, block_text: str) -> ExtractedDocumentProfile:
+            block_tag = f" (Bloque {block_idx}/{total_blocks})" if total_blocks > 1 else ""
+            prompt = f"""
+Analiza el siguiente documento incorporado al expediente judicial ecuatoriano{block_tag}:
 - Materia: {matter.nombre} (Régimen: {matter.regimen_procesal})
 - Archivo: {nombre_archivo}
 - Origen: {origen}
@@ -86,13 +159,13 @@ Analiza el siguiente documento incorporado al expediente judicial ecuatoriano:
 - Nota del abogado: {nota_abogado or "Ninguna"}
 - Relato base del cliente (referencia): {relato_usuario[:1200]}
 
-TEXTO ÍNTEGRO EXTRAÍDO DEL DOCUMENTO:
-{texto_extraido[:18000]}
+TEXTO EXTRAÍDO DEL DOCUMENTO{block_tag}:
+{block_text}
 
 INSTRUCCIONES:
 1. Extrae `entidades_extraidas` (personas, cedulas_ruc, fechas_exactas, montos, numeros_juicio_satje, noticias_del_delito, numeros_boleta, direcciones, placas, folios) SOLO si figuran literalmente en el texto.
-2. Extrae `hechos_verificables` y `citas_literales_relevantes` exactas del documento.
-3. Redacta un `resumen_probatorio` conciso indicando qué prueba o acredita (o pretende acreditar) este documento.
+2. Extrae `hechos_verificables`, pretensiones, parte resolutiva y `citas_literales_relevantes` exactas del documento.
+3. Redacta un `resumen_probatorio` conciso indicando qué prueba o acredita (o pretende acreditar) este bloque documental.
 4. {adversaria_rule}
 
 Devuelve ÚNICAMENTE JSON válido conforme al esquema:
@@ -121,16 +194,22 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema:
   }}
 }}
 """
-        profile, _model = await generate_structured_with_gemini(
-            stage="capa_8_analisis_documento",
-            system_instruction=system_instruction,
-            prompt=prompt,
-            schema_cls=ExtractedDocumentProfile,
-            preferred_model=self.settings.GEMINI_MODEL_FAST,
-            telemetry=telemetry,
-            temperature=0.05,
+            profile, _model = await generate_structured_with_gemini(
+                stage="capa_8_analisis_documento",
+                system_instruction=system_instruction,
+                prompt=prompt,
+                schema_cls=ExtractedDocumentProfile,
+                preferred_model=self.settings.GEMINI_MODEL_FAST,
+                telemetry=telemetry,
+                temperature=0.05,
+                use_flash_semaphore=True,
+            )
+            return profile
+
+        profiles = await asyncio.gather(
+            *[_extract_block(i, len(blocks), b) for i, b in enumerate(blocks, start=1)]
         )
-        return profile
+        return self._merge_profiles(list(profiles))
 
     def _deterministic_extract_profile(
         self,
@@ -307,14 +386,21 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema:
         telemetry: CaseTelemetry,
     ) -> DossierCrossExamination:
         matter = get_matter_or_default(materia_id)
+        total_docs = max(1, len(propios) + len(contrapartes))
+        per_doc_budget = max(2500, min(6500, 40000 // total_docs))
 
         def _compact(items: List[Dict[str, Any]]) -> str:
             parts = []
             for d in items:
+                digest = build_preservative_legal_digest(
+                    d.get("texto_extraido") or "",
+                    threshold=min(HEAVY_DOC_CHUNK_THRESHOLD, per_doc_budget),
+                    budget=per_doc_budget,
+                )
                 parts.append(
                     f"--- ARCHIVO: {d['nombre_archivo']} ({d['categoria_documental']}, {d['origen']}) ---\n"
                     f"Entidades: {json.dumps(d['entidades_extraidas'], ensure_ascii=False)}\n"
-                    f"Texto/Hechos:\n{d['texto_extraido'][:3500]}"
+                    f"Texto/Hechos:\n{digest}"
                 )
             return "\n\n".join(parts)
 

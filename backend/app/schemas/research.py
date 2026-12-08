@@ -1,20 +1,9 @@
 from __future__ import annotations
 
-from typing import Annotated, Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, BeforeValidator, Field
+from typing import Dict, List, Literal
+from pydantic import BaseModel, Field
 
-
-def _coerce_str(v: Any) -> str:
-    if v is None:
-        return ""
-    if isinstance(v, list):
-        return "; ".join(str(x) for x in v if x is not None)
-    if isinstance(v, dict):
-        return "; ".join(f"{k}: {val}" for k, val in v.items() if val is not None)
-    return str(v)
-
-
-CoercedStr = Annotated[str, BeforeValidator(_coerce_str)]
+from app.schemas._coercions import ResearchStr as CoercedStr
 
 OrganoJurisprudencial = Literal["CCE", "CNJ"]
 NivelBusquedaOrigen = Literal[

@@ -1,33 +1,9 @@
-from typing import Annotated, Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, BeforeValidator, Field
+from typing import Any, Dict, List, Literal, Optional
+from pydantic import BaseModel, Field
 
+from app.schemas._coercions import CoercedStr
+from app.schemas._coercions import StrList as CoercedStrList
 from app.schemas.research import CascadingSearchMetadata, VerifiedPrecedent
-
-
-def _coerce_to_str(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, list):
-        parts = [str(item).strip() for item in value if item is not None and str(item).strip()]
-        return "\n".join(f"• {p}" for p in parts) if len(parts) > 1 else (parts[0] if parts else "")
-    return str(value)
-
-
-def _coerce_to_str_list(value: Any) -> List[str]:
-    if value is None:
-        return []
-    if isinstance(value, list):
-        return [str(item).strip() for item in value if item is not None and str(item).strip()]
-    if isinstance(value, str):
-        lines = [ln.strip(" •-\t") for ln in value.splitlines() if ln.strip(" •-\t")]
-        return lines if lines else ([value.strip()] if value.strip() else [])
-    return [str(value)]
-
-
-CoercedStr = Annotated[str, BeforeValidator(_coerce_to_str)]
-CoercedStrList = Annotated[List[str], BeforeValidator(_coerce_to_str_list)]
 
 
 PosturaLitigio = Literal["ACCIONANTE", "ACCIONADO"]

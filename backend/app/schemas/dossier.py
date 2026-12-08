@@ -1,44 +1,7 @@
-from typing import Annotated, Any, List, Optional
-from pydantic import BaseModel, BeforeValidator, Field
+from typing import List, Optional
+from pydantic import BaseModel, Field
 
-
-def _coerce_optional_str(value: Any) -> Optional[str]:
-    if value is None:
-        return None
-    if isinstance(value, str):
-        cleaned = value.strip()
-        return cleaned if cleaned else None
-    if isinstance(value, list):
-        parts = [str(x).strip() for x in value if x is not None and str(x).strip()]
-        return "; ".join(parts) if parts else None
-    cleaned = str(value).strip()
-    return cleaned if cleaned else None
-
-
-def _coerce_req_str(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value.strip()
-    if isinstance(value, list):
-        return "; ".join(str(x).strip() for x in value if x is not None and str(x).strip())
-    return str(value).strip()
-
-
-def _coerce_str_list(value: Any) -> List[str]:
-    if value is None:
-        return []
-    if isinstance(value, list):
-        return [str(x).strip() for x in value if x is not None and str(x).strip()]
-    if isinstance(value, str):
-        lines = [ln.strip(" •-\t") for ln in value.splitlines() if ln.strip(" •-\t")]
-        return lines if lines else ([value.strip()] if value.strip() else [])
-    return [str(value).strip()]
-
-
-OptStr = Annotated[Optional[str], BeforeValidator(_coerce_optional_str)]
-ReqStr = Annotated[str, BeforeValidator(_coerce_req_str)]
-StrList = Annotated[List[str], BeforeValidator(_coerce_str_list)]
+from app.schemas._coercions import OptStr, ReqStr, StrList
 
 
 class ParteProcesalData(BaseModel):

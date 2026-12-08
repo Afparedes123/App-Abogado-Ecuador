@@ -1,6 +1,5 @@
 import json
 import re
-from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.config import get_settings
@@ -14,6 +13,10 @@ from app.schemas.dossier import (
     ParteAccionadaData,
     ParteProcesalData,
     PruebaCatalogoItem,
+)
+from app.services.document_processor import (
+    HEAVY_DOC_CHUNK_THRESHOLD,
+    build_preservative_legal_digest,
 )
 from app.services.gemini_client import generate_structured_with_gemini
 
@@ -145,15 +148,23 @@ class DossierConsolidator:
             "Si dos documentos presentan fechas o montos distintos, registra AMBOS valores explícitamente en `analisis_tecnico_documental.vicios_y_contradicciones_contraparte`."
         )
 
+        # Escalabilidad: presupuesto adaptativo por documento preservando fechas, cédulas, montos, pretensiones y parte resolutiva
+        per_doc_budget = max(2800, min(8000, 48000 // max(1, len(docs_data))))
         docs_summary = []
         for idx, d in enumerate(docs_data, start=1):
+            raw_txt = d.get("texto_extraido") or ""
+            digest_txt = build_preservative_legal_digest(
+                raw_txt,
+                threshold=min(HEAVY_DOC_CHUNK_THRESHOLD, per_doc_budget),
+                budget=per_doc_budget,
+            )
             docs_summary.append(
                 f"=== ANEXO {idx}: {d['nombre_archivo']} | Origen: {d['origen']} | Categoría: {d['categoria_documental']} ===\n"
                 f"Nota abogado: {d.get('nota_abogado') or 'Ninguna'}\n"
                 f"Resumen probatorio: {d.get('resumen_probatorio') or ''}\n"
                 f"Entidades previas: {json.dumps(d.get('entidades_extraidas') or {}, ensure_ascii=False)}\n"
                 f"Auditoría adversaria: {json.dumps(d.get('auditoria_adversaria') or {}, ensure_ascii=False)}\n"
-                f"Texto extraído:\n{(d.get('texto_extraido') or '')[:4000]}"
+                f"Contenido clave extraído ({len(raw_txt)} chars originales):\n{digest_txt}"
             )
 
         prompt = f"""
@@ -162,7 +173,7 @@ Cantón base: {canton} | Postura del cliente: {postura} | Fechas clave: {fechas_
 Relato del cliente: {relato_usuario}
 
 MATRIZ CONTRADICTORIA PREVIA (Capa 8):
-{json.dumps(cruce_expediente or {}, ensure_ascii=False)[:2500]}
+{json.dumps(cruce_expediente or {}, ensure_ascii=False)[:3000]}
 
 DOCUMENTOS ADJUNTOS AL EXPEDIENTE:
 {chr(10).join(docs_summary)}

@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS casos_usuarios (
     estrategia_json TEXT DEFAULT '',
     refinamientos_json TEXT DEFAULT '',
     cruce_expediente_json TEXT DEFAULT '',
+    dossier_consolidado_json TEXT DEFAULT '',
     telemetria_json TEXT DEFAULT '',
     created_at TIMESTAMP NOT NULL,
     updated_at TIMESTAMP NOT NULL
@@ -92,3 +93,38 @@ CREATE TABLE IF NOT EXISTS caso_escritos (
 );
 
 CREATE INDEX IF NOT EXISTS idx_caso_escritos_case_id ON caso_escritos(case_id);
+
+CREATE TABLE IF NOT EXISTS normativa_pdf_cache (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT NOT NULL UNIQUE,
+    nombre_oficial TEXT NOT NULL,
+    sigla TEXT DEFAULT '',
+    url_pdf_oficial TEXT NOT NULL,
+    dominio_fuente TEXT DEFAULT '',
+    ruta_pdf_local TEXT NOT NULL,
+    tamano_bytes INTEGER NOT NULL DEFAULT 0,
+    total_paginas INTEGER NOT NULL DEFAULT 0,
+    ultima_reforma_detectada TEXT DEFAULT '',
+    fecha_ultima_reforma_pdf DATE NULL,
+    reformas_posteriores_json TEXT DEFAULT '[]',
+    alerta_reforma_json TEXT DEFAULT '',
+    estado_vigencia TEXT NOT NULL DEFAULT 'VIGENTE',
+    verificado_en TIMESTAMP NOT NULL,
+    expira_en TIMESTAMP NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_normativa_pdf_slug ON normativa_pdf_cache(slug);
+
+CREATE TABLE IF NOT EXISTS consultas_rapidas (
+    id TEXT PRIMARY KEY,
+    parent_id TEXT NULL,
+    pregunta TEXT NOT NULL,
+    materia_detectada TEXT DEFAULT '',
+    tipo_consulta TEXT NOT NULL DEFAULT 'OTRO',
+    respuesta_json TEXT NOT NULL,
+    verificado_en_vivo BOOLEAN NOT NULL DEFAULT 0,
+    latencia_ms INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMP NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_consultas_rapidas_parent_id ON consultas_rapidas(parent_id);

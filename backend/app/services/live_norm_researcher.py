@@ -6,13 +6,13 @@ import re
 from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
-from tavily import TavilyClient
-
 from app.core.config import get_settings
+from app.core.security import is_safe_public_http_url
 from app.core.telemetry import CaseTelemetry
 from app.domain.legal_catalog import get_matter_or_default
 from app.schemas.strategy import NormativaVerificada
 from app.services.auto_cache_service import AutoCacheService
+from app.services.search_client import ExternalSearchError, tavily_search_with_retry
 
 logger = logging.getLogger("app.live_norm_researcher")
 
@@ -60,7 +60,7 @@ NOISE_PATTERNS = (
 
 
 def is_clean_official_url(url: str) -> bool:
-    if not url:
+    if not is_safe_public_http_url(url):
         return False
     low = url.lower()
     if any(seg in low for seg in BLOCKED_URL_SEGMENTS):
@@ -294,42 +294,61 @@ class LiveNormResearcher:
         telemetry.cache_misses += 1
 
         if self.settings.use_live_search:
-            try:
-                live_items = await self._search_tavily(queries)
-                if live_items:
-                    cache_service.upsert_normativa(cache_scope, live_items)
-                    return live_items
-            except Exception as exc:
-                logger.warning("Tavily Capa 4A falló (%s); usando normativa base verificada.", exc)
+            # Prohibido fallback silencioso a plantillas cuando TAVILY_API_KEY está activa y el proveedor falla
+            live_items = await self._search_tavily(queries)
+            if live_items:
+                cache_service.upsert_normativa(cache_scope, live_items)
+                return live_items
+            # Si Tavily respondió 200 sin resultados tras filtrar, devolver lista vacía honesta (sin inventar respaldo estático)
+            return []
 
         fallback_items = FALLBACK_NORMS_BY_MATTER.get(materia_id, FALLBACK_NORMS_BY_MATTER["civil_sucesiones"])
         cache_service.upsert_normativa(cache_scope, fallback_items)
         return fallback_items
 
     async def _search_tavily(self, queries: List[str]) -> List[NormativaVerificada]:
-        client = TavilyClient(api_key=self.settings.TAVILY_API_KEY)
         results: List[NormativaVerificada] = []
         seen_urls = set()
 
-        def _one_search(q: str):
-            return client.search(
-                query=q,
-                search_depth="basic",
-                include_domains=ECUADOR_OFFICIAL_DOMAINS,
-                exclude_domains=BLOCKED_DOMAINS,
-                max_results=4,
+        bounded_queries = queries[:3]
+        try:
+            responses = await asyncio.wait_for(
+                asyncio.gather(
+                    *[
+                        tavily_search_with_retry(
+                            stage="capa_4a_normativa_tavily",
+                            query=q,
+                            include_domains=ECUADOR_OFFICIAL_DOMAINS,
+                            exclude_domains=BLOCKED_DOMAINS,
+                            max_results=4,
+                        )
+                        for q in bounded_queries
+                    ],
+                    return_exceptions=True,
+                ),
+                timeout=max(5.0, self.settings.SEARCH_TIMEOUT_SECONDS * 2),
             )
+        except asyncio.TimeoutError as exc:
+            raise ExternalSearchError(
+                "Tiempo de espera agotado consultando normativa vigente en Tavily.",
+                stage="capa_4a_normativa_tavily",
+                http_status=504,
+            ) from exc
 
-        responses = await asyncio.gather(
-            *[asyncio.to_thread(_one_search, q) for q in queries[:3]],
-            return_exceptions=True,
-        )
-
+        errors: List[ExternalSearchError] = []
         for idx, response in enumerate(responses):
-            if isinstance(response, Exception) or not isinstance(response, dict):
+            if isinstance(response, Exception):
+                err = (
+                    response
+                    if isinstance(response, ExternalSearchError)
+                    else ExternalSearchError(str(response), stage="capa_4a_normativa_tavily")
+                )
+                errors.append(err)
                 continue
-            query = queries[idx]
-            for item in response.get("results", []):
+            if not isinstance(response, list):
+                continue
+            query = bounded_queries[idx]
+            for item in response:
                 url = item.get("url", "")
                 if url in seen_urls or not is_clean_official_url(url):
                     continue
@@ -361,4 +380,7 @@ class LiveNormResearcher:
                         desde_cache=False,
                     )
                 )
+
+        if not results and errors and len(errors) == len(bounded_queries):
+            raise errors[0]
         return results

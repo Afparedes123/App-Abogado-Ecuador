@@ -286,7 +286,6 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
             preferred_model=self.settings.GEMINI_MODEL_REASONING,
             telemetry=telemetry,
             temperature=0.2,
-            allow_flash_quota_fallback=True,
         )
 
     def _deterministic_strategy(

@@ -1,30 +1,8 @@
-from typing import Annotated, Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, BeforeValidator, Field
+from typing import Any, Dict, List, Literal, Optional
+from pydantic import BaseModel, Field
 
-
-def _coerce_p_str(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, list):
-        return "\n".join(str(x).strip() for x in value if x is not None and str(x).strip())
-    return str(value)
-
-
-def _coerce_p_list(value: Any) -> List[str]:
-    if value is None:
-        return []
-    if isinstance(value, list):
-        return [str(x).strip() for x in value if x is not None and str(x).strip()]
-    if isinstance(value, str):
-        lines = [ln.strip(" •-\t") for ln in value.splitlines() if ln.strip(" •-\t")]
-        return lines if lines else ([value.strip()] if value.strip() else [])
-    return [str(value)]
-
-
-PleadStr = Annotated[str, BeforeValidator(_coerce_p_str)]
-PleadStrList = Annotated[List[str], BeforeValidator(_coerce_p_list)]
+from app.schemas._coercions import MultilineStr as PleadStr
+from app.schemas._coercions import StrList as PleadStrList
 
 
 TipoEscrito = Literal[

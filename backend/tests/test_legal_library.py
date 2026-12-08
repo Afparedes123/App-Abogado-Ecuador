@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from fastapi.testclient import TestClient
-import fitz  # PyMuPDF
+import pymupdf
 
 from app.db.init_db import init_db
 from app.db.models import NormativaPdfCache, SessionLocal
@@ -26,7 +26,7 @@ def _make_sample_pdf_bytes(
     pages_count: int = 4,
     header: str = "REPÚBLICA DEL ECUADOR — ASAMBLEA NACIONAL",
 ) -> bytes:
-    doc = fitz.open()
+    doc = pymupdf.open()
     for i in range(pages_count):
         pg = doc.new_page(width=595, height=842)
         if i == 0:
@@ -190,7 +190,7 @@ def test_api_biblioteca_resolver_cogep_y_coip_stream_pdf_y_buscar_articulo():
     assert r_pdf_cogep.content.startswith(b"%PDF-")
 
     # Verificar que PyMuPDF abre el stream descargado
-    doc_check = fitz.open(stream=r_pdf_cogep.content, filetype="pdf")
+    doc_check = pymupdf.open(stream=r_pdf_cogep.content, filetype="pdf")
     assert doc_check.page_count >= 3
     doc_check.close()
 
@@ -223,7 +223,7 @@ def test_api_biblioteca_resolver_cogep_y_coip_stream_pdf_y_buscar_articulo():
 
 
 def _make_custom_dated_pdf(title: str, reform_line: str, extra_last_page: str = "") -> bytes:
-    doc = fitz.open()
+    doc = pymupdf.open()
     for i in range(4):
         pg = doc.new_page(width=595, height=842)
         if i == 0:

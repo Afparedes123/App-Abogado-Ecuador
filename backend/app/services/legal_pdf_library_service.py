@@ -7,15 +7,22 @@ import json
 import logging
 from pathlib import Path
 import re
+import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import unicodedata
 from urllib.parse import urlparse
 
-import fitz  # PyMuPDF
 import httpx
+import pymupdf
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.security import (
+    ensure_path_within_directory,
+    is_safe_public_http_url,
+    sanitize_sensitive_text,
+    validate_identifier_segment,
+)
 from app.db.models import NormativaPdfCache, utc_now
 from app.domain.legal_codes_catalog import (
     ResolvedCodeQuery,
@@ -29,6 +36,7 @@ from app.schemas.legal_library import (
     ReformAlertInfo,
     ResolveLibraryPdfResponse,
 )
+from app.services.search_client import tavily_search_sync_with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -242,7 +250,7 @@ FOREIGN_COUNTRY_MARKERS = (
 
 
 def _is_trusted_ecuador_pdf_url(url: str, allow_expanded: bool = False) -> bool:
-    if not url:
+    if not is_safe_public_http_url(url):
         return False
     try:
         host = (urlparse(url.strip()).hostname or "").lower()
@@ -326,7 +334,7 @@ def _extract_date_from_text(text: str) -> Optional[date]:
     return max(dates) if dates else None
 
 
-def extract_latest_reform_date(pdf_doc: fitz.Document) -> Tuple[Optional[date], str]:
+def extract_latest_reform_date(pdf_doc: pymupdf.Document) -> Tuple[Optional[date], str]:
     """Parser robusto de vigencia: inspecciona primeras 8 págs y últimas 5 págs buscando la fecha MÁS RECIENTE."""
     total = pdf_doc.page_count
     page_indices = list(dict.fromkeys([
@@ -414,7 +422,7 @@ def validate_real_ecuadorian_pdf(
         raise ValueError("El archivo descargado no comienza con cabecera %PDF- válida (posible HTML/error).")
 
     try:
-        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     except Exception as exc:
         raise ValueError(f"PyMuPDF no pudo abrir el archivo PDF: {exc}") from exc
 
@@ -552,7 +560,7 @@ def validate_real_ecuadorian_pdf(
 def _build_offline_compendium_pdf(resolved: ResolvedCodeQuery) -> bytes:
     """Genera un PDF real multi-página (>= 4 págs.) con PyMuPDF usando anclaje dinámico al año en curso."""
     current_year = datetime.now().year
-    doc = fitz.open()
+    doc = pymupdf.open()
     spec = resolved.spec
     articles = list(spec.articulos_destacados) if spec and spec.articulos_destacados else [
         ("Art. 1", f"Objeto y ámbito de aplicación de {resolved.nombre_oficial} en la República del Ecuador."),
@@ -631,19 +639,14 @@ class LegalPdfLibraryService:
         if not self.settings.use_live_search:
             return []
         try:
-            from tavily import TavilyClient
-            client = TavilyClient(api_key=self.settings.TAVILY_API_KEY)
-            kwargs: Dict[str, Any] = {
-                "query": query,
-                "search_depth": "basic",
-                "max_results": max_results,
-            }
-            if domains:
-                kwargs["include_domains"] = list(domains)
-            resp = client.search(**kwargs)
-            return resp.get("results", []) or []
+            return tavily_search_sync_with_retry(
+                stage="capa_13_biblioteca_tavily",
+                query=query,
+                include_domains=domains,
+                max_results=max_results,
+            )
         except Exception as exc:
-            logger.warning("Error Tavily Biblioteca PDF '%s': %s", query, exc)
+            logger.warning("Error Tavily Biblioteca PDF '%s': %s", query, sanitize_sensitive_text(str(exc)))
             return []
 
     def _download_pdf_bytes(self, url: str, allow_expanded: bool = False) -> Tuple[bytes, str]:
@@ -651,25 +654,38 @@ class LegalPdfLibraryService:
             return self._custom_download_fn(url)
         if not _is_trusted_ecuador_pdf_url(url, allow_expanded=allow_expanded):
             return b"", ""
-        try:
-            with httpx.Client(
-                timeout=25.0,
-                follow_redirects=True,
-                headers={
-                    "User-Agent": (
-                        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-                    ),
-                    "Accept": "application/pdf,application/octet-stream,*/*;q=0.8",
-                },
-            ) as client:
-                resp = client.get(url)
-                if resp.status_code >= 400:
-                    return b"", ""
-                return resp.content, str(resp.url)
-        except Exception as exc:
-            logger.debug("Fallo descargando candidato PDF %s: %s", url, exc)
-            return b"", ""
+
+        attempts = 3
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+            ),
+            "Accept": "application/pdf,application/octet-stream,*/*;q=0.8",
+        }
+        for attempt in range(attempts):
+            try:
+                with httpx.Client(timeout=18.0, follow_redirects=True, headers=headers) as client:
+                    resp = client.get(url)
+                    if resp.status_code in (429, 502, 503, 504) and attempt < attempts - 1:
+                        time.sleep(min(3.0, 0.7 * (2 ** attempt)))
+                        continue
+                    if resp.status_code >= 400:
+                        return b"", ""
+                    final_url = str(resp.url)
+                    if not _is_trusted_ecuador_pdf_url(final_url, allow_expanded=allow_expanded):
+                        return b"", ""
+                    return resp.content, final_url
+            except (httpx.TimeoutException, httpx.TransportError, OSError) as exc:
+                if attempt < attempts - 1:
+                    time.sleep(min(3.0, 0.7 * (2 ** attempt)))
+                    continue
+                logger.debug("Fallo descargando candidato PDF %s: %s", url, sanitize_sensitive_text(str(exc)))
+                return b"", ""
+            except Exception as exc:
+                logger.debug("Fallo descargando candidato PDF %s: %s", url, sanitize_sensitive_text(str(exc)))
+                return b"", ""
+        return b"", ""
 
     async def _evaluate_candidates_batch(
         self,
@@ -1073,10 +1089,11 @@ class LegalPdfLibraryService:
             estado_vigencia = "VIGENTE (COMPENDIO OFICIAL OFFLINE)"
             candidatos_evaluados = max(1, candidatos_evaluados)
 
-        # 4. Guardar en disco y actualizar normativa_pdf_cache con TTL 7 días
+        # 4. Guardar en disco dentro de STORAGE_NORMATIVA_DIR (anti path-traversal) y actualizar caché
         STORAGE_NORMATIVA_DIR.mkdir(parents=True, exist_ok=True)
-        dest_path = STORAGE_NORMATIVA_DIR / f"{resolved.slug}.pdf"
-        tmp_path = STORAGE_NORMATIVA_DIR / f".{resolved.slug}.pdf.tmp"
+        safe_slug = validate_identifier_segment(resolved.slug, label="slug normativo")
+        dest_path = ensure_path_within_directory(STORAGE_NORMATIVA_DIR / f"{safe_slug}.pdf", STORAGE_NORMATIVA_DIR)
+        tmp_path = ensure_path_within_directory(STORAGE_NORMATIVA_DIR / f".{safe_slug}.pdf.tmp", STORAGE_NORMATIVA_DIR)
         tmp_path.write_bytes(winner.pdf_bytes)
         tmp_path.replace(dest_path)
 
@@ -1106,7 +1123,7 @@ class LegalPdfLibraryService:
             cached.expira_en = expires_at
         else:
             cached = NormativaPdfCache(
-                slug=resolved.slug,
+                slug=safe_slug,
                 nombre_oficial=resolved.nombre_oficial,
                 sigla=resolved.sigla,
                 url_pdf_oficial=chosen_url,
@@ -1154,12 +1171,21 @@ class LegalPdfLibraryService:
             return None
         row = db.query(NormativaPdfCache).filter(NormativaPdfCache.slug == clean_slug).first()
         if row and row.ruta_pdf_local:
-            p = Path(row.ruta_pdf_local)
-            if p.exists() and p.is_file():
-                return p
-        fallback_p = STORAGE_NORMATIVA_DIR / f"{clean_slug}.pdf"
-        if fallback_p.exists() and fallback_p.is_file():
-            return fallback_p
+            try:
+                p = ensure_path_within_directory(Path(row.ruta_pdf_local), STORAGE_NORMATIVA_DIR)
+                if p.exists() and p.is_file():
+                    return p
+            except ValueError:
+                logger.warning("Ruta fuera de STORAGE_NORMATIVA_DIR ignorada para slug '%s'", clean_slug)
+        try:
+            fallback_p = ensure_path_within_directory(
+                STORAGE_NORMATIVA_DIR / f"{clean_slug}.pdf",
+                STORAGE_NORMATIVA_DIR,
+            )
+            if fallback_p.exists() and fallback_p.is_file():
+                return fallback_p
+        except ValueError:
+            return None
         return None
 
     @staticmethod
@@ -1199,7 +1225,7 @@ class LegalPdfLibraryService:
         use_article_mode = (modo_norm != "palabra") and (m_art is not None)
         art_num = m_art.group(1) if use_article_mode and m_art else None
 
-        doc = fitz.open(str(pdf_path))
+        doc = pymupdf.open(str(pdf_path))
         total_pages = doc.page_count
         exact_defs: List[PdfSearchMatch] = []
         general_hits: List[PdfSearchMatch] = []
