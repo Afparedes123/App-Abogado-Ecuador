@@ -21,6 +21,10 @@ from app.schemas.pleadings import (
 )
 from app.schemas.strategy import VerifiedLegalResearchBundle, VulnerabilidadYBlindaje
 from app.services.gemini_client import generate_structured_with_gemini
+from app.services.statute_guard import (
+    format_statute_anchors_for_prompt,
+    sanitize_or_annotate_misattributions,
+)
 from app.services.strategy_engine import (
     _allowed_ruling_code_set,
     _bundle_has_ruling,
@@ -914,7 +918,7 @@ class PleadingGenerator:
         regime_violations: List[str] = []
 
         def _audit_txt(val: str) -> str:
-            return audit_and_redact_text_block(
+            step1 = audit_and_redact_text_block(
                 val,
                 allowed_codes=allowed_codes,
                 regimen_procesal=effective_regime,
@@ -925,6 +929,10 @@ class PleadingGenerator:
                 regime_violations=regime_violations,
                 redact_unverified_rulings=True,
             )
+            step2, _statute_warnings = sanitize_or_annotate_misattributions(
+                step1, allowed_ruling_codes=allowed_codes
+            )
+            return step2
 
         for sec in struct.secciones:
             sec.titulo = _audit_txt(sec.titulo)
@@ -1013,6 +1021,10 @@ class PleadingGenerator:
             else [r.model_dump() for r in (bundle.sentencias_favorables + bundle.sentencias_adversas_criticas)]
         )
 
+        anchors_block = format_statute_anchors_for_prompt(
+            f"{matter_nombre} {problema_juridico} {relato_hechos[:800]}"
+        )
+
         prompt = f"""
 Redacta un escrito procesal completo del tipo: {tpl.tipo_escrito} ({tpl.nombre}).
 Fundamento procesal de plantilla: {tpl.fundamento_procesal}
@@ -1047,6 +1059,8 @@ DATOS FINALES AUTO-LLENADOS DE PARTES, PROCESO Y ABOGADO (USAR LITERALMENTE; SOL
 INSTRUCCIONES ADICIONALES DEL ABOGADO:
 {instrucciones or "Ninguna"}
 
+{anchors_block}
+
 FUENTES NORMATIVAS Y JURISPRUDENCIALES VERIFICADAS (ÚNICAS SENTENCIAS CITABLES — CON EXTRACTOS LITERALES):
 - Normativa: {json.dumps(norms_verif, ensure_ascii=False)[:2800]}
 - Jurisprudencia: {json.dumps(rulings_verif, ensure_ascii=False)[:4800]}
@@ -1056,6 +1070,7 @@ REGLAS DE REDACCIÓN:
 2. En la narración de hechos usa la cronología exacta de `linea_tiempo_eventos` con fechas, montos y referencias cruzadas (`Anexo 1`, `Anexo 2`...).
 3. En la sección de Anuncio de Prueba / Elementos de Convicción vincula cada documento adjunto de `catalogo_pruebas_y_anexos` con el hecho específico que demuestra y su fundamento de admisibilidad.
 4. En los Fundamentos de Derecho, al citar sentencias de CCE/CNJ, reproduce entre comillas su `extracto_literal_verificado`, indicando el identificador oficial y su `ubicacion_extracto` (párrafo o considerando), usando `como_citar_en_escrito` cuando esté disponible.
+5. EXACTITUD NORMATIVA ESTRICTA: JAMÁS cambies la naturaleza de un artículo (ej. Art. 332 COGEP regula el Procedimiento Sumario y NO medidas cautelares; las providencias preventivas/arraigo constan en Arts. 124, 131 y 133 COGEP y la prohibición de salida en alimentos en Art. Innumerado 25 CONA) y PROHIBIDO apelar genéricamente a jurisprudencia no verificada.
 
 Devuelve ÚNICAMENTE JSON válido con esta estructura:
 {{

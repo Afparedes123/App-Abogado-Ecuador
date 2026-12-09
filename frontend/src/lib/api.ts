@@ -242,6 +242,7 @@ export interface StrategyResponse {
     estrategia_dual_planes?: PlanEstrategicoAlternativo | null;
     estrategia_audiencia?: GuionTacticoAudiencia | null;
     vulnerabilidades_y_blindaje?: VulnerabilidadYBlindaje[];
+    evaluacion_realismo_y_alternativas?: AlcanceYRealismoJuridico | null;
   };
   compliance_report: {
     cumple_ecuador_exclusivo: boolean;
@@ -269,6 +270,33 @@ export interface StrategyResponse {
   estrategia_dual_planes?: PlanEstrategicoAlternativo | null;
   estrategia_audiencia?: GuionTacticoAudiencia | null;
   vulnerabilidades_y_blindaje?: VulnerabilidadYBlindaje[];
+  evaluacion_realismo_y_alternativas?: AlcanceYRealismoJuridico | null;
+}
+
+export interface SolucionAlternativaRealista {
+  titulo: string;
+  via_y_base_legal: string;
+  resultado_esperado: string;
+  riesgos_o_condiciones?: string;
+}
+
+export type NivelExpectativaReal =
+  | "COMPLETO"
+  | "PARCIAL"
+  | "LIMITADO_O_INVIABLE_DIRECTO";
+
+export interface AlcanceYRealismoJuridico {
+  solucion_total_disponible_en_ley_o_jurisprudencia: boolean;
+  nivel_expectativa_real: NivelExpectativaReal;
+  diagnostico_realista: string;
+  soluciones_alternativas: SolucionAlternativaRealista[];
+}
+
+export interface JurisprudenciaRefinamiento {
+  organo: string;
+  numero_sentencia: string;
+  criterio_aplicable: string;
+  url_fuente?: string | null;
 }
 
 export type TipoConsultaRefinamiento =
@@ -308,6 +336,9 @@ export interface RefinementItem {
   seccion_destino: string;
   incorporado_en_estrategia: boolean;
   normas_citadas: string[];
+  jurisprudencia_verificada_citada?: JurisprudenciaRefinamiento[];
+  alcance_y_realismo?: AlcanceYRealismoJuridico | null;
+  alertas_exactitud_normativa?: string[];
   model_used: string;
   created_at: string;
 }
@@ -1511,6 +1542,9 @@ export interface QuickConsultResponse {
   base_legal_exacta: BaseLegalExacta[];
   requisitos_y_plazos_clave: string[];
   alertas_practicas: string[];
+  jurisprudencia_citada?: JurisprudenciaRefinamiento[];
+  evaluacion_realismo_y_alternativas?: AlcanceYRealismoJuridico | null;
+  alertas_exactitud_normativa?: string[];
   verificado_en_vivo: boolean;
   latencia_ms: number;
   created_at: string;

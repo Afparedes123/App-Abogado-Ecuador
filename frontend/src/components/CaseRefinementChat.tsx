@@ -6,10 +6,13 @@ import {
   ArrowRightCircle,
   CheckCircle2,
   ClipboardList,
+  ExternalLink,
   FileText,
   Loader2,
   MessageSquarePlus,
+  Scale,
   Send,
+  ShieldCheck,
   Sparkles,
 } from "lucide-react";
 import {
@@ -250,6 +253,121 @@ export function CaseRefinementChat({
                     {ref.peso_probatorio_o_alcance}
                   </div>
                 )}
+
+                {ref.jurisprudencia_verificada_citada &&
+                  ref.jurisprudencia_verificada_citada.length > 0 && (
+                    <div className="space-y-2 rounded-lg border border-indigo-200 bg-indigo-50/40 p-3">
+                      <h5 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-indigo-950">
+                        <Scale className="h-4 w-4 text-indigo-600" />
+                        Jurisprudencia Verificada Aplicable
+                      </h5>
+                      <div className="space-y-2">
+                        {ref.jurisprudencia_verificada_citada.map((jur, idx) => (
+                          <div
+                            key={idx}
+                            className="rounded-lg border border-indigo-200 bg-white p-2.5 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-bold text-indigo-950">
+                                {jur.numero_sentencia}
+                              </span>
+                              <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
+                                {jur.organo}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-slate-700">{jur.criterio_aplicable}</p>
+                            {jur.url_fuente && (
+                              <a
+                                href={jur.url_fuente}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 hover:underline"
+                              >
+                                Consultar fuente oficial
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                {ref.alcance_y_realismo &&
+                  (ref.alcance_y_realismo.diagnostico_realista ||
+                    ref.alcance_y_realismo.soluciones_alternativas.length > 0) && (
+                    <div
+                      className={`space-y-2.5 rounded-lg border p-3.5 text-xs ${
+                        ref.alcance_y_realismo.solucion_total_disponible_en_ley_o_jurisprudencia
+                          ? "border-emerald-200 bg-emerald-50/50 text-emerald-950"
+                          : "border-orange-300 bg-orange-50/75 text-orange-950"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 font-bold">
+                          <Scale className="h-4 w-4 shrink-0" />
+                          Realismo Procesal y Soluciones Alternativas Viables
+                        </span>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                            ref.alcance_y_realismo.solucion_total_disponible_en_ley_o_jurisprudencia
+                              ? "bg-emerald-700 text-white"
+                              : "bg-orange-700 text-white"
+                          }`}
+                        >
+                          {ref.alcance_y_realismo.nivel_expectativa_real ===
+                          "LIMITADO_O_INVIABLE_DIRECTO"
+                            ? "Límite Directo — Ruta Alternativa"
+                            : ref.alcance_y_realismo.nivel_expectativa_real === "PARCIAL"
+                            ? "Resultado Parcial / Gradual"
+                            : "Cobertura Legal Directa"}
+                        </span>
+                      </div>
+                      {ref.alcance_y_realismo.diagnostico_realista && (
+                        <p className="leading-relaxed">
+                          {ref.alcance_y_realismo.diagnostico_realista}
+                        </p>
+                      )}
+                      {ref.alcance_y_realismo.soluciones_alternativas.length > 0 && (
+                        <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                          {ref.alcance_y_realismo.soluciones_alternativas.map((alt, idx) => (
+                            <div
+                              key={idx}
+                              className="rounded-lg border border-orange-200 bg-white p-2.5 text-slate-800"
+                            >
+                              <p className="font-bold text-slate-900">{alt.titulo}</p>
+                              <p className="mt-0.5 text-[11px] font-semibold text-blue-800">
+                                Vía y base legal: {alt.via_y_base_legal}
+                              </p>
+                              <p className="mt-1 text-slate-700">
+                                <strong>Resultado esperado:</strong> {alt.resultado_esperado}
+                              </p>
+                              {alt.riesgos_o_condiciones && (
+                                <p className="mt-1 text-[11px] text-amber-900">
+                                  <strong>Condición / Riesgo:</strong> {alt.riesgos_o_condiciones}
+                                </p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                {ref.alertas_exactitud_normativa &&
+                  ref.alertas_exactitud_normativa.length > 0 && (
+                    <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+                      <div className="flex items-center gap-1.5 font-semibold">
+                        <ShieldCheck className="h-4 w-4 text-amber-700" />
+                        Control de Exactitud Normativa Aplicado
+                      </div>
+                      <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                        {ref.alertas_exactitud_normativa.map((alerta, idx) => (
+                          <li key={idx}>{alerta}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
 
                 {ref.pasos_procedimentales.length > 0 && (
                   <div className="space-y-2">

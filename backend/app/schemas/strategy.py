@@ -161,6 +161,27 @@ class ComplianceReport(BaseModel):
     alertas_coherencia: List[str] = Field(default_factory=list)
 
 
+class SolucionAlternativaRealista(BaseModel):
+    titulo: str
+    via_y_base_legal: str
+    resultado_esperado: str
+    riesgos_o_condiciones: str = ""
+
+
+class AlcanceYRealismoJuridico(BaseModel):
+    solucion_total_disponible_en_ley_o_jurisprudencia: bool = True
+    nivel_expectativa_real: Literal["COMPLETO", "PARCIAL", "LIMITADO_O_INVIABLE_DIRECTO"] = "COMPLETO"
+    diagnostico_realista: str = ""
+    soluciones_alternativas: List[SolucionAlternativaRealista] = Field(default_factory=list)
+
+
+class JurisprudenciaRefinamiento(BaseModel):
+    organo: str
+    numero_sentencia: str
+    criterio_aplicable: str
+    url_fuente: Optional[str] = None
+
+
 class StrategyPayload(BaseModel):
     resumen_estrategico: CoercedStr
     teoria_del_caso: TeoriaDelCaso
@@ -172,6 +193,9 @@ class StrategyPayload(BaseModel):
     estrategia_dual_planes: PlanEstrategicoAlternativo = Field(default_factory=PlanEstrategicoAlternativo)
     estrategia_audiencia: GuionTacticoAudiencia = Field(default_factory=GuionTacticoAudiencia)
     vulnerabilidades_y_blindaje: List[VulnerabilidadYBlindaje] = Field(default_factory=list)
+    evaluacion_realismo_y_alternativas: AlcanceYRealismoJuridico = Field(
+        default_factory=AlcanceYRealismoJuridico
+    )
 
 
 class PasoProcedimental(BaseModel):
@@ -216,6 +240,9 @@ class RefinementItem(BaseModel):
     seccion_destino: SeccionDestinoEstrategia = "defensa_de_fondo"
     incorporado_en_estrategia: bool = True
     normas_citadas: List[str] = Field(default_factory=list)
+    jurisprudencia_verificada_citada: List[JurisprudenciaRefinamiento] = Field(default_factory=list)
+    alcance_y_realismo: AlcanceYRealismoJuridico = Field(default_factory=AlcanceYRealismoJuridico)
+    alertas_exactitud_normativa: List[str] = Field(default_factory=list)
     model_used: str = ""
     created_at: str = ""
 
@@ -245,6 +272,7 @@ class StrategyResponse(BaseModel):
     estrategia_dual_planes: Optional[PlanEstrategicoAlternativo] = Field(default=None)
     estrategia_audiencia: Optional[GuionTacticoAudiencia] = Field(default=None)
     vulnerabilidades_y_blindaje: Optional[List[VulnerabilidadYBlindaje]] = Field(default=None)
+    evaluacion_realismo_y_alternativas: Optional[AlcanceYRealismoJuridico] = Field(default=None)
 
     def model_post_init(self, __context: Any) -> None:
         if self.resolucion_antinomias is None:
@@ -255,6 +283,8 @@ class StrategyResponse(BaseModel):
             self.estrategia_audiencia = self.estrategia.estrategia_audiencia
         if self.vulnerabilidades_y_blindaje is None:
             self.vulnerabilidades_y_blindaje = list(self.estrategia.vulnerabilidades_y_blindaje)
+        if self.evaluacion_realismo_y_alternativas is None:
+            self.evaluacion_realismo_y_alternativas = self.estrategia.evaluacion_realismo_y_alternativas
 
 
 StrategicOpinionResponse = StrategyResponse

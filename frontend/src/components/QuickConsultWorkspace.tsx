@@ -222,6 +222,24 @@ export function QuickConsultWorkspace({ onEscalateToCase }: QuickConsultWorkspac
       );
     }
 
+    if (r.jurisprudencia_citada && r.jurisprudencia_citada.length > 0) {
+      lines.push(``, `JURISPRUDENCIA VERIFICADA:`);
+      r.jurisprudencia_citada.forEach((j) =>
+        lines.push(`• ${j.organo} — ${j.numero_sentencia}: ${j.criterio_aplicable}`)
+      );
+    }
+
+    if (r.evaluacion_realismo_y_alternativas?.diagnostico_realista) {
+      lines.push(
+        ``,
+        `ALCANCE REAL (${r.evaluacion_realismo_y_alternativas.nivel_expectativa_real}):`,
+        r.evaluacion_realismo_y_alternativas.diagnostico_realista
+      );
+      r.evaluacion_realismo_y_alternativas.soluciones_alternativas.forEach((alt) =>
+        lines.push(`• Alternativa: ${alt.titulo} (${alt.via_y_base_legal}) -> ${alt.resultado_esperado}`)
+      );
+    }
+
     if (r.requisitos_y_plazos_clave.length > 0) {
       lines.push(``, `REQUISITOS Y PLAZOS CLAVE:`);
       r.requisitos_y_plazos_clave.forEach((q) => lines.push(`• ${q}`));
@@ -619,6 +637,114 @@ export function QuickConsultWorkspace({ onEscalateToCase }: QuickConsultWorkspac
                   </div>
                 </div>
               )}
+
+              {/* 5B. Jurisprudencia Verificada (cuando aplica) */}
+              {activeResult.jurisprudencia_citada &&
+                activeResult.jurisprudencia_citada.length > 0 && (
+                  <div className="space-y-2 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4">
+                    <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-indigo-950">
+                      <Scale className="h-4 w-4 text-indigo-600" />
+                      Jurisprudencia Verificada Aplicable
+                    </h4>
+                    <div className="space-y-2">
+                      {activeResult.jurisprudencia_citada.map((j, idx) => (
+                        <div
+                          key={idx}
+                          className="rounded-xl border border-indigo-200 bg-white p-3 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-bold text-indigo-950">
+                              {j.numero_sentencia}
+                            </span>
+                            <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
+                              {j.organo}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-slate-700">{j.criterio_aplicable}</p>
+                          {j.url_fuente && (
+                            <a
+                              href={j.url_fuente}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 hover:underline"
+                            >
+                              Ver fuente oficial
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+              {/* 5C. Realismo Jurídico y Soluciones Alternativas Viables */}
+              {activeResult.evaluacion_realismo_y_alternativas &&
+                (activeResult.evaluacion_realismo_y_alternativas.diagnostico_realista ||
+                  activeResult.evaluacion_realismo_y_alternativas.soluciones_alternativas.length > 0) && (
+                  <div
+                    className={`space-y-2.5 rounded-2xl border p-4 text-xs ${
+                      activeResult.evaluacion_realismo_y_alternativas
+                        .solucion_total_disponible_en_ley_o_jurisprudencia
+                        ? "border-emerald-200 bg-emerald-50/50 text-emerald-950"
+                        : "border-orange-300 bg-orange-50/70 text-orange-950"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 font-bold">
+                        <Scale className="h-4 w-4 shrink-0" />
+                        Alcance Real y Alternativas Viables
+                      </span>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                          activeResult.evaluacion_realismo_y_alternativas
+                            .solucion_total_disponible_en_ley_o_jurisprudencia
+                            ? "bg-emerald-700 text-white"
+                            : "bg-orange-700 text-white"
+                        }`}
+                      >
+                        {activeResult.evaluacion_realismo_y_alternativas.nivel_expectativa_real ===
+                        "LIMITADO_O_INVIABLE_DIRECTO"
+                          ? "Límite Directo — Ruta Alternativa"
+                          : activeResult.evaluacion_realismo_y_alternativas
+                              .nivel_expectativa_real === "PARCIAL"
+                          ? "Resultado Parcial / Gradual"
+                          : "Cobertura Legal Directa"}
+                      </span>
+                    </div>
+                    {activeResult.evaluacion_realismo_y_alternativas.diagnostico_realista && (
+                      <p className="leading-relaxed">
+                        {activeResult.evaluacion_realismo_y_alternativas.diagnostico_realista}
+                      </p>
+                    )}
+                    {activeResult.evaluacion_realismo_y_alternativas.soluciones_alternativas
+                      .length > 0 && (
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {activeResult.evaluacion_realismo_y_alternativas.soluciones_alternativas.map(
+                          (alt, i) => (
+                            <div
+                              key={i}
+                              className="rounded-xl border border-orange-200 bg-white p-3 text-slate-800"
+                            >
+                              <p className="font-bold text-slate-900">{alt.titulo}</p>
+                              <p className="mt-0.5 text-[11px] font-semibold text-blue-800">
+                                Base: {alt.via_y_base_legal}
+                              </p>
+                              <p className="mt-1 text-slate-700">
+                                <strong>Resultado esperado:</strong> {alt.resultado_esperado}
+                              </p>
+                              {alt.riesgos_o_condiciones && (
+                                <p className="mt-1 text-[11px] text-amber-900">
+                                  <strong>Condición / Riesgo:</strong> {alt.riesgos_o_condiciones}
+                                </p>
+                              )}
+                            </div>
+                          )
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
               {/* 6. Requisitos, Plazos y Alertas Prácticas */}
               {(activeResult.requisitos_y_plazos_clave.length > 0 ||

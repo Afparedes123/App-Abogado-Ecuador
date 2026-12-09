@@ -24,8 +24,17 @@ from app.schemas.quick_consult import (
     TablaEscalasComparativa,
     TipoConsultaRapida,
 )
+from app.schemas.strategy import (
+    AlcanceYRealismoJuridico,
+    JurisprudenciaRefinamiento,
+    SolucionAlternativaRealista,
+)
 from app.services.gemini_client import generate_structured_with_gemini
 from app.services.search_client import ExternalSearchError, tavily_search_with_retry
+from app.services.statute_guard import (
+    format_statute_anchors_for_prompt,
+    sanitize_or_annotate_misattributions,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,21 +68,42 @@ class _StructuredQuickAnswerSchema(BaseModel):
     base_legal_exacta: List[BaseLegalExacta] = Field(default_factory=list)
     requisitos_y_plazos_clave: List[str] = Field(default_factory=list)
     alertas_practicas: List[str] = Field(default_factory=list)
+    jurisprudencia_citada: List[JurisprudenciaRefinamiento] = Field(default_factory=list)
+    evaluacion_realismo_y_alternativas: Optional[AlcanceYRealismoJuridico] = None
+    alertas_exactitud_normativa: List[str] = Field(default_factory=list)
 
 
 def _sanitize_ecuador_compliance(ans: _StructuredQuickAnswerSchema) -> _StructuredQuickAnswerSchema:
-    """Pasa la respuesta rápida por filtro anti-ley-extranjera y anti-leyes-derogadas."""
+    """Pasa la respuesta rápida por filtro anti-ley-extranjera, anti-leyes-derogadas y StatuteGuard."""
+    statute_warnings: List[str] = []
+    allowed_ruling_codes = {j.numero_sentencia.strip() for j in ans.jurisprudencia_citada if j.numero_sentencia.strip()}
+
     def _clean_text(t: str) -> str:
         out = t
         for bad in FOREIGN_LAW_PATTERNS:
             if bad.lower() in out.lower():
                 out = out.replace(bad, "[referencia extranjera removida]")
+        out, warns = sanitize_or_annotate_misattributions(
+            out, allowed_ruling_codes=allowed_ruling_codes or None
+        )
+        for w in warns:
+            if w not in statute_warnings:
+                statute_warnings.append(w)
         return out
 
     ans.respuesta_directa = _clean_text(ans.respuesta_directa)
     ans.regimenes_o_supuestos = [_clean_text(x) for x in ans.regimenes_o_supuestos]
     ans.requisitos_y_plazos_clave = [_clean_text(x) for x in ans.requisitos_y_plazos_clave]
     ans.alertas_practicas = [_clean_text(x) for x in ans.alertas_practicas]
+    if ans.evaluacion_realismo_y_alternativas:
+        ans.evaluacion_realismo_y_alternativas.diagnostico_realista = _clean_text(
+            ans.evaluacion_realismo_y_alternativas.diagnostico_realista
+        )
+        for alt in ans.evaluacion_realismo_y_alternativas.soluciones_alternativas:
+            alt.titulo = _clean_text(alt.titulo)
+            alt.via_y_base_legal = _clean_text(alt.via_y_base_legal)
+            alt.resultado_esperado = _clean_text(alt.resultado_esperado)
+            alt.riesgos_o_condiciones = _clean_text(alt.riesgos_o_condiciones)
 
     clean_base: List[BaseLegalExacta] = []
     for item in ans.base_legal_exacta:
@@ -82,11 +112,14 @@ def _sanitize_ecuador_compliance(ans: _StructuredQuickAnswerSchema) -> _Structur
             continue
         if any(f.lower() in low_law for f in FOREIGN_LAW_PATTERNS):
             continue
-        # Normalizar slug compatible con Capa 13
+        item.resumen_norma = _clean_text(item.resumen_norma)
         resolved = resolve_code_query(item.slug_biblioteca or item.cuerpo_legal)
         item.slug_biblioteca = resolved.slug
         clean_base.append(item)
     ans.base_legal_exacta = clean_base
+    for w in statute_warnings:
+        if w not in ans.alertas_exactitud_normativa:
+            ans.alertas_exactitud_normativa.append(w)
     return ans
 
 
@@ -454,6 +487,156 @@ class QuickConsultService:
                 ],
             )
 
+        # Escenario 5: Alimentos / Prohibición de salida del país / Mediación (Art. Inn. 25 CONA vs Art. 332 & Arts. 124/131/133 COGEP)
+        if any(
+            k in q_low
+            for k in (
+                "prohibicion de salida",
+                "prohibición de salida",
+                "salida del pais",
+                "salida del país",
+                "arraigo",
+            )
+        ) and any(k in q_low for k in ("alimentos", "mediacion", "mediación", "cona", "pension", "pensión")):
+            return _StructuredQuickAnswerSchema(
+                materia_detectada="Familia, Mujer, Niñez y Adolescencia (CONA / COGEP)",
+                tipo_consulta="PROCEDIMIENTO_TRAMITE",
+                respuesta_directa=(
+                    "SÍ es necesario iniciar un juicio judicial de alimentos para obtener la prohibición de salida del país "
+                    "de forma eficaz (Art. Innumerado 25 del CONA); mediante MEDIACIÓN NO se puede decretar impedimento de salida. "
+                    "El Art. 332 del COGEP regula el Procedimiento Sumario (alimentos en su num. 3), NO es norma cautelar; las providencias "
+                    "preventivas civiles constan en los Arts. 124, 131 y 133 del COGEP con caducidad de 15 días si no se demanda lo principal."
+                ),
+                regimenes_o_supuestos=[
+                    "Vía principal específica (Juicio Sumario de Alimentos + Primera Providencia): El Art. 332 num. 3 COGEP determina el procedimiento sumario y el Art. Innumerado 25 del CONA ordena decretar prohibición de salida sin notificación previa desde la primera providencia judicial.",
+                    "Mediación (Art. 47 LAM y Art. 363 num. 3 COGEP): Genera un acta con calidad de título de ejecución, pero el mediador CARECE de potestad coercitiva migratoria; solo habilita ejecución ante juez si después hay incumplimiento.",
+                    "Providencia preventiva civil de arraigo previo (Arts. 124, 131 y 133 COGEP): Figura general exigente de obligación exigible y sujeta a caducidad fatal de 15 días si no se propone la demanda principal; en alimentos suele rechazarse sin demanda de pensión previa.",
+                ],
+                tabla_escalas_o_comparativa=TablaEscalasComparativa(
+                    titulo="Comparativa real para obtener Prohibición de Salida del País en Alimentos",
+                    columnas=["Vía", "Base Legal Exacta", "¿Bloquea salida hoy?", "Limitación / Condición"],
+                    filas=[
+                        [
+                            "Demanda Sumaria de Alimentos + Otrosí",
+                            "Art. 332 num. 3 y Art. 146 COGEP + Art. Inn. 25 CONA",
+                            "Sí, en primera providencia",
+                            "Requiere calificar demanda (~3 a 5 días) y oficiar a Migración",
+                        ],
+                        [
+                            "Centro de Mediación",
+                            "Art. 47 LAM + Art. 363 num. 3 COGEP",
+                            "No directamente",
+                            "Mediador carece de imperium; solo ejecutable si luego incumple",
+                        ],
+                        [
+                            "Providencia preventiva de Arraigo previo",
+                            "Arts. 124, 131 y 133 COGEP",
+                            "Excepcional / Alto riesgo de rechazo",
+                            "Caduca en 15 días si no se demanda lo principal (Art. 133 COGEP)",
+                        ],
+                    ],
+                ),
+                procedimiento_paso_a_paso=[
+                    PasoProcedimiento(
+                        paso=1,
+                        accion=(
+                            "Presentar Demanda / Formulario Único de Alimentos (Art. 332 num. 3 COGEP) solicitando expresamente "
+                            "en el otrosí la prohibición de salida del país sin notificación previa al amparo del Art. Innumerado 25 CONA."
+                        ),
+                        ante_quien="Unidad Judicial de Familia, Mujer, Niñez y Adolescencia",
+                        plazo_o_requisito="Partida de nacimiento y datos de ubicación del demandado",
+                    ),
+                    PasoProcedimiento(
+                        paso=2,
+                        accion=(
+                            "Impulsar la calificación (término referencial de hasta 5 días, Art. 146 COGEP) para que el juzgador "
+                            "dicte la primera providencia ordenando el impedimento de salida y oficie a la Dirección Nacional de Migración."
+                        ),
+                        ante_quien="Juez de Familia / Subsecretaría de Migración",
+                        plazo_o_requisito="Calificación de la demanda y envío del oficio judicial",
+                    ),
+                ],
+                base_legal_exacta=[
+                    BaseLegalExacta(
+                        cuerpo_legal="Código Orgánico de la Niñez y Adolescencia (CONA)",
+                        slug_biblioteca="cona",
+                        numero_articulo="Art. Innumerado 25",
+                        resumen_norma="Ordena que en la primera providencia, a petición de parte y sin notificación previa, el juez decrete prohibición de ausentarse del país en juicios de alimentos.",
+                        estado_vigencia="MODULADO_CCE",
+                        url_fuente=first_url,
+                    ),
+                    BaseLegalExacta(
+                        cuerpo_legal="Código Orgánico General de Procesos (COGEP)",
+                        slug_biblioteca="cogep",
+                        numero_articulo="Art. 332 num. 3",
+                        resumen_norma="Fija la vía del Procedimiento Sumario para las pretensiones de alimentos (NO regula medidas cautelares).",
+                        estado_vigencia="VIGENTE",
+                        url_fuente=first_url,
+                    ),
+                    BaseLegalExacta(
+                        cuerpo_legal="Código Orgánico General de Procesos (COGEP)",
+                        slug_biblioteca="cogep",
+                        numero_articulo="Arts. 124, 131 y 133",
+                        resumen_norma="Regula providencias preventivas, el arraigo del deudor y su caducidad fatal en 15 días si no se demanda lo principal.",
+                        estado_vigencia="VIGENTE",
+                        url_fuente=first_url,
+                    ),
+                    BaseLegalExacta(
+                        cuerpo_legal="Ley de Arbitraje y Mediación / COGEP",
+                        slug_biblioteca="ley_arbitraje_mediacion",
+                        numero_articulo="Art. 47 LAM / Art. 363 num. 3 COGEP",
+                        resumen_norma="Atribuye al acta de mediación calidad de título de ejecución ante juez competente; el mediador carece de potestad coercitiva migratoria.",
+                        estado_vigencia="VIGENTE",
+                        url_fuente=first_url,
+                    ),
+                ],
+                requisitos_y_plazos_clave=[
+                    "El Art. 332 COGEP regula el Procedimiento Sumario; la medida de prohibición de salida nace del Art. Innumerado 25 CONA.",
+                    "Las providencias preventivas (Arts. 124 y 131 COGEP) caducan en 15 días si no se presenta la demanda principal (Art. 133 COGEP).",
+                    "Calificación de demanda sumaria: hasta 5 días referenciales (Art. 146 COGEP).",
+                ],
+                alertas_practicas=[
+                    "No acudas a mediación esperando que el centro oficie a Migración: legalmente el mediador carece de imperium coercitivo (Art. 66.14 CRE y Art. 47 LAM).",
+                    "Si el demandado planea viajar de inmediato, presenta la demanda de alimentos hoy mismo y no confíes en una cautelar autónoma sin demanda.",
+                ],
+                jurisprudencia_citada=[
+                    JurisprudenciaRefinamiento(
+                        organo="Presidencia de la Corte Nacional de Justicia",
+                        numero_sentencia="Absolución de Consulta Presidencia CNJ (24-04-2018)",
+                        criterio_aplicable="La prohibición de salida del país del Art. Innumerado 25 CONA puede decretarse desde la calificación de la demanda hasta antes de la audiencia única.",
+                        url_fuente="https://www.cortenacional.gob.ec",
+                    ),
+                    JurisprudenciaRefinamiento(
+                        organo="Corte Constitucional del Ecuador",
+                        numero_sentencia="012-17-SIN-CC",
+                        criterio_aplicable="Modulación constitucional sobre proporcionalidad y alcances de las medidas coercitivas en alimentos.",
+                        url_fuente="https://www.corteconstitucional.gob.ec",
+                    ),
+                ],
+                evaluacion_realismo_y_alternativas=AlcanceYRealismoJuridico(
+                    solucion_total_disponible_en_ley_o_jurisprudencia=False,
+                    nivel_expectativa_real="PARCIAL",
+                    diagnostico_realista=(
+                        "Ni la ley ni la jurisprudencia permiten impedir la salida del país dentro de una mediación ni mantener un "
+                        "bloqueo migratorio indefinido sin demanda judicial de alimentos."
+                    ),
+                    soluciones_alternativas=[
+                        SolucionAlternativaRealista(
+                            titulo="Demanda sumaria de alimentos inmediata + Art. Inn. 25 CONA",
+                            via_y_base_legal="Art. 332 num. 3 COGEP + Art. Inn. 25 CONA",
+                            resultado_esperado="Bloqueo migratorio en la primera providencia judicial al calificar la demanda.",
+                            riesgos_o_condiciones="Requiere judicializar (no es vía meramente consensual).",
+                        ),
+                        SolucionAlternativaRealista(
+                            titulo="Mediación rápida para título + Ejecución posterior ante incumplimiento",
+                            via_y_base_legal="Art. 47 LAM + Art. 363 num. 3 COGEP",
+                            resultado_esperado="Fija pensión ágilmente, aunque NO genera prohibición de salida inmediata.",
+                            riesgos_o_condiciones="Resultado parcial: solo habilita arraigo/apremio judicial si incumple pagos.",
+                        ),
+                    ],
+                ),
+            )
+
         # Escenario general determinista para otras consultas en modo offline
         resolved_mat = resolve_code_query(materia_opcional or "Constitución de la República del Ecuador")
         return _StructuredQuickAnswerSchema(
@@ -574,23 +757,35 @@ class QuickConsultService:
             live_evidence, verificado_vivo = await self._run_live_verification(queries_to_run)
 
             # --- PASO 3: Generación estructurada con Gemini Flash ---
+            anchors_block = format_statute_anchors_for_prompt(
+                f"{payload.pregunta} {parent_context[:600]}", payload.materia_opcional or ""
+            )
             answer_sys = (
                 f"FECHA ACTUAL DEL SISTEMA: {today_str} (Año {current_year}). "
                 "Eres un Abogado Litigante Senior experto exclusivamente en normativa vigente de la República del Ecuador. "
                 "Responde con precisión técnica, verificando cualquier reforma reciente hasta el año actual.\n"
                 "REGLAS ESTRICTAS:\n"
                 "1. PROHIBIDO citar leyes extranjeras, textos obsoletos ya reformados o leyes derogadas (Código Penal 1971, CPC, CPP, ERJAFE, Ley de Casación).\n"
-                "2. Sanciones monetarias SIEMPRE en SBU (Salarios Básicos Unificados), nunca montos fijos desactualizados.\n"
-                "3. Si existen dos o más regímenes posibles (ej. servidor público LOEI/LOSEP vs trabajador privado Código del Trabajo, "
+                "2. EXACTITUD DE ARTÍCULOS: JAMÁS cambies el contenido o naturaleza de un artículo (ejemplo crítico: Art. 332 COGEP regula el "
+                "Procedimiento Sumario y NO es norma de medidas cautelares; las providencias preventivas/arraigo constan en Arts. 124, 131 y 133 COGEP "
+                "y la prohibición de salida en alimentos en Art. Innumerado 25 CONA; un mediador Art. 47 LAM carece de potestad coercitiva migratoria).\n"
+                "3. Sanciones monetarias SIEMPRE en SBU (Salarios Básicos Unificados), nunca montos fijos desactualizados.\n"
+                "4. Si existen dos o más regímenes posibles (ej. servidor público LOEI/LOSEP vs trabajador privado Código del Trabajo, "
                 "o vehículo particular vs transporte público/comercial, o delito vs contravención), DEBES distinguirlos y compararlos.\n"
-                "4. Cuando existan escalas, multas, puntos o comparativas entre regímenes, llena `tabla_escalas_o_comparativa`.\n"
-                "5. Cuando pregunten cómo solicitar o tramitar algo, llena `procedimiento_paso_a_paso` con pasos claros.\n"
-                "6. En `base_legal_exacta`, indica el `slug_biblioteca` estándar en minúsculas (`coip`, `cogep`, `codigo-trabajo`, `losep`, `loei`, `lottstv`, `cre`, `codigo-civil`, `cona`, `coa`, `logjcc`)."
+                "5. JURISPRUDENCIA Y REALISMO ANTI-COMPLACENCIA: Si la norma literal no otorga la solución ideal, apoya la salida en sentencias "
+                "verificadas en la evidencia en `jurisprudencia_citada` (PROHIBIDO invocar jurisprudencia en abstracto sin número de fallo). "
+                "Si ni la ley ni la jurisprudencia aseguran el resultado esperado, dilo frontalmente en `evaluacion_realismo_y_alternativas` "
+                "(`solucion_total_disponible_en_ley_o_jurisprudencia=false`, `nivel_expectativa_real='PARCIAL'` o `'LIMITADO_O_INVIABLE_DIRECTO'`) "
+                "y propón `soluciones_alternativas` viables aunque impliquen resultado parcial.\n"
+                "6. Cuando existan escalas, multas, puntos o comparativas entre regímenes, llena `tabla_escalas_o_comparativa`.\n"
+                "7. Cuando pregunten cómo solicitar o tramitar algo, llena `procedimiento_paso_a_paso` con pasos claros.\n"
+                "8. En `base_legal_exacta`, indica el `slug_biblioteca` estándar en minúsculas (`coip`, `cogep`, `codigo-trabajo`, `losep`, `loei`, `lottstv`, `cre`, `codigo-civil`, `cona`, `coa`, `logjcc`)."
             )
             answer_prompt = (
                 f"PREGUNTA DEL ABOGADO: {payload.pregunta}\n"
                 f"MATERIA DETECTADA: {detected.materia_detectada} | TIPO: {detected.tipo_consulta}\n"
                 f"REGÍMENES PARALELOS DETECTADOS: {json.dumps(detected.regimenes_paralelos, ensure_ascii=False)}\n"
+                f"{anchors_block}\n"
                 f"NORMAS EN CACHÉ LOCAL: {json.dumps(cached_norms, ensure_ascii=False)}\n"
                 f"EVIDENCIA OFICIAL EN VIVO ({prev_year}-{current_year}): {json.dumps(live_evidence, ensure_ascii=False)}\n"
                 f"{parent_context}"
@@ -625,6 +820,9 @@ class QuickConsultService:
             base_legal_exacta=structured.base_legal_exacta,
             requisitos_y_plazos_clave=structured.requisitos_y_plazos_clave,
             alertas_practicas=structured.alertas_practicas,
+            jurisprudencia_citada=structured.jurisprudencia_citada,
+            evaluacion_realismo_y_alternativas=structured.evaluacion_realismo_y_alternativas,
+            alertas_exactitud_normativa=structured.alertas_exactitud_normativa,
             verificado_en_vivo=verificado_vivo,
             latencia_ms=latencia_ms,
             created_at=now.isoformat(),

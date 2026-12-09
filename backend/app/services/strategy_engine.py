@@ -14,6 +14,7 @@ from app.domain.legal_catalog import (
     get_matter_or_default,
 )
 from app.schemas.strategy import (
+    AlcanceYRealismoJuridico,
     AntinomiaYColisionAnalisis,
     BloqueAccionado,
     BloqueAccionante,
@@ -23,12 +24,17 @@ from app.schemas.strategy import (
     NormaCitable,
     PlanEstrategicoAlternativo,
     PosturaLitigio,
+    SolucionAlternativaRealista,
     StrategyPayload,
     TeoriaDelCaso,
     VerifiedLegalResearchBundle,
     VulnerabilidadYBlindaje,
 )
 from app.services.gemini_client import generate_structured_with_gemini
+from app.services.statute_guard import (
+    format_statute_anchors_for_prompt,
+    sanitize_or_annotate_misattributions,
+)
 
 _CCE_ID_RE = re.compile(
     r"\b\d{1,4}-\d{2}-(?:EP|IN|CN|JP|JH|IS|AN|EI|PJO-CC|SEP-CC)(?:/\d{2,4}|-CC)?\b"
@@ -254,9 +260,9 @@ class ComplianceGuard:
                     jur.como_citar_en_escrito = matched.como_citar_en_escrito
             clean_rulings.append(jur)
 
-        # 3. Escanear y depurar TODOS los campos narrativos de StrategyPayload por sentencias no verificadas y mezcla de régimen
+        # 3. Escanear y depurar TODOS los campos narrativos de StrategyPayload por sentencias no verificadas, errores de atribución normativa y mezcla de régimen
         def _clean_txt(val: str) -> str:
-            return audit_and_redact_text_block(
+            step1 = audit_and_redact_text_block(
                 val,
                 allowed_codes=allowed_codes,
                 regimen_procesal=regimen_procesal,
@@ -267,6 +273,13 @@ class ComplianceGuard:
                 regime_violations=regime_violations,
                 redact_unverified_rulings=True,
             )
+            step2, statute_warnings = sanitize_or_annotate_misattributions(
+                step1, allowed_ruling_codes=allowed_codes
+            )
+            for sw in statute_warnings:
+                if sw not in alertas_coherencia:
+                    alertas_coherencia.append(sw)
+            return step2
 
         def _clean_list(items: Iterable[str]) -> List[str]:
             return [_clean_txt(it) for it in items]
@@ -323,6 +336,16 @@ class ComplianceGuard:
         for v in strategy.vulnerabilidades_y_blindaje:
             v.ataque_probable_contraparte_o_juez = _clean_txt(v.ataque_probable_contraparte_o_juez)
             v.como_blindarse_desde_ahora = _clean_txt(v.como_blindarse_desde_ahora)
+
+        if strategy.evaluacion_realismo_y_alternativas:
+            strategy.evaluacion_realismo_y_alternativas.diagnostico_realista = _clean_txt(
+                strategy.evaluacion_realismo_y_alternativas.diagnostico_realista
+            )
+            for alt in strategy.evaluacion_realismo_y_alternativas.soluciones_alternativas:
+                alt.titulo = _clean_txt(alt.titulo)
+                alt.via_y_base_legal = _clean_txt(alt.via_y_base_legal)
+                alt.resultado_esperado = _clean_txt(alt.resultado_esperado)
+                alt.riesgos_o_condiciones = _clean_txt(alt.riesgos_o_condiciones)
 
         # 4. Exigir reflejo obligatorio de reformas 2025/2026 o modulaciones CCE detectadas en Capa 4A / Capa 13
         reforms = _extract_bundle_reforms_2025_2026(bundle)
@@ -765,6 +788,10 @@ REGLAS DEL RÉGIMEN PROCESAL ({matter.regimen_procesal}):
             else ""
         )
 
+        anchors_block = format_statute_anchors_for_prompt(
+            f"{problema_juridico} {relato_hechos[:1200]}", matter.id
+        )
+
         prompt = f"""
 Construye el dictamen estratégico completo para casos difíciles en postura: {postura}.
 Materia: {matter.nombre} | Régimen Procesal: {matter.regimen_procesal} | Cantón: {canton}
@@ -775,6 +802,8 @@ Relato fáctico íntegro:
 {dossier_block}
 {regimen_block}
 
+{anchors_block}
+
 PAQUETE VERIFICADO (ÚNICAS SENTENCIAS CITABLES):
 Normativa verificada: {json.dumps(norms_json, ensure_ascii=False)}
 Sentencias favorables: {json.dumps(fav_json, ensure_ascii=False)}
@@ -784,8 +813,9 @@ REQUISITOS ADICIONALES PARA CASOS DIFÍCILES (OBLIGATORIO LLENAR):
 1. `resolucion_antinomias`: analiza si hay colisión de derechos, laguna o antinomia normativa; aplica explícitamente criterios del **Art. 425 CRE** (jerarquía, competencia, especialidad, norma posterior) y el principio interpretativo correspondiente (*pro homine* Art. 417/426 CRE, *in dubio pro reo* Art. 5.3 COIP, *in dubio pro operario* Art. 326.3 CRE, interés superior del niño Art. 44 CRE, o proporcionalidad/ponderación Art. 3.2 LOGJCC).
 2. `estrategia_dual_planes`: define `plan_a_estrategia_principal` (ataque o defensa primaria), `plan_b_estrategia_subsidiaria` (salida de respaldo si el juez rechaza el Plan A, ej. exclusión probatoria, prescripción, indemnización subsidiaria o atenuantes), y `supuesto_de_activacion_plan_b`.
 3. `estrategia_audiencia`: define `tipo_audiencia`, `puntos_alegato_apertura`, al menos **3 `preguntas_clave_contrainterrogatorio`** quirúrgicas basadas en los documentos adjuntos/hechos, y `puntos_alegato_cierre`.
-4. PROHIBIDO inventar sentencias fuera del paquete verificado. Copia `extracto_literal_verificado` y `ubicacion_extracto` intactos cuando los incluyas.
-5. Si postura == "ACCIONANTE", llena `bloque_accionante` y deja `bloque_accionado`: null (y viceversa).
+4. `evaluacion_realismo_y_alternativas`: evalúa con honestidad anti-complacencia si la ley o la jurisprudencia verificada garantizan el resultado total (`solucion_total_disponible_en_ley_o_jurisprudencia`: true/false, `nivel_expectativa_real`: `"COMPLETO"` | `"PARCIAL"` | `"LIMITADO_O_INVIABLE_DIRECTO"`). Si la norma no brinda la solución ideal, susténtala en sentencias reales del paquete; si ni la norma ni la jurisprudencia la otorgan, dilo con franqueza y propón `soluciones_alternativas` concretas aunque logren un resultado parcial o por etapas.
+5. EXACTITUD ESTRICTA DE ARTÍCULOS Y PRECEDENTES: JAMÁS cambies la naturaleza de un artículo (ej. Art. 332 COGEP regula el Procedimiento Sumario y NO medidas cautelares), ni apeles en abstracto a "la jurisprudencia constitucional admite..." sin citar un número de sentencia incluido en el paquete verificado. Copia `extracto_literal_verificado` y `ubicacion_extracto` intactos cuando los incluyas.
+6. Si postura == "ACCIONANTE", llena `bloque_accionante` y deja `bloque_accionado`: null (y viceversa).
 
 Devuelve ÚNICAMENTE JSON válido conforme al esquema `StrategyPayload`.
 """
@@ -1217,6 +1247,64 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `StrategyPayload`.
                     ),
                 )
 
+        if matter.id == "administrativo" or (
+            any(k in low_all for k in ("destitucion", "destitución", "sumario administrativo", "95 dias", "95 días"))
+            and matter.regimen_procesal in ("COA_COGEP", "LOGJCC_CRE")
+        ):
+            realismo = AlcanceYRealismoJuridico(
+                solucion_total_disponible_en_ley_o_jurisprudencia=False,
+                nivel_expectativa_real="PARCIAL",
+                diagnostico_realista=(
+                    "Riesgo real por caducidad de la vía ordinaria (90 días término del Art. 306 COGEP): si el acto administrativo "
+                    "superó ese término, el Tribunal Contencioso Administrativo inadmitirá o declarará caducada la acción subjetiva. "
+                    "La recuperación del cargo o reparación depende de acreditar vulneración constitucional directa al debido proceso "
+                    "(Art. 76.7 CRE) dentro de Acción de Protección (Art. 40 LOGJCC) o vicios de nulidad absoluta en sede administrativa."
+                ),
+                soluciones_alternativas=[
+                    SolucionAlternativaRealista(
+                        titulo="Acción de Protección por indefensión grave en sumario administrativo",
+                        via_y_base_legal="Art. 88 CRE + Arts. 40 y 42 num. 4 LOGJCC + citación PGE (Art. 6 LOPGE)",
+                        resultado_esperado="Deja sin efecto el acto desde la vulneración de la defensa si se supera el filtro de mera legalidad.",
+                        riesgos_o_condiciones="Si el juez constitucional califica el reclamo como mera legalidad (Art. 42.1/4 LOGJCC), rechazará la acción.",
+                    ),
+                    SolucionAlternativaRealista(
+                        titulo="Recurso Extraordinario de Revisión en vía administrativa (COA)",
+                        via_y_base_legal="Art. 232 Código Orgánico Administrativo (COA)",
+                        resultado_esperado="Anulación administrativa ante causal taxativa superviniente aunque haya precluido el plazo ordinario.",
+                    ),
+                ],
+            )
+        elif matter.id == "civil_inquilinato" and any(k in low_all for k in ("heredero", "poder falsificado", "escritura")):
+            realismo = AlcanceYRealismoJuridico(
+                solucion_total_disponible_en_ley_o_jurisprudencia=False,
+                nivel_expectativa_real="PARCIAL",
+                diagnostico_realista=(
+                    "Si el tercero comprador registró la transferencia de buena fe y a título oneroso, la recuperación material directa "
+                    "del inmueble puede encontrar resistencia judicial aun probando la falsedad del poder."
+                ),
+                soluciones_alternativas=[
+                    SolucionAlternativaRealista(
+                        titulo="Plan A: Petición de herencia + Nulidad absoluta integrando litisconsorcio necesario",
+                        via_y_base_legal="Arts. 1287 y 1698 CC + Art. 51 y Art. 289 COGEP",
+                        resultado_esperado="Restitución jurídica del bien a la masa hereditaria si se desvirtúa la buena fe registral.",
+                    ),
+                    SolucionAlternativaRealista(
+                        titulo="Plan B: Restitución económica equivalente + daños + reparación penal",
+                        via_y_base_legal="Art. 1291 CC + Arts. 327-328 y 77-78 COIP",
+                        resultado_esperado="Recuperación pecuniaria íntegra de la cuota hereditaria aunque no se recupere el bien en especie.",
+                    ),
+                ],
+            )
+        else:
+            realismo = AlcanceYRealismoJuridico(
+                solucion_total_disponible_en_ley_o_jurisprudencia=True,
+                nivel_expectativa_real="COMPLETO",
+                diagnostico_realista=(
+                    f"La vía procesal seleccionada ({matter.regimen_procesal}) ofrece cobertura normativa directa sujeta "
+                    "al cumplimiento estricto de los términos legales y respaldo probatorio."
+                ),
+            )
+
         return StrategyPayload(
             resumen_estrategico=resumen,
             teoria_del_caso=teoria,
@@ -1227,4 +1315,5 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `StrategyPayload`.
             resolucion_antinomias=antinomias,
             estrategia_dual_planes=planes,
             estrategia_audiencia=audiencia,
+            evaluacion_realismo_y_alternativas=realismo,
         )

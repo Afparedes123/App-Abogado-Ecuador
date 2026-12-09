@@ -3,6 +3,8 @@ from __future__ import annotations
 from typing import List, Literal, Optional
 from pydantic import BaseModel, Field
 
+from app.schemas.strategy import AlcanceYRealismoJuridico, JurisprudenciaRefinamiento
+
 
 TipoConsultaRapida = Literal[
     "SANCION_O_ESCALA",
@@ -58,6 +60,9 @@ class QuickConsultResponse(BaseModel):
     base_legal_exacta: List[BaseLegalExacta] = Field(default_factory=list)
     requisitos_y_plazos_clave: List[str] = Field(default_factory=list)
     alertas_practicas: List[str] = Field(default_factory=list)
+    jurisprudencia_citada: List["JurisprudenciaRefinamiento"] = Field(default_factory=list)
+    evaluacion_realismo_y_alternativas: Optional["AlcanceYRealismoJuridico"] = Field(default=None)
+    alertas_exactitud_normativa: List[str] = Field(default_factory=list)
     verificado_en_vivo: bool = False
     latencia_ms: int = 0
     created_at: str = ""

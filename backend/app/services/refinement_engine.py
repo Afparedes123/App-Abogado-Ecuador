@@ -1,23 +1,54 @@
+import asyncio
 import json
+import logging
+import re
 import uuid
 from datetime import datetime, timezone
-from typing import List, Literal
+from typing import Dict, List, Literal, Set, Tuple
 from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
 from app.core.telemetry import CaseTelemetry
-from app.domain.legal_catalog import LEGAL_MATTERS, LegalMatter, get_matter_or_default, resolve_matter_id
+from app.domain.legal_catalog import (
+    LEGAL_MATTERS,
+    LegalMatter,
+    get_matter_or_default,
+    resolve_matter_id,
+)
 from app.schemas.strategy import (
+    AlcanceYRealismoJuridico,
     DerivacionMateria,
+    JurisprudenciaRefinamiento,
     PasoProcedimental,
     PosturaLitigio,
     RefinementItem,
     RefinementRequest,
     SeccionDestinoEstrategia,
+    SolucionAlternativaRealista,
     StrategyPayload,
     VerifiedLegalResearchBundle,
 )
 from app.services.gemini_client import generate_structured_with_gemini
+from app.services.live_jurisprudence_fetcher import (
+    FALLBACK_RULINGS_BY_MATTER,
+    JURISPRUDENCE_OFFICIAL_DOMAINS,
+)
+from app.services.live_norm_researcher import ECUADOR_OFFICIAL_DOMAINS
+from app.services.search_client import tavily_search_with_retry
+from app.services.statute_guard import (
+    detect_statute_misattributions_and_vague_rulings,
+    format_statute_anchors_for_prompt,
+    sanitize_or_annotate_misattributions,
+)
+from app.services.strategy_engine import _CORE_RULING_CODE_RE, audit_and_redact_text_block
+
+logger = logging.getLogger("app.refinement_engine")
+
+_RULING_EXTRACT_RE = re.compile(
+    r"\b(?:\d{1,4}-\d{2}-[A-Z]{2,4}/\d{2,4}|\d{1,4}-\d{2}-S[A-Z]{2,3}-CC|\d{1,4}-\d{2}-SEP-CC|"
+    r"No\.\s*\d{1,4}-\d{2,4}(?:-[A-Z0-9]+)?|Resoluci[oó]n\s+(?:No\.?\s*)?\d{1,3}-\d{4})\b",
+    re.IGNORECASE,
+)
 
 
 class _GeminiRefinementOutput(BaseModel):
@@ -36,10 +67,12 @@ class _GeminiRefinementOutput(BaseModel):
     elemento_defensa_incorporado: str = Field(default="")
     seccion_destino: SeccionDestinoEstrategia = "defensa_de_fondo"
     normas_citadas: List[str] = Field(default_factory=list)
+    jurisprudencia_verificada_citada: List[JurisprudenciaRefinamiento] = Field(default_factory=list)
+    alcance_y_realismo: AlcanceYRealismoJuridico = Field(default_factory=AlcanceYRealismoJuridico)
 
 
 class RefinementEngine:
-    """Motor iterativo para preguntas probatorias, procedimentales, de sanción/derivación y afinamiento de defensa."""
+    """Motor iterativo para preguntas probatorias, procedimentales, de sanción/derivación y afinamiento de defensa con verificación normativa estricta."""
 
     @property
     def settings(self):
@@ -61,6 +94,18 @@ class RefinementEngine:
     ) -> RefinementItem:
         matter = get_matter_or_default(materia_id)
 
+        verified_rulings_map = self._collect_verified_rulings(bundle, matter)
+        live_norm_snippets, live_juris_snippets = await self._research_live_for_refinement(
+            question=request.pregunta,
+            matter=matter,
+            verified_rulings_map=verified_rulings_map,
+        )
+        allowed_ruling_codes = set(verified_rulings_map.keys())
+        anchors_block = format_statute_anchors_for_prompt(
+            f"{request.pregunta} {problema_juridico} {relato_hechos}",
+            matter.id,
+        )
+
         if self.settings.use_live_llm:
             parsed, model_used = await self._call_gemini_refinement(
                 matter=matter,
@@ -73,6 +118,17 @@ class RefinementEngine:
                 refinamientos_previos=refinamientos_previos,
                 request=request,
                 telemetry=telemetry,
+                anchors_block=anchors_block,
+                live_norm_snippets=live_norm_snippets,
+                live_juris_snippets=live_juris_snippets,
+                verified_rulings_map=verified_rulings_map,
+            )
+            parsed, alerts = await self._audit_and_repair_output(
+                parsed=parsed,
+                matter=matter,
+                allowed_ruling_codes=allowed_ruling_codes,
+                anchors_block=anchors_block,
+                telemetry=telemetry,
             )
             telemetry.provider_mode = "gemini_live"
             telemetry.model_used = model_used
@@ -83,6 +139,11 @@ class RefinementEngine:
                 postura=postura,
                 relato_hechos=relato_hechos,
                 request=request,
+            )
+            parsed, alerts = self._sanitize_parsed_output_deterministic(
+                parsed=parsed,
+                matter=matter,
+                allowed_ruling_codes=allowed_ruling_codes,
             )
             model_used = "deterministic_fallback"
             telemetry.provider_mode = "deterministic_fallback"
@@ -109,9 +170,133 @@ class RefinementEngine:
             seccion_destino=parsed.seccion_destino,
             incorporado_en_estrategia=request.incorporar_a_estrategia and bool(parsed.elemento_defensa_incorporado.strip()),
             normas_citadas=parsed.normas_citadas,
+            jurisprudencia_verificada_citada=parsed.jurisprudencia_verificada_citada,
+            alcance_y_realismo=parsed.alcance_y_realismo,
+            alertas_exactitud_normativa=alerts,
             model_used=model_used,
             created_at=datetime.now(timezone.utc).isoformat(),
         )
+
+    def _collect_verified_rulings(
+        self,
+        bundle: VerifiedLegalResearchBundle,
+        matter: LegalMatter,
+    ) -> Dict[str, Dict[str, str]]:
+        rulings: Dict[str, Dict[str, str]] = {}
+        for s in bundle.sentencias_favorables + bundle.sentencias_adversas_criticas:
+            if s.numero_sentencia:
+                rulings[s.numero_sentencia.strip()] = {
+                    "organo": s.organo or "Corte Constitucional / Nacional",
+                    "numero_sentencia": s.numero_sentencia.strip(),
+                    "criterio": s.ratio_decidendi or s.extracto_literal_verificado or "",
+                    "url_fuente": s.url_oficial or "",
+                }
+        for s in FALLBACK_RULINGS_BY_MATTER.get(matter.id, []):
+            num = (s.get("numero_sentencia") or "").strip()
+            if num and num not in rulings:
+                rulings[num] = {
+                    "organo": s.get("organo") or "CCE / CNJ",
+                    "numero_sentencia": num,
+                    "criterio": s.get("texto_fuente") or s.get("ratio_decidendi") or "",
+                    "url_fuente": s.get("url_oficial") or s.get("url_fuente") or "",
+                }
+        # Referencias oficiales verificadas transversales frecuentes en medidas cautelares/alimentos
+        if matter.id == "familia_ninez":
+            rulings.setdefault(
+                "Absolución de Consulta Presidencia CNJ (24-04-2018)",
+                {
+                    "organo": "Presidencia de la Corte Nacional de Justicia",
+                    "numero_sentencia": "Absolución de Consulta Presidencia CNJ (24-04-2018)",
+                    "criterio": (
+                        "Al encontrarse vigente el Art. Innumerado 25 del CONA, la prohibición de salida del país "
+                        "en alimentos constituye medida cautelar que puede ordenarse desde la calificación de la demanda "
+                        "hasta antes de la audiencia única."
+                    ),
+                    "url_fuente": "https://www.cortenacional.gob.ec",
+                },
+            )
+            rulings.setdefault(
+                "012-17-SIN-CC",
+                {
+                    "organo": "Corte Constitucional del Ecuador",
+                    "numero_sentencia": "012-17-SIN-CC",
+                    "criterio": (
+                        "Modulación constitucional de apremios personales y medidas de aseguramiento en materia de alimentos "
+                        "bajo criterios de proporcionalidad y debido proceso."
+                    ),
+                    "url_fuente": "https://www.corteconstitucional.gob.ec",
+                },
+            )
+        return rulings
+
+    async def _research_live_for_refinement(
+        self,
+        *,
+        question: str,
+        matter: LegalMatter,
+        verified_rulings_map: Dict[str, Dict[str, str]],
+    ) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
+        if not self.settings.use_live_search:
+            return [], []
+
+        norm_query = f"Ecuador {matter.normativa_principal[0] if matter.normativa_principal else ''} {question[:180]} artículo vigente"
+        juris_query = f"site:corteconstitucional.gob.ec OR site:cortenacional.gob.ec Ecuador {question[:180]} sentencia"
+
+        async def _safe_search(query: str, domains: List[str]) -> List[Dict[str, str]]:
+            try:
+                res = await asyncio.wait_for(
+                    tavily_search_with_retry(
+                        stage="capa_6_refinamiento_live",
+                        query=query,
+                        include_domains=domains,
+                        max_results=4,
+                    ),
+                    timeout=10.0,
+                )
+                return res.get("results", []) if isinstance(res, dict) else []
+            except Exception as exc:
+                logger.warning("Búsqueda en vivo omitida en afinamiento (%s): %s", type(exc).__name__, exc)
+                return []
+
+        norm_hits, juris_hits = await asyncio.gather(
+            _safe_search(norm_query, ECUADOR_OFFICIAL_DOMAINS),
+            _safe_search(juris_query, JURISPRUDENCE_OFFICIAL_DOMAINS),
+        )
+
+        norm_out: List[Dict[str, str]] = []
+        for h in norm_hits[:4]:
+            norm_out.append(
+                {
+                    "title": str(h.get("title") or "")[:120],
+                    "url": str(h.get("url") or ""),
+                    "snippet": str(h.get("content") or "")[:450],
+                }
+            )
+
+        juris_out: List[Dict[str, str]] = []
+        for h in juris_hits[:4]:
+            title = str(h.get("title") or "")
+            content = str(h.get("content") or "")
+            url = str(h.get("url") or "")
+            found_ids = _RULING_EXTRACT_RE.findall(f"{title} {content} {url}")
+            for rid in found_ids:
+                rid_clean = rid.strip()
+                if rid_clean and rid_clean not in verified_rulings_map:
+                    verified_rulings_map[rid_clean] = {
+                        "organo": "Corte Constitucional / Nacional (en vivo)",
+                        "numero_sentencia": rid_clean,
+                        "criterio": content[:260],
+                        "url_fuente": url,
+                    }
+            juris_out.append(
+                {
+                    "title": title[:120],
+                    "url": url,
+                    "ruling_ids": ", ".join(found_ids[:3]) if found_ids else "Sin número explícito",
+                    "snippet": content[:420],
+                }
+            )
+        return norm_out, juris_out
 
     async def _call_gemini_refinement(
         self,
@@ -126,6 +311,10 @@ class RefinementEngine:
         refinamientos_previos: List[RefinementItem],
         request: RefinementRequest,
         telemetry: CaseTelemetry,
+        anchors_block: str,
+        live_norm_snippets: List[Dict[str, str]],
+        live_juris_snippets: List[Dict[str, str]],
+        verified_rulings_map: Dict[str, Dict[str, str]],
     ) -> tuple[_GeminiRefinementOutput, str]:
         matters_catalog = [
             {"id": m.id, "nombre": m.nombre, "regimen": m.regimen_procesal}
@@ -143,9 +332,16 @@ class RefinementEngine:
         )
 
         system_instruction = (
-            "Eres un abogado litigante senior de la República del Ecuador experto en práctica procesal y estrategia de audiencias. "
-            "Respondes consultas de seguimiento sobre un dictamen ya emitido, evaluando peso probatorio, pasos procedimentales exactos, "
-            "documentos requeridos y si alguna pretensión (ej. sanción disciplinaria al agente o indemnización de daños) debe tramitarse en otra materia y proceso distinto. "
+            "Eres un abogado litigante senior de la República del Ecuador, especialista en derecho procesal y casos difíciles. "
+            "Respondes consultas jurídicas con EXACTITUD NORMATIVA ABSOLUTA: "
+            "1) JAMÁS cambies la materia o naturaleza de un artículo (ejemplo crítico: Art. 332 COGEP regula el Procedimiento Sumario, "
+            "NUNCA es regla general de medidas cautelares; las providencias preventivas constan en Arts. 124-133 COGEP y la prohibición "
+            "de salida en alimentos en Art. Innumerado 25 CONA desde la primera providencia judicial; un mediador Art. 47 LAM NO dicta medidas coercitivas). "
+            "2) PROHIBIDO invocar jurisprudencia en abstracto ('la jurisprudencia constitucional admite...'); SOLO puedes citar sentencias con "
+            "número exacto que consten en las sentencias verificadas entregadas en el contexto. "
+            "3) PRINCIPIO DE REALISMO ANTI-COMPLACENCIA: Si ni la norma ni la jurisprudencia verificada garantizan la pretensión ideal del cliente, "
+            "diló con honestidad frontal, evalúa `solucion_total_disponible_en_ley_o_jurisprudencia=false` y propón soluciones alternativas concretas y viables, "
+            "aunque consigan solo un resultado parcial o gradual. "
             f"RÉGIMEN PROCESAL DEL CASO ACTUAL: {matter.regimen_procesal}. "
             f"PROHIBICIONES: {' | '.join(matter.prohibiciones_regimen)}. "
             "PROHIBIDO citar leyes derogadas o leyes extranjeras."
@@ -158,32 +354,33 @@ CONTEXTO DEL CASO EN LITIGIO:
 - Cantón: {canton}
 - Problema jurídico: {problema_juridico}
 - Relato original: {relato_hechos}
-- Estrategia actual (resumen y bloque): {json.dumps(estrategia_actual.model_dump(), ensure_ascii=False)[:4500]}
-- Sentencias verificadas del caso: {json.dumps([s.numero_sentencia for s in (bundle.sentencias_favorables + bundle.sentencias_adversas_criticas)], ensure_ascii=False)}
+- Estrategia actual (resumen y bloque): {json.dumps(estrategia_actual.model_dump(), ensure_ascii=False)[:4000]}
 - Historial previo de afinamiento: {json.dumps(historial, ensure_ascii=False)}
 - Catálogo oficial de materias para derivación: {json.dumps(matters_catalog, ensure_ascii=False)}
+
+{anchors_block}
+
+SENTENCIAS VERIFICADAS DISPONIBLES PARA CITAR (PROHIBIDO INVENTAR OTRAS):
+{json.dumps(list(verified_rulings_map.values()), ensure_ascii=False)[:3000]}
+
+EVIDENCIA NORMATIVA EN VIVO (.gob.ec):
+{json.dumps(live_norm_snippets, ensure_ascii=False)[:2200]}
+
+EVIDENCIA JURISPRUDENCIAL EN VIVO (CCE/CNJ):
+{json.dumps(live_juris_snippets, ensure_ascii=False)[:2200]}
 
 PREGUNTA DEL ABOGADO (enfoque sugerido: {request.tipo_consulta}):
 "{request.pregunta}"
 
 INSTRUCCIONES OBLIGATORIAS:
-1. Responde con rigor técnico ecuatoriano vigente, directo al caso concreto (citando artículos exactos del COIP/LOTTTSV/CRE/COGEP/COA/COESCOP según corresponda).
-2. Si pregunta sobre **peso probatorio** (ej. testimonio del pasajero en audiencia contravencional): analiza las reglas específicas de valoración probatoria del régimen ({matter.regimen_procesal}: ej. Arts. 453, 455, 457, 501, 502, 5.3 y 5.4 COIP; contradicción con la entrevista previa del agente; estándar de duda razonable).
-3. Si pregunta sobre **sanción al agente, funcionario o resarcimiento de gastos/daños**: evalúa honestamente si eso cabe dentro del MISMO proceso (ej. en impugnación expedita Art. 644 COIP el Juez de Tránsito solo resuelve la contravención y devolución vehicular, NO impone sanciones disciplinarias al agente ni indemnizaciones civiles de daños en esa misma audiencia, salvo compulsar copias si hubiera delito). En `derivacion_materia`, marca `requiere_otra_materia: true`, `puede_ventilarse_en_mismo_proceso: false`, indica el `materia_destino_id` exacto del catálogo (ej. `"administrativo"` para reclamo/queja disciplinaria ante entidad de tránsito bajo COESCOP/COA y acción de responsabilidad estatal Art. 11.9 CRE ante TDCA; o `"penal_vif"` si hay delito flagrante/abuso de autoridad Art. 294 COIP) y explica la vía exacta.
-4. Si la pregunta es **procedimental** (ej. cómo solicitar la liberación/devolución del vehículo paso a paso y qué documentos presentar): llena `pasos_procedimentales` con pasos ordenados 1..N (acción concreta, autoridad o ventanilla exacta en {canton}/Ecuador, documentos requeridos en ese paso y fundamento legal) y `documentos_a_presentar` con la lista consolidada de documentos.
-5. En `elemento_defensa_incorporado`, redacta un párrafo/argumento procesal listo para inyectar a la estrategia del dictamen actual (sin mezclar COGEP si el caso es COIP) y elige `seccion_destino` exclusivamente entre: {allowed_sections}.
-6. Devuelve ÚNICAMENTE JSON válido con esta estructura:
-{{
-  "tipo_detectado": "ESTRATEGICA" | "PROBATORIA" | "PROCEDIMENTAL" | "SANCION_O_RESPONSABILIDAD" | "DERIVACION_MATERIA",
-  "respuesta_juridica": "...",
-  "peso_probatorio_o_alcance": "...",
-  "pasos_procedimentales": [{{"paso": 1, "accion": "...", "autoridad_o_ventanilla": "...", "documentos_requeridos": ["..."], "fundamento_legal": "..."}}],
-  "documentos_a_presentar": ["..."],
-  "derivacion_materia": {{"requiere_otra_materia": false, "materia_destino_id": null, "materia_destino_nombre": null, "puede_ventilarse_en_mismo_proceso": true, "via_y_proceso_sugerido": "", "motivo": ""}},
-  "elemento_defensa_incorporado": "...",
-  "seccion_destino": "ataque_prueba_motivacion",
-  "normas_citadas": ["..."]
-}}
+1. Responde con rigor técnico ecuatoriano vigente y exacto al artículo real que regula la materia consultada. Si mencionas el Art. 332 del COGEP, precisa expresamente que trata sobre el Procedimiento Sumario (ej. num. 3 alimentos) y nunca sobre medidas cautelares.
+2. Si la ley literal no otorga la defensa ideal o el alcance esperado, busca y cita únicamente entre las SENTENCIAS VERIFICADAS DISPONIBLES aquella que respalde o delimite la salida jurídica real y colócala en `jurisprudencia_verificada_citada`.
+3. Evalúa honestamente en `alcance_y_realismo`:
+   - Si no existe ni norma ni jurisprudencia que asegure el resultado total deseado, fija `"solucion_total_disponible_en_ley_o_jurisprudencia": false`, `"nivel_expectativa_real": "PARCIAL"` o `"LIMITADO_O_INVIABLE_DIRECTO"`, explica por qué en `"diagnostico_realista"` y llena `"soluciones_alternativas"` con 2 a 3 rutas concretas viables aunque el resultado sea parcial o por etapas.
+   - Si sí existe cobertura legal/jurisprudencial directa y total, fija `"solucion_total_disponible_en_ley_o_jurisprudencia": true`, `"nivel_expectativa_real": "COMPLETO"`, y opcionalmente agrega una ruta alternativa prudencial.
+4. Si la pregunta versa sobre peso probatorio, derivación a otra materia (ej. sanción disciplinaria/daños fuera del proceso actual) o procedimiento paso a paso, llena `pasos_procedimentales`, `documentos_a_presentar` y `derivacion_materia` con precisión territorial ({canton}).
+5. En `elemento_defensa_incorporado`, redacta un argumento procesal sin contaminación de régimen y elige `seccion_destino` exclusivamente entre: {allowed_sections}.
+6. Devuelve ÚNICAMENTE JSON válido conforme al esquema requerido.
 """
         return await generate_structured_with_gemini(
             stage="capa_6_refinamiento",
@@ -192,7 +389,167 @@ INSTRUCCIONES OBLIGATORIAS:
             schema_cls=_GeminiRefinementOutput,
             preferred_model=self.settings.GEMINI_MODEL_FAST,
             telemetry=telemetry,
-            temperature=0.15,
+            temperature=0.1,
+        )
+
+    def _sanitize_parsed_output_deterministic(
+        self,
+        *,
+        parsed: _GeminiRefinementOutput,
+        matter: LegalMatter,
+        allowed_ruling_codes: Set[str],
+    ) -> Tuple[_GeminiRefinementOutput, List[str]]:
+        all_warnings: List[str] = []
+        blocked_derogated: List[str] = []
+        blocked_foreign: List[str] = []
+        blocked_rulings: List[str] = []
+        verified_used: List[str] = []
+        regime_violations: List[str] = []
+
+        normalized_allowed_rulings: Set[str] = set()
+        for code in allowed_ruling_codes:
+            low = (code or "").strip().lower()
+            if low:
+                normalized_allowed_rulings.add(low)
+            for m in _CORE_RULING_CODE_RE.finditer(code or ""):
+                normalized_allowed_rulings.add(m.group(0).lower())
+
+        def _clean(text: str) -> str:
+            if not text or not text.strip():
+                return text
+            step1, statute_warnings = sanitize_or_annotate_misattributions(
+                text, allowed_ruling_codes=allowed_ruling_codes
+            )
+            for w in statute_warnings:
+                if w not in all_warnings:
+                    all_warnings.append(w)
+            step2 = audit_and_redact_text_block(
+                step1,
+                allowed_codes=normalized_allowed_rulings,
+                regimen_procesal=matter.regimen_procesal,
+                blocked_derogated=blocked_derogated,
+                blocked_foreign=blocked_foreign,
+                blocked_rulings=blocked_rulings,
+                verified_rulings_used=verified_used,
+                regime_violations=regime_violations,
+                redact_unverified_rulings=True,
+            )
+            return step2
+
+        cleaned = parsed.model_copy(deep=True)
+        cleaned.respuesta_juridica = _clean(cleaned.respuesta_juridica)
+        cleaned.peso_probatorio_o_alcance = _clean(cleaned.peso_probatorio_o_alcance)
+        cleaned.elemento_defensa_incorporado = _clean(cleaned.elemento_defensa_incorporado)
+        cleaned.alcance_y_realismo.diagnostico_realista = _clean(
+            cleaned.alcance_y_realismo.diagnostico_realista
+        )
+        for paso in cleaned.pasos_procedimentales:
+            paso.accion = _clean(paso.accion)
+            paso.fundamento_legal = _clean(paso.fundamento_legal)
+        for alt in cleaned.alcance_y_realismo.soluciones_alternativas:
+            alt.titulo = _clean(alt.titulo)
+            alt.via_y_base_legal = _clean(alt.via_y_base_legal)
+            alt.resultado_esperado = _clean(alt.resultado_esperado)
+            alt.riesgos_o_condiciones = _clean(alt.riesgos_o_condiciones)
+
+        # Valida jurisprudencia_verificada_citada contra códigos realmente verificados
+        filtered_juris: List[JurisprudenciaRefinamiento] = []
+        allowed_low = {c.lower() for c in allowed_ruling_codes if c}
+        for j in cleaned.jurisprudencia_verificada_citada:
+            num_low = j.numero_sentencia.strip().lower()
+            is_verified = (
+                num_low in allowed_low
+                or any(num_low in a or a in num_low for a in allowed_low)
+            )
+            if is_verified:
+                filtered_juris.append(
+                    JurisprudenciaRefinamiento(
+                        organo=j.organo,
+                        numero_sentencia=j.numero_sentencia,
+                        criterio_aplicable=_clean(j.criterio_aplicable),
+                        url_fuente=j.url_fuente,
+                    )
+                )
+            else:
+                all_warnings.append(
+                    f"JURISPRUDENCIA_NO_VERIFICADA_REMOVIDA: Se excluyó cita '{j.numero_sentencia}' por no contar con respaldo en fuentes verificadas."
+                )
+        cleaned.jurisprudencia_verificada_citada = filtered_juris
+
+        for b in blocked_rulings:
+            msg = f"CITA_SENTENCIA_BLOQUEADA: {b}"
+            if msg not in all_warnings:
+                all_warnings.append(msg)
+        for rv in regime_violations:
+            msg = f"VIOLACION_REGIMEN_BLOQUEADA: {rv}"
+            if msg not in all_warnings:
+                all_warnings.append(msg)
+
+        return cleaned, all_warnings
+
+    async def _audit_and_repair_output(
+        self,
+        *,
+        parsed: _GeminiRefinementOutput,
+        matter: LegalMatter,
+        allowed_ruling_codes: Set[str],
+        anchors_block: str,
+        telemetry: CaseTelemetry,
+    ) -> Tuple[_GeminiRefinementOutput, List[str]]:
+        combined_text = "\n".join(
+            [
+                parsed.respuesta_juridica,
+                parsed.peso_probatorio_o_alcance,
+                parsed.elemento_defensa_incorporado,
+                parsed.alcance_y_realismo.diagnostico_realista,
+                *[p.accion + " " + p.fundamento_legal for p in parsed.pasos_procedimentales],
+            ]
+        )
+        findings = detect_statute_misattributions_and_vague_rulings(
+            combined_text, allowed_ruling_codes=allowed_ruling_codes
+        )
+        candidate = parsed
+        if findings:
+            correction_notes = "\n".join(
+                f"- ERROR ({f['code']}): {f['summary']} -> CORRECCIÓN OBLIGATORIA: {f['correction']}"
+                for f in findings
+            )
+            repair_prompt = f"""
+Reescribe el siguiente JSON de respuesta jurídica ecuatoriana corrigiendo DE RAÍZ estos errores graves detectados por el auditor normativo:
+
+{correction_notes}
+
+{anchors_block}
+
+JSON ORIGINAL A CORREGIR:
+{parsed.model_dump_json()}
+
+Reglas de corrección:
+- Corrige cualquier referencia equivocada (p. ej. Art. 332 COGEP regula el Procedimiento Sumario y NO medidas cautelares).
+- Elimina afirmaciones genéricas sobre jurisprudencia no verificada; si no hay sentencia verificada, indícalo con franqueza y sé realista en `alcance_y_realismo`.
+- Mantén el mismo esquema JSON exacto.
+"""
+            try:
+                repaired, _ = await generate_structured_with_gemini(
+                    stage="capa_6_refinamiento_autocorreccion",
+                    system_instruction=(
+                        f"Eres un auditor procesal ecuatoriano estricto ({matter.regimen_procesal}). "
+                        "Devuelve únicamente el JSON corregido sin errores de atribución normativa ni sentencias inventadas."
+                    ),
+                    prompt=repair_prompt,
+                    schema_cls=_GeminiRefinementOutput,
+                    preferred_model=self.settings.GEMINI_MODEL_FAST,
+                    telemetry=telemetry,
+                    temperature=0.05,
+                )
+                candidate = repaired
+            except Exception as exc:
+                logger.warning("Autocorrección Gemini falló (%s); aplicando saneamiento determinista.", exc)
+
+        return self._sanitize_parsed_output_deterministic(
+            parsed=candidate,
+            matter=matter,
+            allowed_ruling_codes=allowed_ruling_codes,
         )
 
     def _deterministic_refinement(
@@ -209,9 +566,173 @@ INSTRUCCIONES OBLIGATORIAS:
             "pretension_tecnica" if postura == "ACCIONANTE" else "defensa_de_fondo"
         )
 
-        # Caso 1: Pregunta probatoria (testimonio / entrevista / prueba en audiencia)
-        if request.tipo_consulta == "PROBATORIA" or any(
-            k in q for k in ("testimonio", "pasajero", "peso probatorio", "prueba", "entrevista", "testigo")
+        # Caso A: Alimentos / Prohibición de salida del país / Mediación / Juicio previo / Art. 332 vs CONA 25 vs COGEP 124-133
+        if any(
+            k in q
+            for k in (
+                "prohibicion de salida",
+                "prohibición de salida",
+                "salida del pais",
+                "salida del país",
+                "arraigo",
+                "mediacion",
+                "mediación",
+                "juicio de alimentos",
+                "alimentos",
+            )
+        ) and (
+            matter.id == "familia_ninez"
+            or any(
+                k in q
+                for k in ("alimentos", "prohibicion de salida", "prohibición de salida", "mediacion", "mediación")
+            )
+        ):
+            return _GeminiRefinementOutput(
+                tipo_detectado="PROCEDIMENTAL",
+                respuesta_juridica=(
+                    "SÍ es necesario, en la práctica judicial ecuatoriana, iniciar un juicio de alimentos ante el Juez de Familia, "
+                    "Mujer, Niñez y Adolescencia para obtener de forma segura y eficaz la prohibición de salida del país; NO es "
+                    "jurídicamente posible decretarla ni obtenerla a través de un procedimiento de mediación.\n\n"
+                    "1. Regla específica en alimentos (Art. Innumerado 25 del CONA): Establece expresamente que, a petición de parte "
+                    "y en la primera providencia, la jueza o juez decretará sin notificación previa la prohibición de ausentarse del "
+                    "territorio nacional del obligado principal y lo comunicará de inmediato a Migración. Conforme a la Absolución de "
+                    "Consulta de la Presidencia de la Corte Nacional de Justicia (24-04-2018), esta prohibición constituye una medida "
+                    "cautelar propia de alimentos que puede ordenarse desde la calificación de la demanda hasta antes de la audiencia única.\n\n"
+                    "2. Precisión exacta sobre el Art. 332 del COGEP vs. Providencias Preventivas (Arts. 124, 131 y 133 COGEP): El Art. 332 "
+                    "del COGEP regula exclusivamente la procedencia del Procedimiento Sumario (incluidas las pretensiones de alimentos en su "
+                    "numeral 3), y NO constituye una regla general de medidas cautelares ni autoriza medidas urgentes autónomas. Por su parte, "
+                    "las providencias preventivas civiles (Art. 124 y Art. 131 sobre arraigo) exigen acreditar la calidad de acreedor de una "
+                    "obligación exigible y peligro de elusión, y están sujetas a caducidad fatal si no se propone la demanda en lo principal "
+                    "dentro del término de quince días (Art. 133 COGEP); además, en materia de alimentos sin título ni pensión previamente "
+                    "fijada, los jueces de familia suelen exigir la presentación de la demanda sumaria principal (Art. 66 num. 14 CRE sobre "
+                    "reserva judicial para restringir la libre circulación y Art. Innumerado 25 CONA).\n\n"
+                    "3. Por qué la mediación NO sirve para decretar prohibición de salida: De acuerdo con el Art. 47 de la Ley de Arbitraje y "
+                    "Mediación y el Art. 363 num. 3 del COGEP, el acta de mediación tiene fuerza de sentencia ejecutoriada y es título de "
+                    "ejecución, pero un centro de mediación y el mediador carecen de imperium (potestad coercitiva) para restringir la libertad "
+                    "de tránsito u oficiar a Migración. Si se suscribe un acta de mediación, solo se podrá acudir ante un juez a pedir arraigo o "
+                    "apremios en fase de ejecución si el alimentante posteriormente incumple."
+                ),
+                peso_probatorio_o_alcance=(
+                    "Realismo procesal: Ni la ley ni la jurisprudencia vigente permiten que un mediador decrete prohibición de salida del país, "
+                    "ni garantizan un arraigo autónomo permanente sin demanda principal. La vía realmente efectiva es presentar la demanda de alimentos "
+                    "en procedimiento sumario (Art. 332 num. 3 COGEP) pidiendo la prohibición de salida en la primera providencia (Art. Innumerado 25 CONA)."
+                ),
+                pasos_procedimentales=[
+                    PasoProcedimental(
+                        paso=1,
+                        accion=(
+                            f"Presentar de inmediato la demanda de fijación de pensión alimenticia (Formulario Único / demanda Art. 142 y Art. 332 num. 3 COGEP) "
+                            "incluyendo en un otrosí expreso la solicitud de prohibición de salida del país para la primera providencia."
+                        ),
+                        autoridad_o_ventanilla=f"Unidad Judicial de Familia, Mujer, Niñez y Adolescencia ({canton})",
+                        documentos_requeridos=[
+                            "Partida o certificado de nacimiento del niño, niña o adolescente",
+                            "Copia de cédula del actor/representante legal y datos de ubicación del demandado",
+                            "Demanda o formulario de alimentos con petición expresa del Art. Innumerado 25 CONA",
+                        ],
+                        fundamento_legal="Art. 332 num. 3 y Art. 146 COGEP; Art. Innumerado 25 CONA; Absolución CNJ 24-04-2018",
+                    ),
+                    PasoProcedimental(
+                        paso=2,
+                        accion=(
+                            "Impulsar la calificación de la demanda (término referencial de hasta 5 días, Art. 146 COGEP) para que el juzgador dicte "
+                            "la primera providencia fijando pensión provisional y ordenando el oficio inmediato a la Dirección Nacional de Migración."
+                        ),
+                        autoridad_o_ventanilla=f"Secretaría / Juez de Familia ({canton})",
+                        documentos_requeridos=["Auto de calificación de la demanda", "Oficio judicial dirigido a Migración"],
+                        fundamento_legal="Art. Innumerado 25 CONA; Art. 66 num. 14 y Art. 44 CRE",
+                    ),
+                    PasoProcedimental(
+                        paso=3,
+                        accion=(
+                            "Verificar que el oficio de impedimento de salida haya sido enviado o retirarlo para ingreso físico en Migración si el "
+                            "despacho judicial requiere impulso de parte."
+                        ),
+                        autoridad_o_ventanilla="Ministerio del Interior / Subsecretaría de Migración y Ventanilla Judicial",
+                        documentos_requeridos=["Oficio judicial original o electrónico con firma electrónica"],
+                        fundamento_legal="Art. Innumerado 25 CONA",
+                    ),
+                ],
+                documentos_a_presentar=[
+                    "Formulario Único o demanda sumaria de alimentos (Art. 332 num. 3 COGEP)",
+                    "Certificado de nacimiento íntegro del alimentado",
+                    "Copia de cédula y papeleta de votación del accionante",
+                    "Pruebas de riesgo de ausencia del país si se intenta preventivamente (pasajes, renuncia laboral, movimientos migratorios)",
+                ],
+                elemento_defensa_incorporado=(
+                    "Petición de Prohibición de Salida desde la Primera Providencia (Art. 332 num. 3 COGEP y Art. Innumerado 25 CONA): "
+                    "Al iniciar la demanda sumaria de alimentos (descartando la mediación como vía idónea para medidas coercitivas), requerir en "
+                    "el acto de calificación de la demanda que se decrete sin notificación previa la prohibición de salida del país del obligado "
+                    "principal y se oficie de inmediato a Migración conforme al Art. Innumerado 25 del CONA y la Absolución de Consulta de "
+                    "Presidencia CNJ (24-04-2018)."
+                ),
+                seccion_destino="medidas_cautelares_o_preventivas" if postura == "ACCIONANTE" else default_section,
+                normas_citadas=[
+                    "Art. 332 num. 3 y Art. 146 COGEP (Procedimiento Sumario en Alimentos)",
+                    "Arts. 124, 131 y 133 COGEP (Providencias Preventivas, Arraigo y Caducidad de 15 días)",
+                    "Art. Innumerado 25 CONA (Prohibición de salida en primera providencia)",
+                    "Art. 47 LAM y Art. 363 num. 3 COGEP (Acta de mediación como título de ejecución sin potestad coercitiva del mediador)",
+                    "Art. 66 num. 14 CRE (Reserva legal y judicial para restricción de salida del país)",
+                ],
+                jurisprudencia_verificada_citada=[
+                    JurisprudenciaRefinamiento(
+                        organo="Presidencia de la Corte Nacional de Justicia",
+                        numero_sentencia="Absolución de Consulta Presidencia CNJ (24-04-2018)",
+                        criterio_aplicable=(
+                            "La prohibición de salida del país del Art. Innumerado 25 CONA es medida cautelar ordenable desde la "
+                            "calificación de la demanda de alimentos hasta antes de la audiencia única."
+                        ),
+                        url_fuente="https://www.cortenacional.gob.ec",
+                    ),
+                    JurisprudenciaRefinamiento(
+                        organo="Corte Constitucional del Ecuador",
+                        numero_sentencia="012-17-SIN-CC",
+                        criterio_aplicable=(
+                            "Regula los límites constitucionales y la proporcionalidad de los apremios y medidas coercitivas en materia de alimentos."
+                        ),
+                        url_fuente="https://www.corteconstitucional.gob.ec",
+                    ),
+                ],
+                alcance_y_realismo=AlcanceYRealismoJuridico(
+                    solucion_total_disponible_en_ley_o_jurisprudencia=False,
+                    nivel_expectativa_real="PARCIAL",
+                    diagnostico_realista=(
+                        "Limitación jurídica real: No existe en la ley ni en la jurisprudencia verificada un mecanismo que permita "
+                        "obtener prohibición de salida del país en mediación ni una medida cautelar 'autónoma sin juicio posterior'. "
+                        "Incluso el arraigo civil preventivo previo a la demanda (Arts. 124 y 131 COGEP) caduca fatalmente en 15 días si no "
+                        "se presenta la demanda principal (Art. 133 COGEP) y corre alto riesgo de rechazo si no existe aún crédito líquido o "
+                        "pensión fijada."
+                    ),
+                    soluciones_alternativas=[
+                        SolucionAlternativaRealista(
+                            titulo="Ruta Óptima: Demanda sumaria de alimentos inmediata + Prohibición de salida en primera providencia",
+                            via_y_base_legal="Art. 332 num. 3 COGEP + Art. Innumerado 25 CONA + Absolución CNJ 24-04-2018",
+                            resultado_esperado="Consigue la prohibición de salida sin audiencia ni notificación previa apenas el juez califique la demanda.",
+                            riesgos_o_condiciones="Implica iniciar juicio formal (no mediación previa) y depende de la celeridad del despacho (~3 a 5 días).",
+                        ),
+                        SolucionAlternativaRealista(
+                            titulo="Ruta de Emergencia: Providencia preventiva de arraigo civil previo a la demanda",
+                            via_y_base_legal="Arts. 124, 131 y 133 COGEP (acreditar peligro inminente de fuga para eludir obligación)",
+                            resultado_esperado="Bloqueo temporal excepcional sujeto a presentar la demanda principal dentro de 15 días término.",
+                            riesgos_o_condiciones="Riesgo procesal alto: varios jueces de familia niegan el Art. 131 COGEP antes de existir juicio de alimentos o deuda liquidada.",
+                        ),
+                        SolucionAlternativaRealista(
+                            titulo="Ruta Gradual (Resultado Parcial): Mediación rápida solo para título + Ejecución judicial posterior",
+                            via_y_base_legal="Art. 47 LAM + Art. 363 num. 3 COGEP",
+                            resultado_esperado="Fija pensión exigible en días mediante acuerdo, aunque NO impide la salida del país hoy.",
+                            riesgos_o_condiciones="Resultado parcial: solo habilita apremios y prohibición de salida ante el juez si el alimentante incumple pagos después.",
+                        ),
+                    ],
+                ),
+            )
+
+        # Caso 1: Pregunta probatoria (testimonio / entrevista / prueba en audiencia) en Tránsito/Penal
+        if (
+            matter.id in ("transito", "penal", "penal_vif")
+            and (
+                request.tipo_consulta == "PROBATORIA"
+                or any(k in q for k in ("testimonio", "pasajero", "peso probatorio", "prueba", "entrevista", "testigo"))
+            )
         ):
             return _GeminiRefinementOutput(
                 tipo_detectado="PROBATORIA",
@@ -255,6 +776,14 @@ INSTRUCCIONES OBLIGATORIAS:
                 ),
                 seccion_destino="ataque_prueba_motivacion" if postura == "ACCIONADO" else default_section,
                 normas_citadas=["Arts. 5.3, 5.4, 453, 455, 501, 502 y 644 COIP", "Art. 57 LOTTTSV", "Art. 76.2 CRE"],
+                alcance_y_realismo=AlcanceYRealismoJuridico(
+                    solucion_total_disponible_en_ley_o_jurisprudencia=True,
+                    nivel_expectativa_real="COMPLETO",
+                    diagnostico_realista=(
+                        "El anuncio oportuno del testigo presencial y su contraste documental gozan de plena cobertura legal "
+                        "en procedimiento expedito (Arts. 501, 502 y 644 COIP)."
+                    ),
+                ),
             )
 
         # Caso 2: Sanción al agente / gasto económico / derivación a otra materia
@@ -310,66 +839,146 @@ INSTRUCCIONES OBLIGATORIAS:
                 ),
                 seccion_destino="reconvencion_o_salidas_alternativas" if postura == "ACCIONADO" else default_section,
                 normas_citadas=["Art. 11 num. 9 y Art. 233 CRE", "COA", "COESCOP", "Art. 644 COIP", "Sentencia CCE 106-20-IN/24"],
+                jurisprudencia_verificada_citada=[
+                    JurisprudenciaRefinamiento(
+                        organo="Corte Constitucional del Ecuador",
+                        numero_sentencia="106-20-IN/24",
+                        criterio_aplicable="Parámetros constitucionales de proporcionalidad y retención vehicular bajo el Art. 386 COIP.",
+                        url_fuente="https://www.corteconstitucional.gob.ec",
+                    )
+                ],
+                alcance_y_realismo=AlcanceYRealismoJuridico(
+                    solucion_total_disponible_en_ley_o_jurisprudencia=False,
+                    nivel_expectativa_real="PARCIAL",
+                    diagnostico_realista=(
+                        "El Juez de Tránsito NO puede sancionar administrativamente al agente ni liquidar indemnizaciones en la "
+                        "audiencia expedita del Art. 644 COIP; el resarcimiento económico y la sanción disciplinaria requieren un segundo proceso administrativo/contencioso."
+                    ),
+                    soluciones_alternativas=[
+                        SolucionAlternativaRealista(
+                            titulo="Sentencia ratificatoria + compulsa de copias a control interno",
+                            via_y_base_legal="Art. 644 COIP + COESCOP",
+                            resultado_esperado="Cierra primero el riesgo de multa/prisión/retención y genera prueba base para el reclamo administrativo.",
+                        ),
+                        SolucionAlternativaRealista(
+                            titulo="Reclamo patrimonial extracontractual ante la entidad y TDCA",
+                            via_y_base_legal="Art. 11 num. 9 CRE + COA + Art. 326 COGEP",
+                            resultado_esperado="Recuperación posterior de gastos acreditados de grúa/garaje/lucro cesante.",
+                        ),
+                    ],
+                ),
             )
 
-        # Caso 3: Pregunta procedimental (liberación / devolución del vehículo paso a paso y documentos)
+        # Caso 3: Procedimental de Tránsito (vehículo / boleta / impugnación)
+        if matter.id == "transito" or any(k in q for k in ("vehiculo", "vehículo", "furgoneta", "crv", "boleta", "transito", "tránsito")):
+            return _GeminiRefinementOutput(
+                tipo_detectado="PROCEDIMENTAL",
+                respuesta_juridica=(
+                    f"La liberación de un vehículo retenido bajo el Art. 386 COIP debe tramitarse de forma inmediata ante el Juez de Contravenciones de Tránsito de {canton} "
+                    "dentro del procedimiento expedito de impugnación (Art. 644 COIP, presentado dentro de los 3 días hábiles desde la citación). "
+                    "Invocando la Sentencia CCE 106-20-IN/24 (proporcionalidad y legalidad de la retención) y la atipicidad manifiesta acreditada por la entrevista del pasajero, "
+                    "se debe pedir la devolución inmediata del automotor en la misma resolución de audiencia y la emisión del oficio dirigido al Centro de Retención Vehicular (CRV / AMT / CTE)."
+                ),
+                peso_probatorio_o_alcance=(
+                    "La orden judicial expresa en sentencia o auto motivado es el único título habilitante para que el patio de retención vehicular "
+                    "entregue el vehículo sin exigir el cumplimiento de los 7 días de retención punitiva."
+                ),
+                pasos_procedimentales=[
+                    PasoProcedimental(
+                        paso=1,
+                        accion="Presentar el escrito de impugnación de la boleta dentro del término perentorio de 3 días (Art. 644 COIP), solicitando expresamente audiencia oral urgente y medida de devolución del vehículo por atipicidad manifiesta.",
+                        autoridad_o_ventanilla=f"Ventanilla de Sorteos - Unidad Judicial de Contravenciones de Tránsito ({canton})",
+                        documentos_requeridos=["Escrito de impugnación firmado por abogado", "Original/copia de boleta de citación", "Copia de matrícula y cédula del propietario"],
+                        fundamento_legal="Art. 644 COIP; Sentencia CCE 106-20-IN/24",
+                    ),
+                    PasoProcedimental(
+                        paso=2,
+                        accion="Comparecer a la audiencia única, evacuar testimonio del pasajero y comprobantes de diésel/peaje; tras obtener resolución oral ratificando la inocencia, solicitar en el mismo acto que se gire el oficio de liberación vehicular.",
+                        autoridad_o_ventanilla=f"Sala de Audiencias - Juez de Contravenciones ({canton})",
+                        documentos_requeridos=["Comprobantes de combustible/peaje", "Estatuto o certificado de la fundación", "Autorización de comparecencia"],
+                        fundamento_legal="Arts. 25, 386 y 644 COIP; Art. 76.2 CRE",
+                    ),
+                    PasoProcedimental(
+                        paso=3,
+                        accion="Retirar el oficio judicial de devolución y copia certificada de la sentencia/acta en la Judicatura.",
+                        autoridad_o_ventanilla=f"Secretaría de la Unidad Judicial de Tránsito ({canton})",
+                        documentos_requeridos=["Cédula de ciudadanía del propietario o poder especial", "Credencial del abogado"],
+                        fundamento_legal="Art. 644 COIP",
+                    ),
+                    PasoProcedimental(
+                        paso=4,
+                        accion="Entregar el oficio judicial y documentación del automotor en el Centro de Retención Vehicular (AMT / CTE) para retirar la furgoneta, dejando constancia de exoneración/reclamo si pretendieran cobrar garaje tras declararse la inocencia.",
+                        autoridad_o_ventanilla=f"Centro de Retención Vehicular (CRV - AMT / CTE {canton})",
+                        documentos_requeridos=["Oficio judicial original de liberación", "Copia certificada de la sentencia/resolución", "Matrícula original vigente", "Cédula y licencia vigente del propietario/conductor autorizado", "Hoja de inventario de ingreso al patio"],
+                        fundamento_legal="Art. 644 COIP; Sentencia CCE 106-20-IN/24; Ordenanza / Reglamento CRV",
+                    ),
+                ],
+                documentos_a_presentar=[
+                    "Escrito de impugnación dentro de los 3 días (Art. 644 COIP)",
+                    "Matrícula original vigente del vehículo y revisión técnica",
+                    "Cédula de ciudadanía del propietario (o poder notarial si retira un tercero)",
+                    "Licencia de conducir vigente de quien retira el vehículo",
+                    "Boleta de citación e inventario de ingreso al Centro de Retención Vehicular",
+                    "Oficio judicial de liberación + copia certificada de la resolución de inocencia",
+                ],
+                elemento_defensa_incorporado=(
+                    "Petición Procedimental de Liberación Inmediata (Art. 644 COIP / Sentencia CCE 106-20-IN/24): Solicitar al Juez de Contravenciones que, "
+                    "al declarar la atipicidad y ratificar la inocencia, ordene en la misma audiencia la emisión inmediata del oficio de liberación al Centro de Retención Vehicular "
+                    "dejando sin efecto la retención de 7 días y exonerando de valores derivados de una retención sin sustento típico."
+                ),
+                seccion_destino="nulidades_procesales" if postura == "ACCIONADO" else default_section,
+                normas_citadas=["Art. 386 y Art. 644 COIP", "Sentencia CCE 106-20-IN/24"],
+                jurisprudencia_verificada_citada=[
+                    JurisprudenciaRefinamiento(
+                        organo="Corte Constitucional del Ecuador",
+                        numero_sentencia="106-20-IN/24",
+                        criterio_aplicable="Modulación de retención vehicular y control de proporcionalidad bajo Art. 386 COIP.",
+                        url_fuente="https://www.corteconstitucional.gob.ec",
+                    )
+                ],
+            )
+
+        # Caso 4: General multi-materia (cuando la pregunta no corresponde a Tránsito ni Alimentos)
+        leyes_txt = ", ".join(matter.normativa_principal[:3]) if matter.normativa_principal else "Normativa ecuatoriana vigente"
         return _GeminiRefinementOutput(
-            tipo_detectado="PROCEDIMENTAL",
+            tipo_detectado="ESTRATEGICA",
             respuesta_juridica=(
-                f"La liberación de un vehículo retenido bajo el Art. 386 COIP debe tramitarse de forma inmediata ante el Juez de Contravenciones de Tránsito de {canton} "
-                "dentro del procedimiento expedito de impugnación (Art. 644 COIP, presentado dentro de los 3 días hábiles desde la citación). "
-                "Invocando la Sentencia CCE 106-20-IN/24 (proporcionalidad y legalidad de la retención) y la atipicidad manifiesta acreditada por la entrevista del pasajero, "
-                "se debe pedir la devolución inmediata del automotor en la misma resolución de audiencia y la emisión del oficio dirigido al Centro de Retención Vehicular (CRV / AMT / CTE)."
+                f"En la materia {matter.nombre} (régimen procesal: {matter.regimen_procesal}), la cuestión consultada —\"{request.pregunta.strip()}\"— "
+                f"debe resolverse estrictamente bajo las reglas de competencia y vía de {leyes_txt}. "
+                "Cuando la norma sustantiva no concede de forma automática la medida o pretensión total buscada, corresponde evaluar la "
+                "existencia de precedentes constitucionales o de casación aplicables al punto exacto o activar la vía principal adecuada con solicitud "
+                "cautelar accesoria fundamentada en el relato fáctico concreto."
             ),
             peso_probatorio_o_alcance=(
-                "La orden judicial expresa en sentencia o auto motivado es el único título habilitante para que el patio de retención vehicular "
-                "entregue el vehículo sin exigir el cumplimiento de los 7 días de retención punitiva."
+                f"En modo sin conexión en vivo se aplica control estricto de competencia y vía dentro de {matter.regimen_procesal} en {canton}."
             ),
             pasos_procedimentales=[
                 PasoProcedimental(
                     paso=1,
-                    accion="Presentar el escrito de impugnación de la boleta dentro del término perentorio de 3 días (Art. 644 COIP), solicitando expresamente audiencia oral urgente y medida de devolución del vehículo por atipicidad manifiesta.",
-                    autoridad_o_ventanilla=f"Ventanilla de Sorteos - Unidad Judicial de Contravenciones de Tránsito ({canton})",
-                    documentos_requeridos=["Escrito de impugnación firmado por abogado", "Original/copia de boleta de citación", "Copia de matrícula y cédula del propietario"],
-                    fundamento_legal="Art. 644 COIP; Sentencia CCE 106-20-IN/24",
-                ),
-                PasoProcedimental(
-                    paso=2,
-                    accion="Comparecer a la audiencia única, evacuar testimonio del pasajero y comprobantes de diésel/peaje; tras obtener resolución oral ratificando la inocencia, solicitar en el mismo acto que se gire el oficio de liberación vehicular.",
-                    autoridad_o_ventanilla=f"Sala de Audiencias - Juez de Contravenciones ({canton})",
-                    documentos_requeridos=["Comprobantes de combustible/peaje", "Estatuto o certificado de la fundación", "Autorización de comparecencia"],
-                    fundamento_legal="Arts. 25, 386 y 644 COIP; Art. 76.2 CRE",
-                ),
-                PasoProcedimental(
-                    paso=3,
-                    accion="Retirar el oficio judicial de devolución y copia certificada de la sentencia/acta en la Judicatura.",
-                    autoridad_o_ventanilla=f"Secretaría de la Unidad Judicial de Tránsito ({canton})",
-                    documentos_requeridos=["Cédula de ciudadanía del propietario o poder especial", "Credencial del abogado"],
-                    fundamento_legal="Art. 644 COIP",
-                ),
-                PasoProcedimental(
-                    paso=4,
-                    accion="Entregar el oficio judicial y documentación del automotor en el Centro de Retención Vehicular (AMT / CTE) para retirar la furgoneta, dejando constancia de exoneración/reclamo si pretendieran cobrar garaje tras declararse la inocencia.",
-                    autoridad_o_ventanilla=f"Centro de Retención Vehicular (CRV - AMT / CTE {canton})",
-                    documentos_requeridos=["Oficio judicial original de liberación", "Copia certificada de la sentencia/resolución", "Matrícula original vigente", "Cédula y licencia vigente del propietario/conductor autorizado", "Hoja de inventario de ingreso al patio"],
-                    fundamento_legal="Art. 644 COIP; Sentencia CCE 106-20-IN/24; Ordenanza / Reglamento CRV",
-                ),
+                    accion=f"Verificar competencia territorial y de materia en {canton} y estructurar la petición principal dentro de la vía procesal correspondiente ({matter.regimen_procesal}).",
+                    autoridad_o_ventanilla=f"Unidad Judicial competente en materia {matter.nombre} ({canton})",
+                    documentos_requeridos=["Demanda o escrito principal debidamente fundamentado", "Documentos habilitantes y anuncio de prueba"],
+                    fundamento_legal=leyes_txt,
+                )
             ],
             documentos_a_presentar=[
-                "Escrito de impugnación dentro de los 3 días (Art. 644 COIP)",
-                "Matrícula original vigente del vehículo y revisión técnica",
-                "Cédula de ciudadanía del propietario (o poder notarial si retira un tercero)",
-                "Licencia de conducir vigente de quien retira el vehículo",
-                "Boleta de citación e inventario de ingreso al Centro de Retención Vehicular",
-                "Oficio judicial de liberación + copia certificada de la resolución de inocencia",
+                "Escrito o petición técnica conforme a los requisitos formales del régimen procesal",
+                "Prueba documental y anuncio probatorio pertinente",
             ],
             elemento_defensa_incorporado=(
-                "Petición Procedimental de Liberación Inmediata (Art. 644 COIP / Sentencia CCE 106-20-IN/24): Solicitar al Juez de Contravenciones que, "
-                "al declarar la atipicidad y ratificar la inocencia, ordene en la misma audiencia la emisión inmediata del oficio de liberación al Centro de Retención Vehicular "
-                "dejando sin efecto la retención de 7 días y exonerando de valores derivados de una retención sin sustento típico."
+                f"Precisión Procesal ({matter.regimen_procesal}): Encauzar la petición planteada dentro de la vía estricta de {leyes_txt}, "
+                "respetando las competencias del juzgador y acompañando prueba documental pertinente."
             ),
-            seccion_destino="nulidades_procesales" if postura == "ACCIONADO" else default_section,
-            normas_citadas=["Art. 386 y Art. 644 COIP", "Sentencia CCE 106-20-IN/24"],
+            seccion_destino=default_section,
+            normas_citadas=list(matter.normativa_principal[:3]),
+            alcance_y_realismo=AlcanceYRealismoJuridico(
+                solucion_total_disponible_en_ley_o_jurisprudencia=True,
+                nivel_expectativa_real="PARCIAL",
+                diagnostico_realista=(
+                    "Análisis ejecutado sin proveedor LLM en vivo. Para contraste jurisprudencial ampliado en vivo, "
+                    "asegure la configuración de Tavily/Gemini."
+                ),
+            ),
         )
 
 
@@ -378,10 +987,11 @@ def apply_refinement_to_strategy(
     item: RefinementItem,
 ) -> StrategyPayload:
     """Incorpora el argumento validado del refinamiento dentro de la sección correspondiente de la estrategia."""
-    text = item.elemento_defensa_incorporado.strip()
-    if not text:
+    raw_text = item.elemento_defensa_incorporado.strip()
+    if not raw_text:
         return strategy
 
+    text, _ = sanitize_or_annotate_misattributions(raw_text)
     updated = strategy.model_copy(deep=True)
     target = item.seccion_destino
 
@@ -419,5 +1029,19 @@ def apply_refinement_to_strategy(
         else:
             if text not in ba.mapa_riesgos_excepciones:
                 ba.mapa_riesgos_excepciones.append(text)
+
+    # Propaga alerta de realismo si el refinamiento determinó que no existe solución total ideal
+    if not item.alcance_y_realismo.solucion_total_disponible_en_ley_o_jurisprudencia and item.alcance_y_realismo.diagnostico_realista:
+        updated.evaluacion_realismo_y_alternativas.solucion_total_disponible_en_ley_o_jurisprudencia = False
+        if item.alcance_y_realismo.nivel_expectativa_real == "LIMITADO_O_INVIABLE_DIRECTO":
+            updated.evaluacion_realismo_y_alternativas.nivel_expectativa_real = "LIMITADO_O_INVIABLE_DIRECTO"
+        elif updated.evaluacion_realismo_y_alternativas.nivel_expectativa_real == "COMPLETO":
+            updated.evaluacion_realismo_y_alternativas.nivel_expectativa_real = "PARCIAL"
+        if not updated.evaluacion_realismo_y_alternativas.diagnostico_realista:
+            updated.evaluacion_realismo_y_alternativas.diagnostico_realista = item.alcance_y_realismo.diagnostico_realista
+        existing_titles = {a.titulo for a in updated.evaluacion_realismo_y_alternativas.soluciones_alternativas}
+        for alt in item.alcance_y_realismo.soluciones_alternativas:
+            if alt.titulo not in existing_titles:
+                updated.evaluacion_realismo_y_alternativas.soluciones_alternativas.append(alt)
 
     return updated

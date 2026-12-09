@@ -81,6 +81,10 @@ export function StrategyViewer({
     (result.vulnerabilidades_y_blindaje && result.vulnerabilidades_y_blindaje.length > 0
       ? result.vulnerabilidades_y_blindaje
       : result.estrategia.vulnerabilidades_y_blindaje) || [];
+  const evaluacionRealismo =
+    result.evaluacion_realismo_y_alternativas ||
+    result.estrategia.evaluacion_realismo_y_alternativas ||
+    null;
 
   const hasDualPlans = Boolean(
     estrategiaDual &&
@@ -222,6 +226,65 @@ export function StrategyViewer({
           </div>
         </div>
       )}
+
+      {/* Realismo Jurídico y Rutas Alternativas Viables */}
+      {evaluacionRealismo &&
+        (evaluacionRealismo.diagnostico_realista ||
+          evaluacionRealismo.soluciones_alternativas.length > 0) && (
+          <div
+            className={`space-y-3 rounded-xl border p-4 text-xs ${
+              evaluacionRealismo.solucion_total_disponible_en_ley_o_jurisprudencia
+                ? "border-emerald-200 bg-emerald-50/50 text-emerald-950"
+                : "border-orange-300 bg-orange-50/70 text-orange-950"
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="flex items-center gap-2 text-sm font-bold">
+                <Scale className="h-4 w-4 shrink-0" />
+                Realismo Procesal y Alternativas Viables
+              </h3>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                  evaluacionRealismo.solucion_total_disponible_en_ley_o_jurisprudencia
+                    ? "bg-emerald-700 text-white"
+                    : "bg-orange-700 text-white"
+                }`}
+              >
+                {evaluacionRealismo.nivel_expectativa_real === "LIMITADO_O_INVIABLE_DIRECTO"
+                  ? "Límite Legal — Vía Alternativa"
+                  : evaluacionRealismo.nivel_expectativa_real === "PARCIAL"
+                  ? "Resultado Parcial / Gradual"
+                  : "Cobertura Legal Directa"}
+              </span>
+            </div>
+            {evaluacionRealismo.diagnostico_realista && (
+              <p className="leading-relaxed">{evaluacionRealismo.diagnostico_realista}</p>
+            )}
+            {evaluacionRealismo.soluciones_alternativas.length > 0 && (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {evaluacionRealismo.soluciones_alternativas.map((alt, i) => (
+                  <div
+                    key={i}
+                    className="rounded-lg border border-orange-200 bg-white p-3 text-slate-800"
+                  >
+                    <p className="font-bold text-slate-900">{alt.titulo}</p>
+                    <p className="mt-0.5 text-[11px] font-semibold text-blue-800">
+                      Vía y base legal: {alt.via_y_base_legal}
+                    </p>
+                    <p className="mt-1 text-slate-700">
+                      <strong>Resultado esperado:</strong> {alt.resultado_esperado}
+                    </p>
+                    {alt.riesgos_o_condiciones && (
+                      <p className="mt-1 text-[11px] text-amber-900">
+                        <strong>Condición / Riesgo:</strong> {alt.riesgos_o_condiciones}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
       {/* Guion Táctico para Audiencia */}
       {hasGuionAudiencia && guionAudiencia && (
