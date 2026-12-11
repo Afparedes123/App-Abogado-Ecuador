@@ -19,12 +19,14 @@ from app.domain.legal_catalog import get_matter_or_default, resolve_matter_id
 from app.domain.pleading_templates import TEMPLATES_BY_ID, suggest_pleading_types
 from app.schemas.pleadings import (
     GeneratedPleadingStructure,
+    PleadingEditInstructionRequest,
     PleadingGenerateRequest,
     PleadingOut,
     PleadingTypeInfo,
     PleadingUpdateRequest,
 )
 from app.schemas.strategy import VerifiedLegalResearchBundle
+from app.services.dossier_consolidator import DossierConsolidator
 from app.services.gemini_client import GeminiExecutionError
 from app.services.pleading_docx_exporter import build_pleading_docx
 from app.services.pleading_generator import (
@@ -36,6 +38,7 @@ from app.services.pleading_generator import (
 router = APIRouter(tags=["Escritos Procesales (Capa 9)"])
 
 pleading_generator = PleadingGenerator()
+_pleading_dossier_consolidator = DossierConsolidator()
 
 
 def _row_to_pleading_out(
@@ -154,6 +157,7 @@ async def generar_escrito(
         .all()
     )
     docs_rows = []
+    docs_for_consolidate = []
     for d in doc_rows_orm:
         ent = json.loads(d.entidades_extraidas_json or "{}")
         if isinstance(ent, dict):
@@ -168,10 +172,62 @@ async def generar_escrito(
                 "entidades_extraidas": ent,
             }
         )
+        docs_for_consolidate.append(
+            {
+                "id": d.id,
+                "nombre_archivo": d.nombre_archivo,
+                "origen": d.origen,
+                "categoria_documental": d.categoria_documental,
+                "nota_abogado": d.nota_abogado or "",
+                "texto_extraido": d.texto_extraido or "",
+                "entidades_extraidas": ent,
+                "auditoria_adversaria": json.loads(d.auditoria_adversaria_json or "{}"),
+                "resumen_probatorio": d.resumen_probatorio or "",
+            }
+        )
 
     telemetry = CaseTelemetry()
     settings = get_settings()
     stage_timeout = max(0.05, float(settings.STAGE_TIMEOUT_SECONDS))
+
+    if not dossier_consolidado and docs_for_consolidate:
+        try:
+            computed_dossier = await asyncio.wait_for(
+                _pleading_dossier_consolidator.consolidate(
+                    materia_id=effective_matter.id,
+                    canton=caso.canton,
+                    postura=caso.postura or ("ACCIONADO" if "CONTESTACION" in tpl.tipo_escrito else "ACCIONANTE"),
+                    relato_usuario=caso.relato_original,
+                    fechas_clave=caso.fechas_clave,
+                    docs_data=docs_for_consolidate,
+                    cruce_expediente=cruce,
+                    telemetry=telemetry,
+                ),
+                timeout=stage_timeout,
+            )
+            dossier_consolidado = computed_dossier.model_dump()
+            caso.dossier_consolidado_json = computed_dossier.model_dump_json()
+        except Exception:
+            pass
+
+    if isinstance(payload.dossier_consolidado_override, dict) and payload.dossier_consolidado_override:
+        ov = payload.dossier_consolidado_override
+        if not dossier_consolidado:
+            dossier_consolidado = ov
+            caso.dossier_consolidado_json = json.dumps(ov, ensure_ascii=False)
+        else:
+            for block_key in ("datos_accionante_o_actor", "datos_accionado_o_demandado", "datos_proceso"):
+                ov_blk = ov.get(block_key)
+                if isinstance(ov_blk, dict):
+                    cur_blk = dict(dossier_consolidado.get(block_key) or {})
+                    for fk, fv in ov_blk.items():
+                        if isinstance(fv, str) and fv.strip() and not str(cur_blk.get(fk) or "").strip():
+                            cur_blk[fk] = fv.strip()
+                    dossier_consolidado[block_key] = cur_blk
+            for list_key in ("linea_tiempo_eventos", "catalogo_pruebas_y_anexos"):
+                if ov.get(list_key) and not dossier_consolidado.get(list_key):
+                    dossier_consolidado[list_key] = ov[list_key]
+
     try:
         with telemetry.track_stage("capa_9_escrito_procesal"):
             struct, markdown, placeholders, compliance, model_used = await asyncio.wait_for(
@@ -284,6 +340,116 @@ def actualizar_escrito(
         else None
     )
     return _row_to_pleading_out(row, regimen_procesal=matter.regimen_procesal, bundle=bundle)
+
+
+@router.post("/api/v1/casos/{case_id}/escritos/{escrito_id}/modificar", response_model=PleadingOut)
+async def modificar_escrito_por_instruccion(
+    case_id: str,
+    escrito_id: str,
+    payload: PleadingEditInstructionRequest,
+    db: Session = Depends(get_db),
+):
+    """Aplica órdenes directas (aumentar, quitar o corregir) sobre cualquier escrito ya generado."""
+    case_id = ensure_valid_id_segment(case_id, "case_id")
+    escrito_id = ensure_valid_id_segment(escrito_id, "escrito_id")
+    caso = db.query(CasoUsuario).filter(CasoUsuario.id == case_id).first()
+    if not caso:
+        raise HTTPException(status_code=404, detail="Caso no encontrado.")
+
+    row = (
+        db.query(CasoEscrito)
+        .filter(CasoEscrito.id == escrito_id, CasoEscrito.case_id == case_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Escrito no encontrado.")
+
+    matter = get_matter_or_default(caso.materia_id)
+    tpl = TEMPLATES_BY_ID.get(row.tipo_escrito)
+    effective_matter_id = matter.id
+    if tpl and effective_matter_id not in tpl.materias_compatibles:
+        diagnostico = json.loads(caso.diagnostico_json) if caso.diagnostico_json else {}
+        suggested_matter = diagnostico.get("materia_sugerida_id")
+        if row.tipo_escrito == "DENUNCIA_FISCALIA_COIP" and "penal_vif" in tpl.materias_compatibles:
+            effective_matter_id = "penal_vif"
+        elif suggested_matter and suggested_matter in tpl.materias_compatibles:
+            effective_matter_id = suggested_matter
+
+    effective_matter = get_matter_or_default(effective_matter_id)
+    bundle = (
+        VerifiedLegalResearchBundle.model_validate_json(caso.investigacion_json)
+        if caso.investigacion_json
+        else VerifiedLegalResearchBundle(materia_id=effective_matter.id)
+    )
+    dossier_consolidado = (
+        json.loads(caso.dossier_consolidado_json)
+        if caso.dossier_consolidado_json
+        else None
+    )
+    doc_rows_orm = (
+        db.query(CasoDocumento)
+        .filter(CasoDocumento.case_id == caso.id)
+        .order_by(CasoDocumento.created_at.asc())
+        .all()
+    )
+    docs_rows = [
+        {
+            "id": d.id,
+            "nombre_archivo": d.nombre_archivo,
+            "origen": d.origen,
+            "categoria_documental": d.categoria_documental,
+            "resumen_probatorio": d.resumen_probatorio,
+            "entidades_extraidas": {
+                k: v
+                for k, v in json.loads(d.entidades_extraidas_json or "{}").items()
+                if not k.startswith("_")
+            },
+        }
+        for d in doc_rows_orm
+    ]
+    current_struct = GeneratedPleadingStructure.model_validate_json(row.contenido_json)
+
+    telemetry = CaseTelemetry()
+    settings = get_settings()
+    stage_timeout = max(0.05, float(settings.STAGE_TIMEOUT_SECONDS))
+    try:
+        with telemetry.track_stage("capa_9_modificar_escrito"):
+            new_struct, markdown, placeholders, compliance, model_used = await asyncio.wait_for(
+                pleading_generator.modify_pleading(
+                    current_struct=current_struct,
+                    current_markdown=row.contenido_markdown,
+                    tipo_escrito=row.tipo_escrito,
+                    materia_id=effective_matter.id,
+                    canton=caso.canton,
+                    postura=caso.postura or ("ACCIONADO" if "CONTESTACION" in row.tipo_escrito or "IMPUGNACION" in row.tipo_escrito else "ACCIONANTE"),
+                    fechas_clave=caso.fechas_clave,
+                    bundle=bundle,
+                    docs_rows=docs_rows,
+                    dossier_consolidado=dossier_consolidado,
+                    request=payload,
+                    telemetry=telemetry,
+                ),
+                timeout=stage_timeout,
+            )
+    except asyncio.TimeoutError:
+        return timeout_error_response("capa_9_modificar_escrito", stage_timeout)
+    except GeminiExecutionError as exc:
+        return llm_error_response(exc)
+
+    row.titulo = new_struct.titulo_documento[:250]
+    row.contenido_markdown = markdown
+    row.contenido_json = new_struct.model_dump_json()
+    row.placeholders_pendientes_json = json.dumps(placeholders, ensure_ascii=False)
+    row.model_used = model_used
+    db.commit()
+    db.refresh(row)
+
+    return _row_to_pleading_out(
+        row,
+        regimen_procesal=effective_matter.regimen_procesal,
+        bundle=bundle,
+        override_compliance=compliance,
+    )
 
 
 @router.get("/api/v1/casos/{case_id}/escritos/{escrito_id}/exportar-docx")

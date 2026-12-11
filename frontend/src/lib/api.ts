@@ -490,6 +490,7 @@ export interface CaseSessionSnapshot {
     compliance_report: StrategyResponse["compliance_report"];
   } | null;
   refinamientos?: RefinementItem[];
+  dossier_consolidado?: ConsolidatedDossierData | null;
   telemetria?: StrategyResponse["telemetria"] | null;
   updated_at?: string;
 }
@@ -998,6 +999,17 @@ export interface DocumentUploadResponse {
   telemetria: StrategyResponse["telemetria"];
 }
 
+function syncSnapshotDossier(
+  caseId: string,
+  dossier: ConsolidatedDossierData | null | undefined
+): void {
+  if (!caseId || !dossier) return;
+  const existing = getCaseSnapshot(caseId);
+  if (existing) {
+    saveCaseSnapshot({ ...existing, dossier_consolidado: dossier });
+  }
+}
+
 export async function fetchDocumentosCaso(caseId: string): Promise<DossierListResponse> {
   const res = await fetchWithCaseRehydrate(caseId, () =>
     apiFetch(`${API_BASE}/api/v1/casos/${caseId}/documentos`, {
@@ -1005,7 +1017,9 @@ export async function fetchDocumentosCaso(caseId: string): Promise<DossierListRe
     })
   );
   if (!res.ok) throw new Error("No se pudieron cargar los documentos del expediente.");
-  return res.json();
+  const data = (await res.json()) as DossierListResponse;
+  syncSnapshotDossier(caseId, data.dossier_consolidado);
+  return data;
 }
 
 export async function fetchDossierConsolidado(
@@ -1017,7 +1031,9 @@ export async function fetchDossierConsolidado(
     })
   );
   if (!res.ok) throw new Error("No se pudo cargar la ficha consolidada del expediente.");
-  return res.json();
+  const data = (await res.json()) as ConsolidatedDossierData;
+  syncSnapshotDossier(caseId, data);
+  return data;
 }
 
 export async function actualizarDossierConsolidado(
@@ -1032,7 +1048,9 @@ export async function actualizarDossierConsolidado(
     })
   );
   if (!res.ok) throw new Error("No se pudo actualizar la ficha consolidada del expediente.");
-  return res.json();
+  const data = (await res.json()) as ConsolidatedDossierData;
+  syncSnapshotDossier(caseId, data);
+  return data;
 }
 
 export async function subirDocumentoCaso(
@@ -1067,7 +1085,9 @@ export async function subirDocumentoCaso(
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error_llm || err.detail || "No se pudo procesar el documento.");
     }
-    return res.json();
+    const data = (await res.json()) as DocumentUploadResponse;
+    syncSnapshotDossier(caseId, data.dossier_consolidado);
+    return data;
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
       throw new Error(
@@ -1094,7 +1114,13 @@ export async function eliminarDocumentoCaso(
     })
   );
   if (!res.ok) throw new Error("No se pudo eliminar el documento.");
-  return res.json();
+  const data = (await res.json()) as {
+    deleted: boolean;
+    cruce_expediente: DossierCrossExamination | null;
+    dossier_consolidado?: ConsolidatedDossierData | null;
+  };
+  syncSnapshotDossier(caseId, data.dossier_consolidado);
+  return data;
 }
 
 export async function recalcularCruceCaso(
@@ -1232,6 +1258,7 @@ export async function generarEscritoProcesal(
     tipo_escrito: string;
     datos_partes_y_abogado?: DatosPartesYAbogado;
     instrucciones_adicionales?: string;
+    dossier_consolidado_override?: ConsolidatedDossierData | null;
   }
 ): Promise<PleadingOut> {
   const controller = new AbortController();
@@ -1279,6 +1306,49 @@ export async function actualizarEscritoProcesal(
     throw new Error(err.detail || "No se pudieron guardar los cambios del escrito.");
   }
   return res.json();
+}
+
+export type ModoEdicionEscrito = "AUTO" | "AUMENTAR" | "QUITAR" | "CORREGIR";
+
+export async function modificarEscritoProcesal(
+  caseId: string,
+  escritoId: string,
+  payload: {
+    instruccion: string;
+    modo_edicion?: ModoEdicionEscrito;
+    contenido_actual_markdown?: string;
+  }
+): Promise<PleadingOut> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 120000);
+  try {
+    const res = await fetchWithCaseRehydrate(caseId, () =>
+      apiFetch(`${API_BASE}/api/v1/casos/${caseId}/escritos/${escritoId}/modificar`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          instruccion: payload.instruccion,
+          modo_edicion: payload.modo_edicion || "AUTO",
+          contenido_actual_markdown: payload.contenido_actual_markdown,
+        }),
+        signal: controller.signal,
+      })
+    );
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(
+        err.error_llm || err.detail || `Error HTTP ${res.status} al modificar el escrito.`
+      );
+    }
+    return res.json();
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error("Tiempo de espera agotado (120s) modificando el escrito. Intenta nuevamente.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function exportarEscritoDocx(

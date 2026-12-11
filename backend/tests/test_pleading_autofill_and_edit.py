@@ -1,0 +1,415 @@
+"""
+Pruebas automatizadas para:
+1. Auto-llenado exacto de CONTESTACION_DEMANDA_COGEP con los datos reales del ACCIONADO
+   extraídos en el Dossier Consolidado (incluso cuando existe actor y datos crudos invertidos).
+2. Eliminación inteligente de placeholders innecesarios ([COMPLETAR: ...]) de accionado,
+   SATJE, correo y adjuntos cuando existen anexos reales cargados.
+3. Edición interactiva posterior sobre cualquier tipo de escrito mediante órdenes
+   directas (AUMENTAR, QUITAR, CORREGIR), con exportación Word A4 (.docx) válida.
+4. Respeto de StatuteGuard y ComplianceGuard en el flujo vivo de modificación con IA.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from io import BytesIO
+from types import SimpleNamespace
+
+from docx import Document as DocxDocument
+from fastapi.testclient import TestClient
+
+from app.core.telemetry import CaseTelemetry
+from app.main import app
+from app.schemas.pleadings import (
+    DatosPartesYAbogado,
+    GeneratedPleadingStructure,
+    PleadingEditInstructionRequest,
+    PleadingSection,
+)
+from app.schemas.strategy import VerifiedLegalResearchBundle
+from app.services import gemini_client as gemini_mod
+from app.services import pleading_generator as pg_mod
+from app.services.pleading_generator import PleadingGenerator, structure_to_markdown
+
+client = TestClient(app)
+
+
+def _sample_dossier_override() -> dict:
+    return {
+        "datos_accionante_o_actor": {
+            "nombres_completos": "DOMENICA GISSEL ORDOÑEZ GAONA",
+            "cedula_o_ruc": "1723141014",
+            "estado_civil": "Soltera",
+            "profesion_ocupacion": "Comerciante",
+            "edad_o_fecha_nacimiento": "28 años",
+            "direccion_domicilio": "Sector Guamaní, Quito",
+            "correo_electronico": "domenica.ordonez@ejemplo.ec",
+            "telefono": "0981112233",
+            "calidad_comparecencia": "ACTORA",
+        },
+        "datos_accionado_o_demandado": {
+            "nombres_completos": "JOSE AQUILINO MAYORGA VEGA",
+            "cedula_o_ruc": "1711975464",
+            "estado_civil": "Divorciado",
+            "profesion_ocupacion": "Chofer",
+            "edad_o_fecha_nacimiento": "52 años",
+            "lugar_citacion_o_notificacion": "S37D OE3-110 Y GUAYANAY ÑAN, QUITO",
+            "correo_electronico": "mveintimilla@defensoria.gob.ec",
+            "telefono": "0997654321",
+        },
+        "datos_proceso": {
+            "unidad_judicial_o_fiscalia": (
+                "UNIDAD JUDICIAL DE FAMILIA, MUJER, NIÑEZ Y ADOLESCENCIA CON SEDE EN LA "
+                "PARROQUIA QUITUMBE DEL DISTRITO METROPOLITANO DE QUITO"
+            ),
+            "numero_proceso_satje": "17981-2026-04465",
+            "numero_boleta_o_acto": "5368",
+            "cuantia_estimada": "USD 3.600,00",
+            "canton": "Quito",
+        },
+        "catalogo_pruebas_y_anexos": [
+            {
+                "numero_anexo": 1,
+                "origen": "PROPIO",
+                "nombre_archivo": "Ce_dula_Jose_Mayorga.pdf",
+                "tipo_prueba": "Documental",
+                "que_prueba_especificamente": "Copia legible de cédula de ciudadanía del accionado Jose Aquilino Mayorga Vega",
+                "fundamento_admisibilidad": "Art. 196 COGEP",
+            },
+            {
+                "numero_anexo": 2,
+                "origen": "CONTRAPARTE",
+                "nombre_archivo": "demanda.pdf",
+                "tipo_prueba": "Documental",
+                "que_prueba_especificamente": "Demanda de pensión alimenticia presentada por Domenica Gissel Ordoñez Gaona",
+                "fundamento_admisibilidad": "Consta en autos",
+            },
+            {
+                "numero_anexo": 3,
+                "origen": "PROPIO",
+                "nombre_archivo": "Certificado_IESS_Mayorga.pdf",
+                "tipo_prueba": "Documental",
+                "que_prueba_especificamente": "Historial laboral y aportes reales del accionado",
+                "fundamento_admisibilidad": "Art. 193 COGEP",
+            },
+        ],
+    }
+
+
+def _mock_settings(use_live: bool = False):
+    return SimpleNamespace(
+        GEMINI_API_KEY="fake-key-for-mocked-live-test" if use_live else "",
+        GEMINI_MODEL_FAST="gemini-flash-latest",
+        GEMINI_MODEL_REASONING="gemini-pro-latest",
+        GEMINI_TIMEOUT_SECONDS=30.0,
+        GEMINI_MAX_RETRIES=2,
+        use_live_llm=use_live,
+    )
+
+
+def test_contestacion_demanda_uses_accionado_data_even_when_actor_and_stale_raw_datos_present(monkeypatch):
+    monkeypatch.setattr(pg_mod, "get_settings", lambda: _mock_settings(use_live=False))
+
+    diag = client.post(
+        "/api/v1/casos/diagnosticar",
+        json={
+            "materia_id": "familia_ninez",
+            "canton": "Quito",
+            "fechas_clave": "02/04/2026 citación con demanda de alimentos",
+            "relato_hechos": (
+                "El demandado Jose Aquilino Mayorga Vega fue citado con demanda de alimentos N.° 17981-2026-04465 "
+                "presentada por Domenica Gissel Ordoñez Gaona; solicita fijar pensión acorde a su capacidad económica real."
+            ),
+        },
+    )
+    assert diag.status_code == 200
+    case_id = diag.json()["case_id"]
+
+    est = client.post(f"/api/v1/casos/{case_id}/estrategia", json={"postura": "ACCIONADO"})
+    assert est.status_code == 200
+
+    # Simula datos crudos invertidos heredados de una sesión previa donde el frontend colocó a la actora como compareciente
+    stale_inverted_datos = {
+        "nombre_compareciente": "DOMENICA GISSEL ORDOÑEZ GAONA",
+        "cedula_compareciente": "1723141014",
+        "domicilio_compareciente": "Sector Guamaní, Quito",
+        "correo_compareciente": "domenica.ordonez@ejemplo.ec",
+        "nombre_contraparte": "",
+        "nombre_abogado": "Abg. Mauricio Veintimilla",
+        "matricula_abogado": "17-2019-999",
+        "correo_abogado": "mveintimilla@defensoria.gob.ec",
+    }
+
+    gen = client.post(
+        f"/api/v1/casos/{case_id}/escritos/generar",
+        json={
+            "tipo_escrito": "CONTESTACION_DEMANDA_COGEP",
+            "datos_partes_y_abogado": stale_inverted_datos,
+            "dossier_consolidado_override": _sample_dossier_override(),
+        },
+    )
+    assert gen.status_code == 200
+    payload = gen.json()
+    md = payload["contenido_markdown"]
+    placeholders_joined = " | ".join(payload["placeholders_pendientes"]).upper()
+
+    # El compareciente DEBE ser el accionado Jose Aquilino Mayorga Vega, NO la actora
+    assert "JOSE AQUILINO MAYORGA VEGA" in md.upper()
+    assert "1711975464" in md
+    assert "S37D OE3-110" in md.upper()
+    assert "MVEINTIMILLA@DEFENSORIA.GOB.EC" in md.upper()
+    assert "17981-2026-04465" in md
+    assert "3.600,00" in md
+    assert "DOMENICA GISSEL ORDOÑEZ GAONA" in md.upper()
+    assert "CE_DULA_JOSE_MAYORGA.PDF" in md.upper()
+
+    # No deben persistir los placeholders que el usuario reportó como falsamente faltantes
+    assert "NÚMERO DE PROCESO SATJE" not in placeholders_joined
+    assert "CÉDULA DE IDENTIDAD DEL ACCIONADO" not in placeholders_joined
+    assert "CORREO ELECTRÓNICO DEL ACCIONADO" not in placeholders_joined
+    assert "ADJUNTAR COPIA DE CÉDULA Y DOCUMENTOS HABILITANTES" not in placeholders_joined
+
+
+def test_sanitize_placeholders_resolves_accionado_and_uploaded_annexes():
+    datos = DatosPartesYAbogado(
+        nombre_compareciente="JOSE AQUILINO MAYORGA VEGA",
+        cedula_compareciente="1711975464",
+        domicilio_compareciente="S37D OE3-110 Y GUAYANAY ÑAN, QUITO",
+        correo_compareciente="mveintimilla@defensoria.gob.ec",
+        nombre_contraparte="DOMENICA GISSEL ORDOÑEZ GAONA",
+        cedula_ruc_contraparte="1723141014",
+        numero_proceso_satje="17981-2026-04465",
+        numero_boleta="5368",
+        cuantia="USD 3.600,00",
+    )
+    struct = GeneratedPleadingStructure(
+        titulo_documento="CONTESTACIÓN A LA DEMANDA",
+        encabezado_autoridad="SEÑOR/A JUEZ/A DE [COMPLETAR: UNIDAD JUDICIAL]",
+        referencia_causa="Causa N.° [COMPLETAR: NÚMERO DE PROCESO SATJE]",
+        compareciente_introduccion=(
+            "Comparece [COMPLETAR: NOMBRES DEL ACCIONADO] con cédula [COMPLETAR: CÉDULA DE IDENTIDAD DEL ACCIONADO], "
+            "correo [COMPLETAR: CORREO ELECTRÓNICO DEL ACCIONADO], domicilio [COMPLETAR: DOMICILIO DEL ACCIONADO]. "
+            "Boleta: [COMPLETAR: NÚMERO DE BOLETA O ACTO IMPUGNADO]."
+        ),
+        secciones=[
+            PleadingSection(
+                numero_romano="I",
+                titulo="PRUEBAS Y DOCUMENTACIÓN",
+                parrafos=[
+                    "Anexo: [COMPLETAR: ADJUNTAR COPIA DE CÉDULA Y DOCUMENTOS HABILITANTES / PRUEBA DOCUMENTAL].",
+                    "Defensa técnica: [COMPLETAR: MATRÍCULA FORENSE DEL ABOGADO].",
+                ],
+                items_numerados=[],
+            )
+        ],
+        peticiones_concretas=["Aceptar las excepciones propuestas."],
+        anexos=["[COMPLETAR: ADJUNTAR COPIA DE CÉDULA Y DOCUMENTOS HABILITANTES / PRUEBA DOCUMENTAL]"],
+        bloque_notificaciones="Notificaciones en [COMPLETAR: CORREO ELECTRÓNICO DEL ACCIONADO].",
+        firma_compareciente="JOSE AQUILINO MAYORGA VEGA",
+        firma_abogado="Abg. Defensa",
+    )
+
+    cleaned_struct, avoided = PleadingGenerator()._sanitize_unnecessary_placeholders(
+        struct,
+        datos,
+        {"unidad_judicial": "UNIDAD JUDICIAL DE FAMILIA QUITUMBE"},
+        is_defensive=True,
+        annexes=[
+            "ANEXO 1: Ce_dula_Jose_Mayorga.pdf [PROPIO | Documental] — Acredita: Copia de cédula",
+            "ANEXO 2: demanda.pdf [CONTRAPARTE | Documental] — Acredita: Escrito inicial",
+        ],
+    )
+    cleaned = structure_to_markdown(cleaned_struct)
+
+    assert "17981-2026-04465" in cleaned
+    assert "JOSE AQUILINO MAYORGA VEGA" in cleaned
+    assert "1711975464" in cleaned
+    assert "mveintimilla@defensoria.gob.ec" in cleaned
+    assert "S37D OE3-110 Y GUAYANAY ÑAN, QUITO" in cleaned
+    assert "5368" in cleaned
+    assert "Ce_dula_Jose_Mayorga.pdf" in cleaned
+    assert "CÉDULA DE IDENTIDAD DEL ACCIONADO" not in cleaned
+    assert "CORREO ELECTRÓNICO DEL ACCIONADO" not in cleaned
+    assert "NÚMERO DE PROCESO SATJE" not in cleaned
+    assert "ADJUNTAR COPIA DE CÉDULA" not in cleaned
+    assert len(avoided) >= 4
+    # Lo que realmente falta (matrícula del abogado vacía) sí debe conservarse como pendiente
+    assert "[COMPLETAR: MATRÍCULA FORENSE DEL ABOGADO]" in cleaned
+
+
+def test_modify_pleading_endpoint_add_remove_correct_any_type(monkeypatch):
+    monkeypatch.setattr(pg_mod, "get_settings", lambda: _mock_settings(use_live=False))
+
+    # Caso Penal / Denuncia Fiscalía para validar que funciona en CUALQUIER tipo de escrito
+    diag = client.post(
+        "/api/v1/casos/diagnosticar",
+        json={
+            "materia_id": "penal_vif",
+            "canton": "Guayaquil",
+            "fechas_clave": "10/05/2026",
+            "relato_hechos": (
+                "Sustracciones reiteradas de mercadería en bodega comercial en Guayaquil captadas por cámaras de seguridad."
+            ),
+        },
+    )
+    assert diag.status_code == 200
+    case_id = diag.json()["case_id"]
+
+    gen = client.post(
+        f"/api/v1/casos/{case_id}/escritos/generar",
+        json={
+            "tipo_escrito": "DENUNCIA_FISCALIA_COIP",
+            "datos_partes_y_abogado": {
+                "nombre_compareciente": "MARÍA BELÉN CEVALLOS RUIZ",
+                "cedula_compareciente": "0912345678",
+                "canton": "Guayaquil",
+                "nombre_abogado": "Abg. Roberto Zambrano",
+                "matricula_abogado": "09-2020-321",
+            },
+        },
+    )
+    assert gen.status_code == 200
+    escrito = gen.json()
+    escrito_id = escrito["id"]
+    assert "MARÍA BELÉN CEVALLOS RUIZ" in escrito["contenido_markdown"]
+
+    # 1) AUMENTAR
+    add_resp = client.post(
+        f"/api/v1/casos/{case_id}/escritos/{escrito_id}/modificar",
+        json={
+            "modo_edicion": "AUMENTAR",
+            "instruccion": (
+                "Agregar solicitud de oficio a la operadora Movistar para preservar registros de antena "
+                "y certificar factura N.° 001-002-0000451 por USD 4.250,00."
+            ),
+        },
+    )
+    assert add_resp.status_code == 200
+    md_after_add = add_resp.json()["contenido_markdown"]
+    assert "001-002-0000451" in md_after_add
+    assert "4.250,00" in md_after_add
+    assert "MARÍA BELÉN CEVALLOS RUIZ" in md_after_add
+
+    # 2) QUITAR
+    remove_resp = client.post(
+        f"/api/v1/casos/{case_id}/escritos/{escrito_id}/modificar",
+        json={
+            "modo_edicion": "QUITAR",
+            "instruccion": "Quitar factura N.° 001-002-0000451 por USD 4.250,00",
+        },
+    )
+    assert remove_resp.status_code == 200
+    md_after_remove = remove_resp.json()["contenido_markdown"]
+    assert "001-002-0000451" not in md_after_remove
+
+    # 3) CORREGIR respetando cambios manuales no guardados enviados en contenido_actual_markdown
+    unsaved_md = md_after_remove + "\n\nNota manual previa: Guayaquil, 12 de mayo de 2026."
+    correct_resp = client.post(
+        f"/api/v1/casos/{case_id}/escritos/{escrito_id}/modificar",
+        json={
+            "modo_edicion": "CORREGIR",
+            "instruccion": 'Cambiar "12 de mayo de 2026" por "19 de mayo de 2026"',
+            "contenido_actual_markdown": unsaved_md,
+        },
+    )
+    assert correct_resp.status_code == 200
+    md_after_correct = correct_resp.json()["contenido_markdown"]
+    assert "19 de mayo de 2026" in md_after_correct
+    assert "12 de mayo de 2026" not in md_after_correct
+
+    # Verificar exportación Word (.docx) sobre el escrito modificado
+    docx_resp = client.get(f"/api/v1/casos/{case_id}/escritos/{escrito_id}/exportar-docx")
+    assert docx_resp.status_code == 200
+    doc = DocxDocument(BytesIO(docx_resp.content))
+    full_text = "\n".join(p.text for p in doc.paragraphs)
+    assert "19 de mayo de 2026" in full_text
+    assert "MARÍA BELÉN CEVALLOS RUIZ" in full_text
+
+
+def test_modify_pleading_live_llm_mocked_respects_statute_guard(monkeypatch):
+    monkeypatch.setattr(pg_mod, "get_settings", lambda: _mock_settings(use_live=True))
+
+    async def _fake_generate_structured_with_gemini(*, schema_cls, prompt, **kwargs):
+        assert "ORDEN DEL ABOGADO A EJECUTAR" in prompt
+        edited = schema_cls(
+            titulo_documento="CONTESTACIÓN A LA DEMANDA — PROCEDIMIENTO SUMARIO",
+            encabezado_autoridad="SEÑOR/A JUEZ/A DE LA UNIDAD JUDICIAL DE FAMILIA QUITUMBE",
+            referencia_causa="Causa N.° [COMPLETAR: NÚMERO DE PROCESO SATJE]",
+            compareciente_introduccion=(
+                "JOSE AQUILINO MAYORGA VEGA, con cédula [COMPLETAR: CÉDULA DE IDENTIDAD DEL ACCIONADO], "
+                "correo [COMPLETAR: CORREO ELECTRÓNICO DEL ACCIONADO], dentro de la causa N.° [COMPLETAR: NÚMERO DE PROCESO SATJE]."
+            ),
+            secciones=[
+                PleadingSection(
+                    numero_romano="I",
+                    titulo="FUNDAMENTOS DE HECHO Y DE DERECHO",
+                    parrafos=[
+                        "1. Se incorpora el certificado bancario N.° 778899 por USD 850,00.",
+                        "2. Se sustancia conforme el Art. 332 del COGEP establece el procedimiento ordinario en esta materia.",
+                    ],
+                    items_numerados=["1. Certificado bancario N.° 778899."],
+                )
+            ],
+            peticiones_concretas=["1. Que se fije pensión acorde a la tabla mínima y capacidad real."],
+            anexos=["ANEXO 1: Ce_dula_Jose_Mayorga.pdf [PROPIO | Documental]"],
+            bloque_notificaciones="Notificaciones en mveintimilla@defensoria.gob.ec.",
+            firma_compareciente="JOSE AQUILINO MAYORGA VEGA",
+            firma_abogado="Abg. Defensa",
+        )
+        return edited, "gemini-mock-edit"
+
+    monkeypatch.setattr(gemini_mod, "generate_structured_with_gemini", _fake_generate_structured_with_gemini)
+    monkeypatch.setattr(pg_mod, "generate_structured_with_gemini", _fake_generate_structured_with_gemini, raising=False)
+
+    generator = PleadingGenerator()
+    base_struct = GeneratedPleadingStructure(
+        titulo_documento="CONTESTACIÓN A LA DEMANDA",
+        encabezado_autoridad="SEÑOR/A JUEZ/A DE FAMILIA QUITUMBE",
+        referencia_causa="Causa N.° 17981-2026-04465",
+        compareciente_introduccion="Comparece JOSE AQUILINO MAYORGA VEGA.",
+        secciones=[
+            PleadingSection(
+                numero_romano="I",
+                titulo="HECHOS",
+                parrafos=["Texto base previo."],
+                items_numerados=[],
+            )
+        ],
+        peticiones_concretas=["Se rechace la demanda."],
+        anexos=[],
+        bloque_notificaciones="mveintimilla@defensoria.gob.ec",
+        firma_compareciente="JOSE AQUILINO MAYORGA VEGA",
+        firma_abogado="Abg. Defensa",
+    )
+    req = PleadingEditInstructionRequest(
+        instruccion="Aumentar el certificado bancario N.° 778899 por USD 850,00 y fundamentar vía sumaria",
+        modo_edicion="AUMENTAR",
+    )
+
+    _, md, placeholders, report, model_used = asyncio.run(
+        generator.modify_pleading(
+            current_struct=base_struct,
+            current_markdown="# CONTESTACIÓN A LA DEMANDA\n\nTexto base previo.",
+            tipo_escrito="CONTESTACION_DEMANDA_COGEP",
+            materia_id="familia_ninez",
+            canton="Quito",
+            postura="ACCIONADO",
+            fechas_clave="02/04/2026",
+            bundle=VerifiedLegalResearchBundle(materia_id="familia_ninez"),
+            docs_rows=[],
+            dossier_consolidado=_sample_dossier_override(),
+            request=req,
+            telemetry=CaseTelemetry(),
+        )
+    )
+
+    assert model_used == "gemini-mock-edit"
+    # Los datos reales debieron reemplazar a los placeholders generados por el LLM
+    assert "1711975464" in md
+    assert "mveintimilla@defensoria.gob.ec" in md
+    assert "17981-2026-04465" in md
+    assert "778899" in md
+    assert not any("CÉDULA DE IDENTIDAD DEL ACCIONADO" in p for p in placeholders)
+    # StatuteGuard debe corregir/sanear la falsa atribución de procedimiento ordinario al Art. 332 COGEP
+    assert "procedimiento sumario" in md.lower()
+    assert report["cumple_ecuador_exclusivo"] is True

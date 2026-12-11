@@ -10,11 +10,15 @@ import {
   ChevronUp,
   Copy,
   Download,
+  Edit3,
   FileSignature,
   Loader2,
+  MinusCircle,
+  PlusCircle,
   Save,
   Sparkles,
   UserCheck,
+  Wand2,
 } from "lucide-react";
 import {
   actualizarEscritoProcesal,
@@ -23,8 +27,10 @@ import {
   fetchEscritosCaso,
   fetchTiposEscrito,
   generarEscritoProcesal,
+  modificarEscritoProcesal,
   type ConsolidatedDossierData,
   type DatosPartesYAbogado,
+  type ModoEdicionEscrito,
   type PleadingOut,
   type PleadingTypeInfo,
   type PosturaLitigio,
@@ -61,6 +67,11 @@ export function CasePleadingsGenerator({
   const [dossier, setDossier] = useState<ConsolidatedDossierData | null>(null);
   const [instrucciones, setInstrucciones] = useState("");
   const [showDatosOpcionales, setShowDatosOpcionales] = useState(false);
+
+  const [editInstruccion, setEditInstruccion] = useState("");
+  const [editModo, setEditModo] = useState<ModoEdicionEscrito>("AUTO");
+  const [modifying, setModifying] = useState(false);
+  const [modifyBanner, setModifyBanner] = useState<string | null>(null);
 
   const [loadingTipos, setLoadingTipos] = useState(true);
   const [autoFilledDossier, setAutoFilledDossier] = useState(false);
@@ -118,20 +129,43 @@ export function CasePleadingsGenerator({
       .catch(() => {});
   }, [caseId, materiaId, postura]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const applyDossierToDatos = (dc: ConsolidatedDossierData, overwrite: boolean = true) => {
+  const applyDossierToDatos = (
+    dc: ConsolidatedDossierData,
+    overwrite: boolean = true,
+    tipoOverride?: string
+  ) => {
     setDossier(dc);
     const actor = dc.datos_accionante_o_actor || {};
     const demandado = dc.datos_accionado_o_demandado || {};
     const proc = dc.datos_proceso || {};
-    const comp =
-      postura === "ACCIONADO" && !actor.nombres_completos && demandado.nombres_completos
-        ? demandado
-        : actor;
-    const contra = comp === actor ? demandado : actor;
+    const effectiveTipo = tipoOverride ?? selectedTipo;
+    const isDefensive =
+      effectiveTipo === "CONTESTACION_DEMANDA_COGEP" ||
+      effectiveTipo === "IMPUGNACION_CONTRAVENCION_TRANSITO_COIP" ||
+      postura === "ACCIONADO";
+    const hasDemandado = Boolean(
+      demandado.nombres_completos ||
+        demandado.cedula_o_ruc ||
+        demandado.correo_electronico ||
+        demandado.direccion_domicilio ||
+        demandado.lugar_citacion_o_notificacion
+    );
+    const comp = isDefensive && hasDemandado ? demandado : actor;
+    const contra = comp === demandado ? actor : demandado;
+    const compDomicilio =
+      comp === demandado
+        ? demandado.direccion_domicilio || demandado.lugar_citacion_o_notificacion || ""
+        : actor.direccion_domicilio || "";
+    const contraDomicilio =
+      contra === demandado
+        ? demandado.lugar_citacion_o_notificacion || demandado.direccion_domicilio || ""
+        : actor.direccion_domicilio || "";
 
     const hasAny = Boolean(
       comp.nombres_completos ||
         comp.cedula_o_ruc ||
+        comp.correo_electronico ||
+        compDomicilio ||
         contra.nombres_completos ||
         proc.numero_proceso_satje ||
         proc.numero_boleta_o_acto ||
@@ -150,8 +184,8 @@ export function CasePleadingsGenerator({
         comp.cedula_o_ruc ||
         "",
       domicilio_compareciente:
-        (overwrite ? comp.direccion_domicilio : prev.domicilio_compareciente) ||
-        comp.direccion_domicilio ||
+        (overwrite ? compDomicilio : prev.domicilio_compareciente) ||
+        compDomicilio ||
         "",
       correo_compareciente:
         (overwrite ? comp.correo_electronico : prev.correo_compareciente) ||
@@ -166,11 +200,8 @@ export function CasePleadingsGenerator({
         contra.cedula_o_ruc ||
         "",
       direccion_citacion_contraparte:
-        (overwrite
-          ? demandado.lugar_citacion_o_notificacion || contra.direccion_domicilio
-          : prev.direccion_citacion_contraparte) ||
-        demandado.lugar_citacion_o_notificacion ||
-        contra.direccion_domicilio ||
+        (overwrite ? contraDomicilio : prev.direccion_citacion_contraparte) ||
+        contraDomicilio ||
         "",
       numero_proceso_satje:
         (overwrite ? proc.numero_proceso_satje : prev.numero_proceso_satje) ||
@@ -184,9 +215,18 @@ export function CasePleadingsGenerator({
         (overwrite ? proc.numero_boleta_o_acto : prev.numero_boleta) ||
         proc.numero_boleta_o_acto ||
         "",
-      cuantia: (overwrite ? proc.cuantia_estimada : prev.cuantia) || proc.cuantia_estimada || "",
+      cuantia:
+        (overwrite ? proc.cuantia_estimada : prev.cuantia) ||
+        proc.cuantia_estimada ||
+        "",
     }));
   };
+
+  useEffect(() => {
+    if (dossier && selectedTipo) {
+      applyDossierToDatos(dossier, true, selectedTipo);
+    }
+  }, [selectedTipo]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const updateDatos = (patch: Partial<DatosPartesYAbogado>) => {
     setDatos((prev) => {
@@ -220,12 +260,14 @@ export function CasePleadingsGenerator({
     e.preventDefault();
     if (!selectedTipo || generating) return;
     setError(null);
+    setModifyBanner(null);
     setGenerating(true);
     try {
       const created = await generarEscritoProcesal(caseId, {
         tipo_escrito: selectedTipo,
         datos_partes_y_abogado: datos,
         instrucciones_adicionales: instrucciones.trim(),
+        dossier_consolidado_override: dossier,
       });
       setEscritos((prev) => [created, ...prev]);
       setActiveEscrito(created);
@@ -234,6 +276,31 @@ export function CasePleadingsGenerator({
       setError(err instanceof Error ? err.message : "Error generando escrito.");
     } finally {
       setGenerating(false);
+    }
+  };
+
+  const handleModifyInstruction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeEscrito || modifying || editInstruccion.trim().length < 4) return;
+    setError(null);
+    setModifyBanner(null);
+    setModifying(true);
+    try {
+      const updated = await modificarEscritoProcesal(caseId, activeEscrito.id, {
+        instruccion: editInstruccion.trim(),
+        modo_edicion: editModo,
+        contenido_actual_markdown: editedMarkdown,
+      });
+      setActiveEscrito(updated);
+      setEditedMarkdown(updated.contenido_markdown);
+      setEscritos((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+      setEditInstruccion("");
+      setModifyBanner("Orden aplicada al escrito y guardada (lista para firma o descarga Word).");
+      setTimeout(() => setModifyBanner(null), 4000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo aplicar la modificación al escrito.");
+    } finally {
+      setModifying(false);
     }
   };
 
@@ -516,7 +583,7 @@ export function CasePleadingsGenerator({
                 <input
                   type="text"
                   placeholder="N.° Proceso SATJE / NDD Fiscalía"
-                  value={datos.numero_proceso_satje || ""}
+                  value={datos.numero_proceso_satje || datos.numero_ndd || ""}
                   onChange={(e) =>
                     updateDatos({
                       numero_proceso_satje: e.target.value,
@@ -527,14 +594,16 @@ export function CasePleadingsGenerator({
                 />
                 <input
                   type="text"
-                  placeholder="N.° Boleta / Cuantía (ej. USD 5,000)"
-                  value={datos.numero_boleta || datos.cuantia || ""}
-                  onChange={(e) =>
-                    updateDatos({
-                      numero_boleta: e.target.value,
-                      cuantia: e.target.value,
-                    })
-                  }
+                  placeholder="N.° Boleta / Acto (si aplica)"
+                  value={datos.numero_boleta || ""}
+                  onChange={(e) => updateDatos({ numero_boleta: e.target.value })}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  placeholder="Cuantía del proceso (ej. USD 3,600.00)"
+                  value={datos.cuantia || ""}
+                  onChange={(e) => updateDatos({ cuantia: e.target.value })}
                   className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                 />
               </div>
@@ -725,6 +794,114 @@ export function CasePleadingsGenerator({
                 )}
             </div>
           )}
+
+          {/* Panel interactivo para ordenar Aumentar, Quitar o Corregir información sobre cualquier escrito generado */}
+          <form
+            onSubmit={handleModifyInstruction}
+            className="space-y-3 rounded-xl border border-blue-200 bg-blue-50/50 p-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="flex items-center gap-1.5 text-xs font-bold text-blue-950">
+                  <Wand2 className="h-4 w-4 text-blue-600" />
+                  Editar Escrito con Orden Directa (Aumentar, Quitar o Corregir)
+                </h4>
+                <p className="text-[11px] text-slate-600">
+                  Indica qué deseas añadir, suprimir o rectificar en este escrito; se conservarán los demás acápites y datos del expediente.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: "AUTO", label: "Automático", icon: Wand2 },
+                    { id: "AUMENTAR", label: "Aumentar", icon: PlusCircle },
+                    { id: "QUITAR", label: "Quitar", icon: MinusCircle },
+                    { id: "CORREGIR", label: "Corregir", icon: Edit3 },
+                  ] as const
+                ).map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setEditModo(id)}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                      editModo === id
+                        ? "border-blue-600 bg-blue-600 text-white"
+                        : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    <Icon className="h-3 w-3" />
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                {
+                  modo: "AUMENTAR" as const,
+                  label: "+ Aumentar argumento/prueba/petición",
+                  text: "Aumenta en la sección correspondiente: ",
+                },
+                {
+                  modo: "QUITAR" as const,
+                  label: "− Quitar párrafo o mención",
+                  text: "Quita del escrito toda mención o párrafo sobre: ",
+                },
+                {
+                  modo: "CORREGIR" as const,
+                  label: "✎ Corregir dato o redacción",
+                  text: "Corrige el siguiente dato del escrito: ",
+                },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => {
+                    setEditModo(preset.modo);
+                    setEditInstruccion((prev) => (prev.trim() ? prev : preset.text));
+                  }}
+                  className="rounded-full border border-blue-200 bg-white px-2.5 py-1 text-[11px] font-medium text-blue-800 hover:border-blue-400 hover:bg-blue-50"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <textarea
+                rows={2}
+                value={editInstruccion}
+                onChange={(e) => setEditInstruccion(e.target.value)}
+                placeholder="Ej. Aumenta excepción previa de falta de legitimación Art. 153 COGEP / Quita la solicitud de apremio / Corrige el correo a abogado@estudio.ec..."
+                className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={modifying || editInstruccion.trim().length < 4}
+                className="inline-flex shrink-0 items-center justify-center gap-1.5 self-end rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {modifying ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Aplicando orden...
+                  </>
+                ) : (
+                  <>
+                    <Wand2 className="h-3.5 w-3.5" />
+                    Aplicar orden al escrito
+                  </>
+                )}
+              </button>
+            </div>
+
+            {modifyBanner && (
+              <div className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-900">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                <span>{modifyBanner}</span>
+              </div>
+            )}
+          </form>
 
           {/* Editor de texto limpio para ajustar párrafos */}
           <div>

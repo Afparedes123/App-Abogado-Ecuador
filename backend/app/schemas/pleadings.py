@@ -39,6 +39,21 @@ class PleadingGenerateRequest(BaseModel):
     tipo_escrito: TipoEscrito
     datos_partes_y_abogado: Optional[DatosPartesYAbogado] = None
     instrucciones_adicionales: str = Field(default="")
+    dossier_consolidado_override: Optional[Dict[str, Any]] = None
+
+
+ModoEdicionEscrito = Literal["AUTO", "AUMENTAR", "QUITAR", "CORREGIR"]
+
+
+class PleadingEditInstructionRequest(BaseModel):
+    instruccion: str = Field(
+        ...,
+        min_length=4,
+        max_length=3000,
+        description="Orden directa para aumentar, quitar o corregir información en el escrito generado.",
+    )
+    modo_edicion: ModoEdicionEscrito = "AUTO"
+    contenido_actual_markdown: Optional[str] = None
 
 
 class PleadingSection(BaseModel):
