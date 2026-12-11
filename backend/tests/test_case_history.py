@@ -213,3 +213,47 @@ def test_delete_all_cases_clears_entire_history():
     assert hist_after.json() == []
     assert client.get(f"/api/v1/casos/{c1}").status_code == 404
     assert client.get(f"/api/v1/casos/{c2}").status_code == 404
+
+
+def test_matter_scoped_history_summary_and_scoped_delete_all():
+    client.delete("/api/v1/casos")
+
+    p1 = client.post(
+        "/api/v1/casos/borrador",
+        json={"materia_id": "penal_vif", "canton": "Quito", "relato_hechos": "Caso Penal 1 estafa."},
+    ).json()["case_id"]
+    p2 = client.post(
+        "/api/v1/casos/borrador",
+        json={"materia_id": "penal_vif", "canton": "Quito", "relato_hechos": "Caso Penal 2 tránsito delito."},
+    ).json()["case_id"]
+    f1 = client.post(
+        "/api/v1/casos/borrador",
+        json={"materia_id": "familia_ninez", "canton": "Cuenca", "relato_hechos": "Caso Familia 1 alimentos."},
+    ).json()["case_id"]
+
+    # Filtro exclusivo por materia penal_vif
+    penal_list = client.get("/api/v1/casos", params={"materia_id": "penal_vif"})
+    assert penal_list.status_code == 200
+    penal_ids = {x["case_id"] for x in penal_list.json()}
+    assert penal_ids == {p1, p2}
+    assert f1 not in penal_ids
+
+    # Resumen por materia refleja conteos exactos
+    resumen = client.get("/api/v1/casos/resumen-materias")
+    assert resumen.status_code == 200
+    counts = resumen.json()["counts"]
+    assert counts.get("penal_vif") == 2
+    assert counts.get("familia_ninez") == 1
+
+    # Borrar únicamente el historial de Penal NO debe borrar Familia
+    del_penal = client.delete("/api/v1/casos", params={"materia_id": "penal_vif"})
+    assert del_penal.status_code == 200
+    assert del_penal.json()["total_eliminados"] == 2
+
+    assert client.get("/api/v1/casos", params={"materia_id": "penal_vif"}).json() == []
+    fam_after = client.get("/api/v1/casos", params={"materia_id": "familia_ninez"}).json()
+    assert len(fam_after) == 1
+    assert fam_after[0]["case_id"] == f1
+
+    # Limpieza final
+    client.delete(f"/api/v1/casos/{f1}")

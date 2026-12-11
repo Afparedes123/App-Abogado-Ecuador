@@ -18,6 +18,7 @@ import type { CaseEtapa, CaseHistoryItem } from "@/lib/api";
 interface ProcessHistoryPanelProps {
   items: CaseHistoryItem[];
   activeCaseId: string | null;
+  matterName?: string;
   loading: boolean;
   openingCaseId: string | null;
   deletingCaseId: string | null;
@@ -66,6 +67,7 @@ function formatDateTime(iso: string): string {
 export function ProcessHistoryPanel({
   items,
   activeCaseId,
+  matterName,
   loading,
   openingCaseId,
   deletingCaseId,
@@ -91,7 +93,9 @@ export function ProcessHistoryPanel({
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-bold text-slate-900 sm:text-base">
-                Historial de Procesos
+                {matterName
+                  ? `Historial de Procesos — ${matterName}`
+                  : "Historial de Procesos"}
               </h2>
               <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">
                 {items.length} {items.length === 1 ? "proceso" : "procesos"}
@@ -99,7 +103,9 @@ export function ProcessHistoryPanel({
               {loading && <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />}
             </div>
             <p className="text-xs text-slate-500">
-              Inicia un nuevo caso sin perder los anteriores, reabre cualquier expediente o limpia registros de forma individual o total.
+              {matterName
+                ? `Casos desarrollados exclusivamente en ${matterName}. Inicia un nuevo caso sin borrar los anteriores, reabre un expediente o elimina de forma individual o total.`
+                : "Inicia un nuevo caso sin perder los anteriores, reabre cualquier expediente o limpia registros de forma individual o total."}
             </p>
           </div>
         </div>
@@ -125,14 +131,16 @@ export function ProcessHistoryPanel({
               className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              Borrar todo el historial
+              {matterName ? `Borrar historial de ${matterName}` : "Borrar todo el historial"}
             </button>
           )}
 
           {confirmClearAll && (
             <div className="flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs">
               <span className="font-semibold text-rose-900">
-                ¿Eliminar todos ({items.length})?
+                {matterName
+                  ? `¿Borrar los ${items.length} de ${matterName}?`
+                  : `¿Eliminar todos (${items.length})?`}
               </span>
               <button
                 type="button"
@@ -178,7 +186,11 @@ export function ProcessHistoryPanel({
             type="text"
             value={filterQuery}
             onChange={(e) => onFilterChange(e.target.value)}
-            placeholder="Buscar en el historial por asunto, materia, cantón, partes o N.° SATJE..."
+            placeholder={
+              matterName
+                ? `Buscar en ${matterName} por asunto, cantón, partes o N.° SATJE...`
+                : "Buscar en el historial por asunto, materia, cantón, partes o N.° SATJE..."
+            }
             className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
           />
           {filterQuery && (
@@ -199,10 +211,12 @@ export function ProcessHistoryPanel({
         <div className="mt-4 rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-xs text-slate-500">
           {filterQuery.trim()
             ? "No se encontraron procesos que coincidan con tu búsqueda."
+            : matterName
+            ? `Aún no hay casos guardados en ${matterName}. Al ingresar un caso nuevo, subir documentos o diagnosticar en esta materia, aparecerá aquí automáticamente.`
             : "Aún no hay procesos guardados en el historial. Al subir documentos, diagnosticar un caso o guardar un borrador al iniciar uno nuevo, aparecerá aquí automáticamente."}
         </div>
       ) : (
-        <div className="mt-4 grid max-h-[380px] grid-cols-1 gap-3 overflow-y-auto pr-1 md:grid-cols-2 lg:grid-cols-3">
+        <div className={`mt-4 grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3 ${onClose ? "max-h-[380px] overflow-y-auto pr-1" : ""}`}>
           {items.map((item) => {
             const isActive = activeCaseId === item.case_id;
             const isOpening = openingCaseId === item.case_id;

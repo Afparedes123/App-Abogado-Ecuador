@@ -114,13 +114,35 @@ def _build_dossier_context(caso: CasoUsuario, db: Session) -> str:
     return "\n".join(parts)
 
 
+@router.get("/resumen-materias")
+def resumen_casos_por_materia(db: Session = Depends(get_db)) -> dict:
+    rows = (
+        db.query(CasoUsuario.materia_id, func.count(CasoUsuario.id))
+        .group_by(CasoUsuario.materia_id)
+        .all()
+    )
+    counts = {str(mid): int(cnt) for mid, cnt in rows if mid}
+    return {"counts": counts}
+
+
 @router.get("", response_model=List[CaseHistoryItem])
 def listar_casos(
     limit: int = Query(default=60, ge=1, le=200),
     q: str = Query(default="", description="Filtro por asunto, materia, cantón, partes o SATJE"),
+    materia_id: str = Query(default="", description="Filtrar historial exclusivamente por materia jurídica"),
     db: Session = Depends(get_db),
 ) -> List[CaseHistoryItem]:
     query_db = db.query(CasoUsuario)
+    clean_materia = materia_id.strip()
+    if clean_materia:
+        resolved_m = resolve_matter_id(clean_materia)
+        if resolved_m not in MATTERS_BY_ID:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Materia '{materia_id}' no válida en el catálogo ecuatoriano.",
+            )
+        query_db = query_db.filter(CasoUsuario.materia_id == resolved_m)
+
     clean_q = q.strip()
     if clean_q:
         like_pat = f"%{clean_q}%"
@@ -213,7 +235,48 @@ def listar_casos(
 
 
 @router.delete("")
-def eliminar_todos_los_casos(db: Session = Depends(get_db)) -> dict:
+def eliminar_todos_los_casos(
+    materia_id: str = Query(default="", description="Si se especifica, borra únicamente los procesos de esa materia"),
+    db: Session = Depends(get_db),
+) -> dict:
+    clean_materia = materia_id.strip()
+    if clean_materia:
+        resolved_m = resolve_matter_id(clean_materia)
+        if resolved_m not in MATTERS_BY_ID:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Materia '{materia_id}' no válida en el catálogo ecuatoriano.",
+            )
+        target_ids = [
+            cid for (cid,) in db.query(CasoUsuario.id).filter(CasoUsuario.materia_id == resolved_m).all() if cid
+        ]
+        if not target_ids:
+            return {"deleted": True, "total_eliminados": 0, "materia_id": resolved_m}
+
+        docs = (
+            db.query(CasoDocumento.ruta_almacenamiento, CasoDocumento.case_id)
+            .filter(CasoDocumento.case_id.in_(target_ids))
+            .all()
+        )
+        for ruta, _ in docs:
+            delete_stored_file(ruta)
+        for cid in target_ids:
+            delete_case_storage_dir(cid)
+
+        db.query(CasoDocumento).filter(CasoDocumento.case_id.in_(target_ids)).delete(
+            synchronize_session=False
+        )
+        db.query(CasoEscrito).filter(CasoEscrito.case_id.in_(target_ids)).delete(
+            synchronize_session=False
+        )
+        total_casos = (
+            db.query(CasoUsuario)
+            .filter(CasoUsuario.materia_id == resolved_m)
+            .delete(synchronize_session=False)
+        )
+        db.commit()
+        return {"deleted": True, "total_eliminados": int(total_casos), "materia_id": resolved_m}
+
     docs = db.query(CasoDocumento.ruta_almacenamiento, CasoDocumento.case_id).all()
     case_ids = {cid for _, cid in docs if cid}
     for cid_row in db.query(CasoUsuario.id).all():

@@ -590,6 +590,57 @@ export function clearActiveWorkspaceState(): void {
   }
 }
 
+export function saveMatterWorkspaceState(
+  materiaId: string,
+  state: Omit<ActiveWorkspaceState, "updatedAt">
+): void {
+  if (typeof window === "undefined" || !materiaId) return;
+  const key = `${ACTIVE_WORKSPACE_STORAGE_KEY}_${materiaId}`;
+  const payload: ActiveWorkspaceState = {
+    ...state,
+    materiaId,
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    window.localStorage.setItem(key, JSON.stringify(payload));
+  } catch {
+    try {
+      window.sessionStorage.setItem(key, JSON.stringify(payload));
+    } catch {
+      // Ignorar cuota excedida
+    }
+  }
+  saveActiveWorkspaceState(payload);
+}
+
+export function loadMatterWorkspaceState(materiaId: string): ActiveWorkspaceState | null {
+  if (typeof window === "undefined" || !materiaId) return null;
+  const key = `${ACTIVE_WORKSPACE_STORAGE_KEY}_${materiaId}`;
+  try {
+    const raw =
+      window.localStorage.getItem(key) || window.sessionStorage.getItem(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as ActiveWorkspaceState;
+  } catch {
+    return null;
+  }
+}
+
+export function clearMatterWorkspaceState(materiaId: string): void {
+  if (typeof window === "undefined" || !materiaId) return;
+  const key = `${ACTIVE_WORKSPACE_STORAGE_KEY}_${materiaId}`;
+  try {
+    window.localStorage.removeItem(key);
+    window.sessionStorage.removeItem(key);
+    const active = loadActiveWorkspaceState();
+    if (active?.materiaId === materiaId) {
+      clearActiveWorkspaceState();
+    }
+  } catch {
+    // Ignorar errores de almacenamiento
+  }
+}
+
 const memoryCaseSnapshots = new Map<string, CaseSessionSnapshot>();
 
 function readSnapshotMap(): Record<string, CaseSessionSnapshot> {
@@ -714,12 +765,53 @@ export function removeCaseSnapshot(caseId: string): void {
   }
 }
 
+export function removeCaseSnapshotsByMatter(materiaId: string): void {
+  if (!materiaId) return;
+  memoryCaseSnapshots.forEach((snap, k) => {
+    if (snap?.materia_id === materiaId) {
+      memoryCaseSnapshots.delete(k);
+    }
+  });
+  if (typeof window !== "undefined") {
+    try {
+      const mapObj = readSnapshotMap();
+      let changed = false;
+      Object.keys(mapObj).forEach((k) => {
+        if (mapObj[k]?.materia_id === materiaId) {
+          delete mapObj[k];
+          changed = true;
+        }
+      });
+      if (changed) {
+        const serialized = JSON.stringify(mapObj);
+        try {
+          window.localStorage.setItem(CASE_SNAPSHOT_STORAGE_KEY, serialized);
+        } catch {
+          // Ignorar error de cuota
+        }
+        try {
+          window.sessionStorage.setItem(CASE_SNAPSHOT_STORAGE_KEY, serialized);
+        } catch {
+          // Ignorar error de cuota
+        }
+      }
+    } catch {
+      // Ignorar errores de almacenamiento
+    }
+    clearMatterWorkspaceState(materiaId);
+  }
+}
+
 export function clearAllCaseSnapshots(): void {
   memoryCaseSnapshots.clear();
   if (typeof window !== "undefined") {
     try {
       window.localStorage.removeItem(CASE_SNAPSHOT_STORAGE_KEY);
       window.sessionStorage.removeItem(CASE_SNAPSHOT_STORAGE_KEY);
+      Object.keys(MATTER_LABEL_MAP).forEach((mid) => {
+        window.localStorage.removeItem(`${ACTIVE_WORKSPACE_STORAGE_KEY}_${mid}`);
+        window.sessionStorage.removeItem(`${ACTIVE_WORKSPACE_STORAGE_KEY}_${mid}`);
+      });
     } catch {
       // Ignorar errores de almacenamiento
     }
@@ -847,13 +939,84 @@ function snapshotToHistoryItem(snap: CaseSessionSnapshot): CaseHistoryItem {
   };
 }
 
+export function matchMatterIdFromHint(
+  hint: string,
+  matters: LegalMatter[]
+): LegalMatter | null {
+  if (!matters.length) return null;
+  const low = (hint || "").toLowerCase();
+  const findById = (id: string) => matters.find((m) => m.id === id) || null;
+  if (low.includes("transito") || low.includes("tránsito") || low.includes("lottstv")) {
+    return findById("transito");
+  }
+  if (low.includes("laboral") || low.includes("trabajo") || low.includes("losep") || low.includes("loei")) {
+    return findById("laboral");
+  }
+  if (low.includes("penal") || low.includes("coip") || low.includes("violencia")) {
+    return findById("penal_vif");
+  }
+  if (low.includes("familia") || low.includes("niñez") || low.includes("ninez") || low.includes("cona")) {
+    return findById("familia_ninez");
+  }
+  if (low.includes("administrativo") || low.includes("coa") || low.includes("losncp")) {
+    return findById("administrativo");
+  }
+  if (low.includes("constitucional") || low.includes("logjcc")) {
+    return findById("constitucional");
+  }
+  if (low.includes("mercantil") || low.includes("inquilinato") || low.includes("comercio")) {
+    return findById("mercantil_inquilinato");
+  }
+  if (low.includes("civil") || low.includes("cogep") || low.includes("sucesion")) {
+    return findById("civil_sucesiones");
+  }
+  return matters[0];
+}
+
+export async function fetchResumenMateriasCasos(): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  let serverIds: Set<string> | null = null;
+  try {
+    const res = await fetchWithWakeupRetry(`${API_BASE}/api/v1/casos/resumen-materias`, 2);
+    if (res.ok) {
+      const data = (await res.json()) as { counts?: Record<string, number> };
+      if (data?.counts) {
+        Object.entries(data.counts).forEach(([mid, cnt]) => {
+          counts[mid] = Number(cnt) || 0;
+        });
+      }
+      serverIds = new Set();
+    }
+  } catch {
+    // Continuar con conteo local si el backend está despertando
+  }
+
+  // Combinar conteo de snapshots locales si aún no hay registros en backend (ej. reinicio Render)
+  const localByMatter: Record<string, number> = {};
+  getAllCaseSnapshots().forEach((snap) => {
+    if (snap?.materia_id) {
+      localByMatter[snap.materia_id] = (localByMatter[snap.materia_id] || 0) + 1;
+    }
+  });
+  Object.entries(localByMatter).forEach(([mid, localCnt]) => {
+    if (!serverIds || (counts[mid] || 0) < localCnt) {
+      counts[mid] = Math.max(counts[mid] || 0, localCnt);
+    }
+  });
+
+  return counts;
+}
+
 export async function fetchHistorialCasos(
   q: string = "",
-  limit: number = 80
+  limit: number = 80,
+  materiaId: string = ""
 ): Promise<CaseHistoryItem[]> {
   const qs = new URLSearchParams({ limit: String(limit) });
   const cleanQ = q.trim();
+  const cleanMateria = materiaId.trim();
   if (cleanQ) qs.set("q", cleanQ);
+  if (cleanMateria) qs.set("materia_id", cleanMateria);
 
   let serverItems: CaseHistoryItem[] = [];
   try {
@@ -867,7 +1030,11 @@ export async function fetchHistorialCasos(
 
   const seen = new Set(serverItems.map((it) => it.case_id));
   const localSnaps = getAllCaseSnapshots()
-    .filter((snap) => snap && snap.case_id && !seen.has(snap.case_id))
+    .filter((snap) => {
+      if (!snap || !snap.case_id || seen.has(snap.case_id)) return false;
+      if (cleanMateria && snap.materia_id !== cleanMateria) return false;
+      return true;
+    })
     .map(snapshotToHistoryItem)
     .filter((it) => {
       if (!cleanQ) return true;
@@ -963,7 +1130,13 @@ export async function actualizarCasoBorrador(
   }
 }
 
-export async function eliminarCasoHistorial(caseId: string): Promise<void> {
+export async function eliminarCasoHistorial(
+  caseId: string,
+  materiaIdHint?: string
+): Promise<void> {
+  const existingSnap = getCaseSnapshot(caseId);
+  const matterId = materiaIdHint || existingSnap?.materia_id || "";
+
   const res = await apiFetch(`${API_BASE}/api/v1/casos/${encodeURIComponent(caseId)}`, {
     method: "DELETE",
   });
@@ -976,13 +1149,21 @@ export async function eliminarCasoHistorial(caseId: string): Promise<void> {
   if (ws && (ws.activeCaseId === caseId || ws.draftCaseId === caseId)) {
     clearActiveWorkspaceState();
   }
+  if (matterId) {
+    const mws = loadMatterWorkspaceState(matterId);
+    if (mws && (mws.activeCaseId === caseId || mws.draftCaseId === caseId)) {
+      clearMatterWorkspaceState(matterId);
+    }
+  }
 }
 
-export async function eliminarTodoHistorialCasos(): Promise<{
+export async function eliminarTodoHistorialCasos(materiaId?: string): Promise<{
   deleted: boolean;
   total_eliminados: number;
 }> {
-  const res = await apiFetch(`${API_BASE}/api/v1/casos`, {
+  const cleanMateria = (materiaId || "").trim();
+  const qs = cleanMateria ? `?materia_id=${encodeURIComponent(cleanMateria)}` : "";
+  const res = await apiFetch(`${API_BASE}/api/v1/casos${qs}`, {
     method: "DELETE",
   });
   if (!res.ok) {
@@ -992,8 +1173,13 @@ export async function eliminarTodoHistorialCasos(): Promise<{
     );
   }
   const data = (await res.json()) as { deleted: boolean; total_eliminados: number };
-  clearAllCaseSnapshots();
-  clearActiveWorkspaceState();
+  if (cleanMateria) {
+    removeCaseSnapshotsByMatter(cleanMateria);
+    clearMatterWorkspaceState(cleanMateria);
+  } else {
+    clearAllCaseSnapshots();
+    clearActiveWorkspaceState();
+  }
   return data;
 }
 

@@ -266,11 +266,27 @@ export function QuickConsultWorkspace({ onEscalateToCase }: QuickConsultWorkspac
       onEscalateToCase(activeResult);
       return;
     }
+    const hint = (activeResult.materia_detectada || activeResult.pregunta || "").toLowerCase();
+    let targetMatterId = "civil_sucesiones";
+    if (hint.includes("transito") || hint.includes("tránsito") || hint.includes("lottstv")) {
+      targetMatterId = "transito";
+    } else if (hint.includes("laboral") || hint.includes("trabajo") || hint.includes("losep") || hint.includes("loei")) {
+      targetMatterId = "laboral";
+    } else if (hint.includes("penal") || hint.includes("coip") || hint.includes("violencia")) {
+      targetMatterId = "penal_vif";
+    } else if (hint.includes("familia") || hint.includes("niñez") || hint.includes("ninez") || hint.includes("cona")) {
+      targetMatterId = "familia_ninez";
+    } else if (hint.includes("administrativo") || hint.includes("coa") || hint.includes("losncp")) {
+      targetMatterId = "administrativo";
+    } else if (hint.includes("constitucional") || hint.includes("logjcc")) {
+      targetMatterId = "constitucional";
+    } else if (hint.includes("mercantil") || hint.includes("inquilinato") || hint.includes("comercio")) {
+      targetMatterId = "mercantil_inquilinato";
+    }
     const params = new URLSearchParams({
       escalar_pregunta: `${activeResult.pregunta}\n\nAntecedente jurídico identificado: ${activeResult.respuesta_directa}`,
-      escalar_materia: activeResult.materia_detectada,
     });
-    router.push(`/?${params.toString()}`);
+    router.push(`/materias/${encodeURIComponent(targetMatterId)}?${params.toString()}`);
   };
 
   return (
