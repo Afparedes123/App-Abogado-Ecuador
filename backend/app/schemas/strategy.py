@@ -290,6 +290,23 @@ class StrategyResponse(BaseModel):
 StrategicOpinionResponse = StrategyResponse
 
 
+class CaseHistoryItem(BaseModel):
+    case_id: str
+    materia_id: str
+    materia_nombre: str
+    canton: str = ""
+    titulo_resumen: str = ""
+    relato_extracto: str = ""
+    postura: str = ""
+    etapa_actual: Literal["BORRADOR", "DIAGNOSTICADO", "CON_ESTRATEGIA"] = "BORRADOR"
+    total_documentos: int = 0
+    total_escritos: int = 0
+    partes_resumen: str = ""
+    numero_proceso_satje: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+
+
 class CaseDetailResponse(BaseModel):
     case_id: str
     materia_id: str
@@ -303,4 +320,6 @@ class CaseDetailResponse(BaseModel):
     investigacion: Optional[Dict[str, Any]] = None
     estrategia: Optional[Dict[str, Any]] = None
     refinamientos: List[RefinementItem] = Field(default_factory=list)
+    dossier_consolidado: Optional[Dict[str, Any]] = None
+    cruce_expediente: Optional[Dict[str, Any]] = None
     telemetria: Optional[Dict[str, Any]] = None

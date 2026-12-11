@@ -1,12 +1,26 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, BookOpen, RefreshCw, Scale, Zap } from "lucide-react";
 import {
+  AlertCircle,
+  BookOpen,
+  CheckCircle2,
+  FilePlus2,
+  History,
+  RefreshCw,
+  Scale,
+  Zap,
+} from "lucide-react";
+import {
+  actualizarCasoBorrador,
   clearActiveWorkspaceState,
   construirEstrategia,
   crearCasoBorrador,
   diagnosticarCaso,
+  eliminarCasoHistorial,
+  eliminarTodoHistorialCasos,
+  fetchDocumentosCaso,
+  fetchHistorialCasos,
   fetchMaterias,
   getCaseSnapshot,
   loadActiveWorkspaceState,
@@ -14,6 +28,7 @@ import {
   rediagnosticarConDocumentos,
   saveActiveWorkspaceState,
   saveCaseSnapshot,
+  type CaseHistoryItem,
   type DiagnosisResponse,
   type LegalMatter,
   type PosturaLitigio,
@@ -27,6 +42,7 @@ import { DiagnosisReviewPanel } from "@/components/DiagnosisReviewPanel";
 import { StrategyViewer } from "@/components/StrategyViewer";
 import { LegalLibraryViewer } from "@/components/LegalLibraryViewer";
 import { QuickConsultWorkspace } from "@/components/QuickConsultWorkspace";
+import { ProcessHistoryPanel } from "@/components/ProcessHistoryPanel";
 
 function matchMatterIdFromHint(hint: string, matters: LegalMatter[]): LegalMatter | null {
   if (!matters.length) return null;
@@ -70,14 +86,42 @@ export default function HomePage() {
   const [draftDocumentos, setDraftDocumentos] = useState("");
   const [draftCaseId, setDraftCaseId] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<"casos" | "consultas" | "biblioteca">("casos");
+  const [workspaceResetNonce, setWorkspaceResetNonce] = useState(0);
   const draftPromiseRef = useRef<Promise<string> | null>(null);
   const workspaceHydratedRef = useRef(false);
+
+  const [historyItems, setHistoryItems] = useState<CaseHistoryItem[]>([]);
+  const [historyFilter, setHistoryFilter] = useState("");
+  const [showHistory, setShowHistory] = useState(false);
+  const historyToggledByUserRef = useRef(false);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [openingCaseId, setOpeningCaseId] = useState<string | null>(null);
+  const [deletingCaseId, setDeletingCaseId] = useState<string | null>(null);
+  const [clearingHistory, setClearingHistory] = useState(false);
+  const [historyBanner, setHistoryBanner] = useState<string | null>(null);
 
   const [loadingMaterias, setLoadingMaterias] = useState(true);
   const [loadingDiagnosis, setLoadingDiagnosis] = useState(false);
   const [refreshingDiagnosis, setRefreshingDiagnosis] = useState(false);
   const [loadingStrategy, setLoadingStrategy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const activeCaseId = strategy?.case_id || diagnosis?.case_id || draftCaseId || null;
+
+  const refreshCaseHistory = async (q: string = historyFilter) => {
+    setLoadingHistory(true);
+    try {
+      const items = await fetchHistorialCasos(q, 80);
+      setHistoryItems(items);
+      if (items.length > 0 && !historyToggledByUserRef.current && !q.trim()) {
+        setShowHistory(true);
+      }
+    } catch {
+      // Conservar lista actual si falla lectura puntual
+    } finally {
+      setLoadingHistory(false);
+    }
+  };
 
   const applyCaseSnapshotToUI = (
     snap: NonNullable<ReturnType<typeof getCaseSnapshot>>,
@@ -98,11 +142,13 @@ export default function HomePage() {
 
     const diagPayload = snap.diagnostico;
     const hasValidDiag = Boolean(
-      diagPayload && Array.isArray(diagPayload.hechos_relevantes) && diagPayload.hechos_relevantes.length > 0
+      diagPayload &&
+        Array.isArray(diagPayload.hechos_relevantes) &&
+        diagPayload.hechos_relevantes.length > 0
     );
 
+    setDraftCaseId(snap.case_id);
     if (hasValidDiag && diagPayload && matched) {
-      setDraftCaseId(snap.case_id);
       setDiagnosis({
         case_id: snap.case_id,
         materia_id: matched.id,
@@ -115,7 +161,7 @@ export default function HomePage() {
         auditoria_trampas_procesales: diagPayload.auditoria_trampas_procesales ?? null,
       });
     } else {
-      setDraftCaseId(snap.case_id);
+      setDiagnosis(null);
     }
 
     if (snap.estrategia && snap.investigacion && matched) {
@@ -143,6 +189,8 @@ export default function HomePage() {
         estrategia_audiencia: snap.estrategia.estrategia.estrategia_audiencia ?? null,
         vulnerabilidades_y_blindaje: snap.estrategia.estrategia.vulnerabilidades_y_blindaje ?? [],
       });
+    } else {
+      setStrategy(null);
     }
   };
 
@@ -208,6 +256,7 @@ export default function HomePage() {
             if (!snap || (snap.diagnostico && Object.keys(snap.diagnostico).length > 0)) {
               obtenerCaso(targetCaseId)
                 .then((detail) => {
+                  const existingSnap = getCaseSnapshot(targetCaseId);
                   const hasDiag = Boolean(
                     detail.diagnostico &&
                       Array.isArray(detail.diagnostico.hechos_relevantes) &&
@@ -226,6 +275,10 @@ export default function HomePage() {
                     investigacion: detail.investigacion ?? null,
                     estrategia: detail.estrategia ?? null,
                     refinamientos: detail.refinamientos || [],
+                    dossier_consolidado:
+                      detail.dossier_consolidado ?? existingSnap?.dossier_consolidado ?? null,
+                    cruce_expediente:
+                      detail.cruce_expediente ?? existingSnap?.cruce_expediente ?? null,
                     telemetria: detail.telemetria ?? null,
                   };
                   saveCaseSnapshot(refreshedSnap);
@@ -247,6 +300,23 @@ export default function HomePage() {
     loadMaterias();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      refreshCaseHistory(historyFilter);
+    }, 180);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [historyFilter]);
+
+  useEffect(() => {
+    const onDossierUpdated = () => {
+      refreshCaseHistory(historyFilter);
+    };
+    window.addEventListener("app:dossier-updated", onDossierUpdated);
+    return () => window.removeEventListener("app:dossier-updated", onDossierUpdated);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [historyFilter]);
 
   useEffect(() => {
     if (!workspaceHydratedRef.current || !selectedMatter) return;
@@ -271,18 +341,50 @@ export default function HomePage() {
     strategy,
   ]);
 
-  const handleSelectMatter = (matter: LegalMatter) => {
+  const saveCurrentDraftBeforeLeave = async () => {
+    if (!selectedMatter || diagnosis) return;
+    const cleanRelato = draftRelato.trim();
+    if (draftCaseId) {
+      await actualizarCasoBorrador(draftCaseId, {
+        materia_id: selectedMatter.id,
+        canton: draftCanton.trim() || "Quito",
+        relato_hechos: cleanRelato,
+        fechas_clave: draftFechas.trim(),
+        documentos_disponibles: draftDocumentos.trim(),
+      });
+    } else if (cleanRelato.length >= 10) {
+      try {
+        await crearCasoBorrador({
+          materia_id: selectedMatter.id,
+          canton: draftCanton.trim() || "Quito",
+          relato_hechos: cleanRelato,
+          fechas_clave: draftFechas.trim(),
+          documentos_disponibles: draftDocumentos.trim(),
+        });
+      } catch {
+        // No bloquear creación de nuevo caso si falla el respaldo de borrador
+      }
+    }
+  };
+
+  const handleSelectMatter = async (matter: LegalMatter) => {
     if (selectedMatter?.id === matter.id && !diagnosis && !strategy) {
       return;
     }
+    if (diagnosis || strategy || draftCaseId) {
+      await saveCurrentDraftBeforeLeave();
+      setDiagnosis(null);
+      setStrategy(null);
+      setDraftRelato("");
+      setDraftFechas("");
+      setDraftDocumentos("");
+      setDraftCaseId(null);
+      draftPromiseRef.current = null;
+      clearActiveWorkspaceState();
+      setWorkspaceResetNonce((n) => n + 1);
+      refreshCaseHistory();
+    }
     setSelectedMatter(matter);
-    setDiagnosis(null);
-    setStrategy(null);
-    setDraftRelato("");
-    setDraftFechas("");
-    setDraftDocumentos("");
-    setDraftCaseId(null);
-    draftPromiseRef.current = null;
     setError(null);
   };
 
@@ -299,6 +401,7 @@ export default function HomePage() {
     const promise = crearCasoBorrador(draftInfo)
       .then((res) => {
         setDraftCaseId(res.case_id);
+        refreshCaseHistory();
         return res.case_id;
       })
       .finally(() => {
@@ -328,6 +431,7 @@ export default function HomePage() {
     documentos_disponibles: string;
   }) => {
     setError(null);
+    setHistoryBanner(null);
     setLoadingDiagnosis(true);
     setStrategy(null);
     lastIntakeRef.current = {
@@ -341,6 +445,7 @@ export default function HomePage() {
         ...payload,
         case_id: draftCaseId || undefined,
       });
+      setDraftCaseId(res.case_id);
       setDiagnosis(res);
       saveCaseSnapshot({
         case_id: res.case_id,
@@ -356,6 +461,7 @@ export default function HomePage() {
             res.auditoria_trampas_procesales ?? res.diagnostico.auditoria_trampas_procesales,
         },
       });
+      refreshCaseHistory();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error inesperado en diagnóstico.");
     } finally {
@@ -384,6 +490,7 @@ export default function HomePage() {
             res.auditoria_trampas_procesales ?? res.diagnostico.auditoria_trampas_procesales,
         },
       });
+      refreshCaseHistory();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error actualizando diagnóstico.");
     } finally {
@@ -423,6 +530,7 @@ export default function HomePage() {
         refinamientos: res.refinamientos || [],
         telemetria: res.telemetria,
       });
+      refreshCaseHistory();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error inesperado en estrategia.");
     } finally {
@@ -462,15 +570,17 @@ export default function HomePage() {
       });
       return updated;
     });
+    refreshCaseHistory();
   };
 
-  const handleRedirectMatter = (
+  const handleRedirectMatter = async (
     matterId: string,
     contextText: string,
     canton: string
   ) => {
     const target = materias.find((m) => m.id === matterId);
     if (!target) return;
+    await saveCurrentDraftBeforeLeave();
     setSelectedMatter(target);
     setDiagnosis(null);
     setStrategy(null);
@@ -480,11 +590,14 @@ export default function HomePage() {
     setDraftDocumentos("");
     setDraftCaseId(null);
     draftPromiseRef.current = null;
+    setWorkspaceResetNonce((n) => n + 1);
     setError(null);
+    refreshCaseHistory();
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const handleEscalateConsultToCase = (consult: QuickConsultResponse) => {
+  const handleEscalateConsultToCase = async (consult: QuickConsultResponse) => {
+    await saveCurrentDraftBeforeLeave();
     const matched = matchMatterIdFromHint(consult.materia_detectada, materias);
     if (matched) setSelectedMatter(matched);
     setDiagnosis(null);
@@ -496,12 +609,14 @@ export default function HomePage() {
     setDraftRelato(
       `${consult.pregunta}\n\nAntecedente jurídico preliminar identificado: ${consult.respuesta_directa}`
     );
+    setWorkspaceResetNonce((n) => n + 1);
     setError(null);
     setActiveSection("casos");
+    refreshCaseHistory();
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const handleReset = () => {
+  const resetActiveWorkspaceUI = () => {
     setDiagnosis(null);
     setStrategy(null);
     setDraftRelato("");
@@ -510,8 +625,139 @@ export default function HomePage() {
     setDraftCanton("Quito");
     setDraftCaseId(null);
     draftPromiseRef.current = null;
+    lastIntakeRef.current = {
+      relato_hechos: "",
+      fechas_clave: "",
+      canton: "Quito",
+      documentos_disponibles: "",
+    };
     clearActiveWorkspaceState();
+    setWorkspaceResetNonce((n) => n + 1);
     setError(null);
+  };
+
+  const handleReset = async () => {
+    const hadPreviousProcess = Boolean(
+      diagnosis || strategy || draftCaseId || draftRelato.trim().length >= 10
+    );
+    await saveCurrentDraftBeforeLeave();
+    resetActiveWorkspaceUI();
+    await refreshCaseHistory();
+    if (hadPreviousProcess) {
+      setHistoryBanner(
+        "El proceso anterior quedó guardado en el Historial de Procesos. Ya puedes iniciar un caso nuevo sin perder el previo."
+      );
+    }
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleSelectCaseFromHistory = async (targetCaseId: string) => {
+    if (!targetCaseId || openingCaseId) return;
+    setError(null);
+    setHistoryBanner(null);
+    setOpeningCaseId(targetCaseId);
+    try {
+      if (targetCaseId !== activeCaseId) {
+        await saveCurrentDraftBeforeLeave();
+      }
+      let snap = getCaseSnapshot(targetCaseId);
+      try {
+        const [detail, docList] = await Promise.all([
+          obtenerCaso(targetCaseId),
+          fetchDocumentosCaso(targetCaseId).catch(() => null),
+        ]);
+        const hasDiag = Boolean(
+          detail.diagnostico &&
+            Array.isArray(detail.diagnostico.hechos_relevantes) &&
+            detail.diagnostico.hechos_relevantes.length > 0
+        );
+        snap = {
+          case_id: detail.case_id,
+          materia_id: detail.materia_id,
+          canton: detail.canton,
+          relato_original: detail.relato_original,
+          fechas_clave: detail.fechas_clave,
+          documentos_disponibles: detail.documentos_disponibles,
+          problema_juridico_actual: detail.problema_juridico_actual,
+          postura: detail.postura,
+          diagnostico: hasDiag ? detail.diagnostico : null,
+          investigacion: detail.investigacion ?? null,
+          estrategia: detail.estrategia ?? null,
+          refinamientos: detail.refinamientos || [],
+          dossier_consolidado:
+            detail.dossier_consolidado ??
+            docList?.dossier_consolidado ??
+            snap?.dossier_consolidado ??
+            null,
+          cruce_expediente:
+            detail.cruce_expediente ??
+            docList?.cruce_expediente ??
+            snap?.cruce_expediente ??
+            null,
+          documentos_cache: docList?.documentos ?? snap?.documentos_cache,
+          telemetria: detail.telemetria ?? null,
+        };
+        saveCaseSnapshot(snap);
+      } catch (err) {
+        if (!snap) {
+          throw err;
+        }
+      }
+
+      if (snap) {
+        applyCaseSnapshotToUI(snap, materias);
+        setWorkspaceResetNonce((n) => n + 1);
+        setActiveSection("casos");
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "No se pudo abrir el proceso seleccionado del historial."
+      );
+    } finally {
+      setOpeningCaseId(null);
+    }
+  };
+
+  const handleDeleteCaseFromHistory = async (targetCaseId: string) => {
+    setError(null);
+    setDeletingCaseId(targetCaseId);
+    try {
+      await eliminarCasoHistorial(targetCaseId);
+      setHistoryItems((prev) => prev.filter((it) => it.case_id !== targetCaseId));
+      if (targetCaseId === activeCaseId) {
+        resetActiveWorkspaceUI();
+      }
+      setHistoryBanner("Proceso eliminado del historial.");
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "No se pudo eliminar el proceso del historial."
+      );
+    } finally {
+      setDeletingCaseId(null);
+    }
+  };
+
+  const handleClearAllHistory = async () => {
+    setError(null);
+    setClearingHistory(true);
+    try {
+      await eliminarTodoHistorialCasos();
+      setHistoryItems([]);
+      resetActiveWorkspaceUI();
+      setHistoryBanner("Se borró todo el historial de procesos.");
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "No se pudo vaciar el historial de procesos."
+      );
+    } finally {
+      setClearingHistory(false);
+    }
   };
 
   return (
@@ -572,17 +818,43 @@ export default function HomePage() {
               Códigos y Leyes (PDF)
             </button>
 
-            {(diagnosis || draftCaseId || draftRelato.trim().length > 0) &&
-              activeSection === "casos" && (
+            {activeSection === "casos" && (
+              <>
                 <button
                   type="button"
-                  onClick={handleReset}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                  onClick={() => {
+                    historyToggledByUserRef.current = true;
+                    setShowHistory((v) => {
+                      const next = !v;
+                      if (next) {
+                        refreshCaseHistory();
+                        window.scrollTo({ top: 0, behavior: "smooth" });
+                      }
+                      return next;
+                    });
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                    showHistory
+                      ? "border-blue-400 bg-blue-600 text-white"
+                      : "border-slate-700 bg-slate-800 text-slate-200 hover:border-blue-400/70 hover:bg-slate-700"
+                  }`}
                 >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Nuevo Caso
+                  <History className="h-3.5 w-3.5" />
+                  Historial ({historyItems.length})
                 </button>
-              )}
+
+                {(diagnosis || draftCaseId || draftRelato.trim().length > 0) && (
+                  <button
+                    type="button"
+                    onClick={handleReset}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/60 bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                  >
+                    <FilePlus2 className="h-3.5 w-3.5" />
+                    Nuevo Caso
+                  </button>
+                )}
+              </>
+            )}
           </nav>
         </div>
       </header>
@@ -597,6 +869,81 @@ export default function HomePage() {
         </div>
 
         <div className={activeSection === "casos" ? "space-y-8" : "hidden"}>
+          {historyBanner && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                <span>{historyBanner}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistoryBanner(null)}
+                className="rounded px-2 py-0.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+              >
+                Cerrar
+              </button>
+            </div>
+          )}
+
+          {showHistory ? (
+            <ProcessHistoryPanel
+              items={historyItems}
+              activeCaseId={activeCaseId}
+              loading={loadingHistory}
+              openingCaseId={openingCaseId}
+              deletingCaseId={deletingCaseId}
+              clearingAll={clearingHistory}
+              filterQuery={historyFilter}
+              onFilterChange={setHistoryFilter}
+              onSelectCase={handleSelectCaseFromHistory}
+              onNewCase={handleReset}
+              onDeleteCase={handleDeleteCaseFromHistory}
+              onClearAll={handleClearAllHistory}
+              onClose={() => {
+                historyToggledByUserRef.current = true;
+                setShowHistory(false);
+              }}
+            />
+          ) : (
+            historyItems.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-sm">
+                <div className="flex items-center gap-2 text-xs text-slate-700">
+                  <History className="h-4 w-4 text-slate-500" />
+                  <span className="font-semibold text-slate-900">
+                    Historial de Procesos:
+                  </span>
+                  <span>
+                    {historyItems.length}{" "}
+                    {historyItems.length === 1
+                      ? "proceso guardado"
+                      : "procesos guardados"}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      historyToggledByUserRef.current = true;
+                      setShowHistory(true);
+                      refreshCaseHistory();
+                    }}
+                    className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+                  >
+                    Ver historial
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleReset}
+                    className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1 text-xs font-semibold text-white hover:bg-slate-800"
+                  >
+                    <FilePlus2 className="h-3.5 w-3.5 text-amber-400" />
+                    Nuevo Caso
+                  </button>
+                </div>
+              </div>
+            )
+          )}
+
           {error && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
               <div className="flex items-center gap-2.5">
@@ -636,6 +983,7 @@ export default function HomePage() {
 
           {selectedMatter && !diagnosis && (
             <CaseIntakeForm
+              key={`intake-${selectedMatter.id}-${workspaceResetNonce}`}
               matter={selectedMatter}
               loading={loadingDiagnosis}
               initialRelato={draftRelato}
@@ -656,7 +1004,9 @@ export default function HomePage() {
 
           {diagnosis && (
             <DiagnosisReviewPanel
+              key={`${diagnosis.case_id}-${workspaceResetNonce}`}
               diagnosis={diagnosis}
+              initialPostura={strategy?.postura}
               loadingStrategy={loadingStrategy}
               refreshingDiagnosis={refreshingDiagnosis}
               strategyError={error}
@@ -667,6 +1017,7 @@ export default function HomePage() {
 
           {strategy && (
             <StrategyViewer
+              key={`${strategy.case_id}-${workspaceResetNonce}`}
               result={strategy}
               onRefinementApplied={handleRefinementApplied}
               onRedirectMatter={handleRedirectMatter}

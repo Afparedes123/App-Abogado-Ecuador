@@ -497,6 +497,25 @@ export interface CaseSessionSnapshot {
   updated_at?: string;
 }
 
+export type CaseEtapa = "BORRADOR" | "DIAGNOSTICADO" | "CON_ESTRATEGIA";
+
+export interface CaseHistoryItem {
+  case_id: string;
+  materia_id: string;
+  materia_nombre: string;
+  canton: string;
+  titulo_resumen: string;
+  relato_extracto: string;
+  postura: string;
+  etapa_actual: CaseEtapa;
+  total_documentos: number;
+  total_escritos: number;
+  partes_resumen: string;
+  numero_proceso_satje: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface CaseDetailResponse {
   case_id: string;
   materia_id: string;
@@ -513,6 +532,8 @@ export interface CaseDetailResponse {
     compliance_report: StrategyResponse["compliance_report"];
   } | null;
   refinamientos?: RefinementItem[];
+  dossier_consolidado?: ConsolidatedDossierData | null;
+  cruce_expediente?: DossierCrossExamination | null;
   telemetria?: StrategyResponse["telemetria"] | null;
 }
 
@@ -610,7 +631,7 @@ export function saveCaseSnapshot(snapshot: CaseSessionSnapshot): void {
     const entries = Object.entries(mapObj).sort((a, b) =>
       String(b[1]?.updated_at || "").localeCompare(String(a[1]?.updated_at || ""))
     );
-    const trimmed = Object.fromEntries(entries.slice(0, 10));
+    const trimmed = Object.fromEntries(entries.slice(0, 30));
     const tryPersist = (obj: Record<string, CaseSessionSnapshot>): boolean => {
       const serialized = JSON.stringify(obj);
       try {
@@ -654,6 +675,55 @@ export function getCaseSnapshot(caseId: string): CaseSessionSnapshot | null {
     }
   }
   return null;
+}
+
+export function getAllCaseSnapshots(): CaseSessionSnapshot[] {
+  const combined: Record<string, CaseSessionSnapshot> =
+    typeof window !== "undefined" ? { ...readSnapshotMap() } : {};
+  memoryCaseSnapshots.forEach((v, k) => {
+    combined[k] = v;
+  });
+  return Object.values(combined).sort((a, b) =>
+    String(b?.updated_at || "").localeCompare(String(a?.updated_at || ""))
+  );
+}
+
+export function removeCaseSnapshot(caseId: string): void {
+  if (!caseId) return;
+  memoryCaseSnapshots.delete(caseId);
+  if (typeof window !== "undefined") {
+    try {
+      const mapObj = readSnapshotMap();
+      if (caseId in mapObj) {
+        delete mapObj[caseId];
+        const serialized = JSON.stringify(mapObj);
+        try {
+          window.localStorage.setItem(CASE_SNAPSHOT_STORAGE_KEY, serialized);
+        } catch {
+          // Ignorar error de cuota
+        }
+        try {
+          window.sessionStorage.setItem(CASE_SNAPSHOT_STORAGE_KEY, serialized);
+        } catch {
+          // Ignorar error de cuota
+        }
+      }
+    } catch {
+      // Ignorar errores de almacenamiento
+    }
+  }
+}
+
+export function clearAllCaseSnapshots(): void {
+  memoryCaseSnapshots.clear();
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.removeItem(CASE_SNAPSHOT_STORAGE_KEY);
+      window.sessionStorage.removeItem(CASE_SNAPSHOT_STORAGE_KEY);
+    } catch {
+      // Ignorar errores de almacenamiento
+    }
+  }
 }
 
 async function rehidratarCasoSiFalta(caseId: string): Promise<boolean> {
@@ -721,6 +791,105 @@ export async function fetchMaterias(): Promise<LegalMatter[]> {
   return res.json();
 }
 
+const MATTER_LABEL_MAP: Record<string, string> = {
+  civil_sucesiones: "Civil y Sucesiones",
+  familia_ninez: "Familia, Niñez y Adolescencia",
+  laboral: "Laboral",
+  penal_vif: "Penal y Violencia",
+  transito: "Tránsito y Transporte",
+  administrativo: "Administrativo",
+  constitucional: "Constitucional",
+  mercantil_inquilinato: "Mercantil e Inquilinato",
+};
+
+function snapshotToHistoryItem(snap: CaseSessionSnapshot): CaseHistoryItem {
+  const hasStrategy = Boolean(snap.estrategia && snap.investigacion);
+  const hasDiag = Boolean(
+    snap.diagnostico &&
+      Array.isArray(snap.diagnostico.hechos_relevantes) &&
+      snap.diagnostico.hechos_relevantes.length > 0
+  );
+  const etapa: CaseEtapa = hasStrategy
+    ? "CON_ESTRATEGIA"
+    : hasDiag
+    ? "DIAGNOSTICADO"
+    : "BORRADOR";
+
+  const relatoClean = (snap.relato_original || "").replace(/\s+/g, " ").trim();
+  const titulo =
+    (snap.problema_juridico_actual || "").trim() ||
+    (relatoClean ? `${relatoClean.slice(0, 110)}${relatoClean.length > 110 ? "..." : ""}` : "") ||
+    `Expediente en borrador — ${MATTER_LABEL_MAP[snap.materia_id] || snap.materia_id}`;
+
+  const actorNom = (snap.dossier_consolidado?.datos_accionante_o_actor?.nombres_completos || "").trim();
+  const demNom = (snap.dossier_consolidado?.datos_accionado_o_demandado?.nombres_completos || "").trim();
+  const partes = [actorNom, demNom].filter((x) => x && x.toUpperCase() !== "N/D").join(" vs. ");
+  const satje = (snap.dossier_consolidado?.datos_proceso?.numero_proceso_satje || "").trim();
+
+  return {
+    case_id: snap.case_id,
+    materia_id: snap.materia_id,
+    materia_nombre: MATTER_LABEL_MAP[snap.materia_id] || snap.materia_id,
+    canton: snap.canton || "",
+    titulo_resumen: titulo,
+    relato_extracto:
+      relatoClean.length > 180 ? `${relatoClean.slice(0, 180)}...` : relatoClean,
+    postura: snap.postura || "",
+    etapa_actual: etapa,
+    total_documentos: Array.isArray(snap.documentos_cache)
+      ? snap.documentos_cache.length
+      : 0,
+    total_escritos: 0,
+    partes_resumen: partes,
+    numero_proceso_satje: satje,
+    created_at: snap.updated_at || "",
+    updated_at: snap.updated_at || "",
+  };
+}
+
+export async function fetchHistorialCasos(
+  q: string = "",
+  limit: number = 80
+): Promise<CaseHistoryItem[]> {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  const cleanQ = q.trim();
+  if (cleanQ) qs.set("q", cleanQ);
+
+  let serverItems: CaseHistoryItem[] = [];
+  try {
+    const res = await fetchWithWakeupRetry(`${API_BASE}/api/v1/casos?${qs.toString()}`, 2);
+    if (res.ok) {
+      serverItems = (await res.json()) as CaseHistoryItem[];
+    }
+  } catch {
+    // Continuar con snapshots locales si el backend no responde temporalmente
+  }
+
+  const seen = new Set(serverItems.map((it) => it.case_id));
+  const localSnaps = getAllCaseSnapshots()
+    .filter((snap) => snap && snap.case_id && !seen.has(snap.case_id))
+    .map(snapshotToHistoryItem)
+    .filter((it) => {
+      if (!cleanQ) return true;
+      const needle = cleanQ.toLowerCase();
+      return (
+        it.titulo_resumen.toLowerCase().includes(needle) ||
+        it.relato_extracto.toLowerCase().includes(needle) ||
+        it.materia_nombre.toLowerCase().includes(needle) ||
+        it.canton.toLowerCase().includes(needle) ||
+        it.partes_resumen.toLowerCase().includes(needle) ||
+        it.numero_proceso_satje.toLowerCase().includes(needle) ||
+        it.case_id.toLowerCase().includes(needle)
+      );
+    });
+
+  return [...serverItems, ...localSnaps].sort((a, b) =>
+    String(b.updated_at || b.created_at || "").localeCompare(
+      String(a.updated_at || a.created_at || "")
+    )
+  );
+}
+
 export async function obtenerCaso(caseId: string): Promise<CaseDetailResponse> {
   const res = await fetchWithCaseRehydrate(caseId, () =>
     apiFetch(`${API_BASE}/api/v1/casos/${encodeURIComponent(caseId)}`, {
@@ -760,6 +929,71 @@ export async function crearCasoBorrador(payload: {
     documentos_disponibles: payload.documentos_disponibles || "",
     problema_juridico_actual: "",
   });
+  return data;
+}
+
+export async function actualizarCasoBorrador(
+  caseId: string,
+  payload: {
+    materia_id: string;
+    canton?: string;
+    relato_hechos?: string;
+    fechas_clave?: string;
+    documentos_disponibles?: string;
+  }
+): Promise<void> {
+  if (!caseId) return;
+  saveCaseSnapshot({
+    case_id: caseId,
+    materia_id: payload.materia_id,
+    canton: payload.canton || "Quito",
+    relato_original: payload.relato_hechos || "",
+    fechas_clave: payload.fechas_clave || "",
+    documentos_disponibles: payload.documentos_disponibles || "",
+    problema_juridico_actual: "",
+  });
+  try {
+    await apiFetch(`${API_BASE}/api/v1/casos/${encodeURIComponent(caseId)}/borrador`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    // El snapshot local ya quedó respaldado
+  }
+}
+
+export async function eliminarCasoHistorial(caseId: string): Promise<void> {
+  const res = await apiFetch(`${API_BASE}/api/v1/casos/${encodeURIComponent(caseId)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok && res.status !== 404) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `No se pudo eliminar el proceso (HTTP ${res.status}).`);
+  }
+  removeCaseSnapshot(caseId);
+  const ws = loadActiveWorkspaceState();
+  if (ws && (ws.activeCaseId === caseId || ws.draftCaseId === caseId)) {
+    clearActiveWorkspaceState();
+  }
+}
+
+export async function eliminarTodoHistorialCasos(): Promise<{
+  deleted: boolean;
+  total_eliminados: number;
+}> {
+  const res = await apiFetch(`${API_BASE}/api/v1/casos`, {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(
+      err.detail || `No se pudo vaciar el historial de procesos (HTTP ${res.status}).`
+    );
+  }
+  const data = (await res.json()) as { deleted: boolean; total_eliminados: number };
+  clearAllCaseSnapshots();
+  clearActiveWorkspaceState();
   return data;
 }
 

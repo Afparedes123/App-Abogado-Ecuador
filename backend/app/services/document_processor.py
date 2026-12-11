@@ -1,6 +1,7 @@
 import asyncio
 import os
 import re
+import shutil
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -242,6 +243,19 @@ def delete_stored_file(ruta_almacenamiento: str) -> None:
         p = ensure_path_within_directory(Path(ruta_almacenamiento), STORAGE_CASES_DIR)
         if p.exists() and p.is_file():
             p.unlink()
+    except Exception:
+        pass
+
+
+def delete_case_storage_dir(case_id: str) -> None:
+    try:
+        clean_case_id = validate_identifier_segment(case_id, label="ID de caso")
+        case_dir = ensure_path_within_directory(
+            STORAGE_CASES_DIR / clean_case_id,
+            STORAGE_CASES_DIR,
+        )
+        if case_dir.exists() and case_dir.is_dir():
+            shutil.rmtree(case_dir, ignore_errors=True)
     except Exception:
         pass
 

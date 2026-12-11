@@ -25,6 +25,7 @@ import { CaseDocumentsVault } from "@/components/CaseDocumentsVault";
 
 interface DiagnosisReviewPanelProps {
   diagnosis: DiagnosisResponse;
+  initialPostura?: PosturaLitigio;
   loadingStrategy: boolean;
   refreshingDiagnosis?: boolean;
   strategyError?: string | null;
@@ -64,6 +65,7 @@ const PLAZO_ESTADO_CONFIG: Record<
 
 export function DiagnosisReviewPanel({
   diagnosis,
+  initialPostura,
   loadingStrategy,
   refreshingDiagnosis = false,
   strategyError = null,
@@ -73,11 +75,19 @@ export function DiagnosisReviewPanel({
   const [problemaEditado, setProblemaEditado] = useState(
     diagnosis.problema_juridico_actual
   );
-  const [postura, setPostura] = useState<PosturaLitigio>("ACCIONANTE");
+  const [postura, setPostura] = useState<PosturaLitigio>(
+    initialPostura || "ACCIONANTE"
+  );
 
   useEffect(() => {
     setProblemaEditado(diagnosis.problema_juridico_actual);
   }, [diagnosis.problema_juridico_actual]);
+
+  useEffect(() => {
+    if (initialPostura) {
+      setPostura(initialPostura);
+    }
+  }, [initialPostura, diagnosis.case_id]);
 
   const d = diagnosis.diagnostico;
   const trampas = diagnosis.auditoria_trampas_procesales || d.auditoria_trampas_procesales;
