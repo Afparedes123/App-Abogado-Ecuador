@@ -264,7 +264,9 @@ def _extract_docx_text(content: bytes) -> str:
     return "\n".join(chunks).strip()
 
 
-def _extract_pdf_digital_and_images(content: bytes, max_ocr_pages: int = 10) -> Tuple[str, int, List[Tuple[bytes, str]]]:
+def _extract_pdf_digital_and_images(
+    content: bytes, max_ocr_pages: int = 10
+) -> Tuple[str, int, List[Tuple[bytes, str]], List[int]]:
     try:
         doc = pymupdf.open(stream=content, filetype="pdf")
     except Exception as exc:
@@ -272,30 +274,40 @@ def _extract_pdf_digital_and_images(content: bytes, max_ocr_pages: int = 10) -> 
     try:
         total_pages = len(doc)
         pages_text: List[str] = []
+        scanned_candidate_indices: List[int] = []
         for idx in range(total_pages):
-            txt = doc[idx].get_text("text") or ""
-            pages_text.append(txt.strip())
+            page = doc[idx]
+            txt = (page.get_text("text") or "").strip()
+            pages_text.append(txt)
+            useful_page_chars = len(re.sub(r"\s+", "", txt))
+            try:
+                has_embedded_images = len(page.get_images(full=False)) > 0
+            except Exception:
+                has_embedded_images = False
+            # Si esta página individual prácticamente no tiene texto o es un escaneo/imagen incrustada con muy poco texto OCR previo
+            if useful_page_chars < 80 or (has_embedded_images and useful_page_chars < 180):
+                scanned_candidate_indices.append(idx)
 
         combined = "\n\n".join([t for t in pages_text if t]).strip()
-        useful_chars = len(re.sub(r"\s+", "", combined))
-        avg_useful_per_page = useful_chars / max(1, total_pages)
+        if not scanned_candidate_indices:
+            return combined, total_pages, [], []
 
-        if avg_useful_per_page >= 80:
-            return combined, total_pages, []
-
-        # Regla crítica: PDF escaneado -> preservar primeras páginas + últimas páginas resolutivas en 150 DPI
-        if total_pages <= max_ocr_pages:
-            sample_pages = list(range(total_pages))
+        # Regla crítica: preservar primeras páginas + últimas páginas resolutivas entre las páginas escaneadas
+        if len(scanned_candidate_indices) <= max_ocr_pages:
+            sample_pages = scanned_candidate_indices
         else:
             head_n = max(1, (max_ocr_pages * 6) // 10)
             tail_n = max(1, max_ocr_pages - head_n)
-            sample_pages = sorted(set(list(range(head_n)) + list(range(total_pages - tail_n, total_pages))))
+            sample_pages = sorted(
+                set(scanned_candidate_indices[:head_n] + scanned_candidate_indices[-tail_n:])
+            )
 
+        render_dpi = 190 if len(sample_pages) <= 6 else 155
         rendered_images: List[Tuple[bytes, str]] = []
         for idx in sample_pages:
-            pix = doc[idx].get_pixmap(dpi=150)
-            rendered_images.append((pix.tobytes("jpeg", jpg_quality=82), "image/jpeg"))
-        return combined, total_pages, rendered_images
+            pix = doc[idx].get_pixmap(dpi=render_dpi)
+            rendered_images.append((pix.tobytes("jpeg", jpg_quality=85), "image/jpeg"))
+        return combined, total_pages, rendered_images, [i + 1 for i in sample_pages]
     finally:
         doc.close()
 
@@ -322,15 +334,17 @@ def _prepare_image_for_ocr(content: bytes, mime: str) -> Tuple[bytes, str]:
 
 
 OCR_LEGAL_PROMPT = (
-    "Eres un perito especialista en OCR jurídico ecuatoriano (formularios oficiales, partes, boletas y actas mixtas). "
-    "Transcribe íntegramente y con absoluta fidelidad TANTO el texto impreso/a computadora COMO las anotaciones, casillas y firmas manuscritas a mano. "
-    "REGLAS CRÍTICAS: "
-    "1) Preserva textualmente fechas exactas, números de cédula/RUC, montos ($), números de juicio/SATJE, "
-    "números de noticia del delito, números de boleta de tránsito, placas vehiculares, direcciones, nombres propios, "
-    "sellos, razones de notificación y textos escritos a mano. "
-    "2) Cuando un formulario tenga etiqueta impresa seguida de dato escrito a mano, presérvalos juntos con claridad (ej. 'Observaciones: [texto manuscrito]'). "
-    "3) NO inventes ni completes datos ilegibles; si una palabra manuscrita es ilegible indica [ilegible]. "
-    "4) Devuelve únicamente la transcripción limpia ordenada por página/sección."
+    "Eres un perito especialista en OCR jurídico ecuatoriano (cédulas de ciudadanía, matrículas vehiculares, actas de sorteo, "
+    "historias laborales IESS, sentencias, formularios oficiales, partes, boletas y actas mixtas). "
+    "Transcribe íntegramente y con absoluta fidelidad TANTO el texto impreso/a computadora COMO las anotaciones, casillas, sellos y firmas manuscritas. "
+    "REGLAS CRÍTICAS DE PRECISIÓN:\n"
+    "1) Preserva textualmente TODOS los identificadores: números de cédula/NUI/RUC (incluyendo guión si figura, ej. 171197546-4 / 1711975464), "
+    "números de juicio SATJE (ej. 17981-2026-04465), noticia del delito (NDD), números de boleta, placas vehiculares (ej. ABC-1234), "
+    "teléfonos celulares/convencionales, correos electrónicos, direcciones completas (provincia, cantón, parroquia, barrio, calles, numeración), "
+    "fechas exactas, edades, montos ($), tipo de servicio (PARTICULAR/COMERCIAL) y nombres propios completos.\n"
+    "2) Cuando un campo o formulario tenga etiqueta impresa seguida del dato o anotación manuscrita, presérvalos juntos en una misma línea (ej. 'NUI: 171197546-4', 'Dirección: ...', 'Teléfono: ...').\n"
+    "3) NO inventes ni completes datos ilegibles; si una palabra es ilegible indica [ilegible].\n"
+    "4) Devuelve únicamente la transcripción completa y ordenada por página/sección."
 )
 
 
@@ -366,7 +380,7 @@ class HybridDocumentProcessor:
             )
 
         if ext == ".pdf":
-            digital_text, total_pages, scanned_images = await asyncio.to_thread(
+            digital_text, total_pages, scanned_images, scanned_page_nums = await asyncio.to_thread(
                 _extract_pdf_digital_and_images, content
             )
             if not scanned_images:
@@ -378,7 +392,7 @@ class HybridDocumentProcessor:
                     metodo_extraccion=f"pymupdf_digital ({total_pages} pags)",
                 )
 
-            # PDF escaneado -> OCR Multimodal con Gemini rápido
+            # PDF escaneado o mixto (páginas digitales + páginas escaneadas) -> OCR Multimodal con Gemini
             if self.settings.use_live_llm:
                 ocr_text, model_used = await generate_multimodal_ocr_with_gemini(
                     stage="capa_8_ocr_pdf_escaneado",
@@ -387,12 +401,20 @@ class HybridDocumentProcessor:
                     telemetry=telemetry,
                     preferred_model=self.settings.GEMINI_MODEL_FAST,
                 )
+                merged_parts: List[str] = []
+                if digital_text:
+                    merged_parts.append(f"[TEXTO DIGITAL DEL PDF]\n{digital_text}")
+                if ocr_text.strip():
+                    pages_tag = ", ".join(str(p) for p in scanned_page_nums[:12])
+                    merged_parts.append(f"[TRANSCRIPCIÓN OCR DE PÁGINAS ESCANEADAS ({pages_tag})]\n{ocr_text.strip()}")
+                merged_text = "\n\n".join(merged_parts).strip() or ocr_text
+                mode_tag = "hibrido_digital_ocr" if digital_text else "gemini_multimodal_ocr"
                 return ProcessedDocumentResult(
                     nombre_archivo=safe_name,
                     tipo_mime=mime,
                     ruta_almacenamiento=stored_path,
-                    texto_extraido=ocr_text,
-                    metodo_extraccion=f"gemini_multimodal_ocr ({model_used}, {len(scanned_images)}/{total_pages} pags)",
+                    texto_extraido=merged_text,
+                    metodo_extraccion=f"{mode_tag} ({model_used}, {len(scanned_images)}/{total_pages} pags OCR)",
                 )
 
             fallback_text = digital_text or "[PDF escaneado sin texto digital extraíble en modo offline sin GEMINI_API_KEY]"

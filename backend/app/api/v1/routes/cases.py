@@ -137,10 +137,70 @@ def rehidratar_caso(
     payload: RehydrateCaseRequest,
     db: Session = Depends(get_db),
 ) -> dict:
+    from app.db.models import CasoDocumento
+
     clean_case_id = ensure_valid_id_segment(payload.case_id, "case_id")
     existing = db.query(CasoUsuario).filter(CasoUsuario.id == clean_case_id).first()
+
+    def _restore_docs_if_missing(target_case_id: str) -> int:
+        if not payload.documentos:
+            return 0
+        existing_count = (
+            db.query(CasoDocumento)
+            .filter(CasoDocumento.case_id == target_case_id)
+            .count()
+        )
+        if existing_count > 0:
+            return 0
+        restored = 0
+        for item in payload.documentos[:20]:
+            if not isinstance(item, dict):
+                continue
+            fname = str(item.get("nombre_archivo") or "").strip()
+            if not fname:
+                continue
+            raw_doc_id = str(item.get("id") or "").strip()
+            try:
+                doc_id = ensure_valid_id_segment(raw_doc_id, "doc_id") if raw_doc_id else str(uuid.uuid4())
+            except HTTPException:
+                doc_id = str(uuid.uuid4())
+            ent_dict = dict(item.get("entidades_extraidas") or {})
+            if item.get("hechos_verificables"):
+                ent_dict["_hechos_verificables"] = item["hechos_verificables"]
+            if item.get("citas_literales_relevantes"):
+                ent_dict["_citas_literales"] = item["citas_literales_relevantes"]
+            aud_val = item.get("auditoria_adversaria")
+            doc_row = CasoDocumento(
+                id=doc_id,
+                case_id=target_case_id,
+                nombre_archivo=fname[:250],
+                tipo_mime=str(item.get("tipo_mime") or "application/pdf")[:120],
+                ruta_almacenamiento="",
+                origen=str(item.get("origen") or "PROPIO")[:32],
+                categoria_documental=str(item.get("categoria_documental") or "PRUEBA_DOCUMENTAL")[:64],
+                nota_abogado=str(item.get("nota_abogado") or ""),
+                metodo_extraccion=str(item.get("metodo_extraccion") or "rehidratado")[:120],
+                texto_extraido=str(item.get("texto_extraido") or ""),
+                entidades_extraidas_json=json.dumps(ent_dict, ensure_ascii=False),
+                auditoria_adversaria_json=json.dumps(aud_val, ensure_ascii=False) if aud_val else "{}",
+                resumen_probatorio=str(item.get("resumen_probatorio") or ""),
+            )
+            db.add(doc_row)
+            restored += 1
+        return restored
+
     if existing:
-        return {"rehydrated": False, "case_id": existing.id}
+        changed = False
+        if payload.dossier_consolidado and not existing.dossier_consolidado_json:
+            existing.dossier_consolidado_json = json.dumps(payload.dossier_consolidado, ensure_ascii=False)
+            changed = True
+        if payload.cruce_expediente and not existing.cruce_expediente_json:
+            existing.cruce_expediente_json = json.dumps(payload.cruce_expediente, ensure_ascii=False)
+            changed = True
+        restored_docs = _restore_docs_if_missing(existing.id)
+        if changed or restored_docs:
+            db.commit()
+        return {"rehydrated": bool(changed or restored_docs), "case_id": existing.id, "restored_docs": restored_docs}
 
     resolved_id = resolve_matter_id(payload.materia_id)
     matter = get_matter_or_default(resolved_id)
@@ -162,14 +222,19 @@ def rehidratar_caso(
         if payload.estrategia
         else "",
         refinamientos_json=json.dumps(payload.refinamientos or [], ensure_ascii=False),
+        cruce_expediente_json=json.dumps(payload.cruce_expediente, ensure_ascii=False)
+        if payload.cruce_expediente
+        else "",
         dossier_consolidado_json=json.dumps(payload.dossier_consolidado, ensure_ascii=False)
         if payload.dossier_consolidado
         else "",
         telemetria_json=json.dumps(payload.telemetria or {}, ensure_ascii=False),
     )
     db.add(caso)
+    db.flush()
+    restored_docs = _restore_docs_if_missing(caso.id)
     db.commit()
-    return {"rehydrated": True, "case_id": caso.id}
+    return {"rehydrated": True, "case_id": caso.id, "restored_docs": restored_docs}
 
 
 @router.post("/diagnosticar", response_model=DiagnosisResponse)

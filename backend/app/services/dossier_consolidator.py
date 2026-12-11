@@ -142,10 +142,13 @@ class DossierConsolidator:
         system_instruction = (
             "Eres un Arquitecto LegalTech Senior y Abogado Litigante experto en derecho procesal ecuatoriano. "
             "Consolida EXCLUSIVAMENTE los datos fácticos y procesales reales presentes en los documentos adjuntos y el relato. "
-            "REGLA DE PRECISIÓN: Si un dato existe en los documentos (cédula/RUC, estado civil, edad, profesión, dirección, correo, teléfono, "
-            "número de proceso SATJE/NDD/boleta, cuantía, autoridad, fecha, hora), DEBES extraerlo literalmente y citar el archivo exacto en `fuente_documento`. "
-            "Si un dato NO consta en ningún documento ni relato, déjalo en null (JAMÁS inventes datos ni uses placeholders). "
-            "Si dos documentos presentan fechas o montos distintos, registra AMBOS valores explícitamente en `analisis_tecnico_documental.vicios_y_contradicciones_contraparte`."
+            "REGLA DE PRECISIÓN: Si un dato existe en CUALQUIERA de los documentos (cédula/NUI con o sin guión, RUC, estado civil, edad, profesión, "
+            "dirección completa con parroquia/barrio/calles, lugar de citación, correo electrónico, teléfono celular o convencional, "
+            "número de proceso SATJE/NDD/boleta, placa vehicular, cuantía, autoridad/juez, fecha, hora), DEBES extraerlo literalmente "
+            "y citar el archivo exacto en `fuente_documento`. "
+            "IDENTIFICACIÓN CORRECTA DE ROLES: En `datos_accionante_o_actor` coloca al Actor/Demandante/Denunciante; en `datos_accionado_o_demandado` "
+            "coloca al Demandado/Accionado/Denunciado/Procesado (aunque los documentos propios como su cédula o IESS hayan sido subidos con origen PROPIO). "
+            "Si un dato NO consta en ningún documento ni relato, déjalo en null (JAMÁS inventes datos ni uses placeholders)."
         )
 
         # Escalabilidad: presupuesto adaptativo por documento preservando fechas, cédulas, montos, pretensiones y parte resolutiva
@@ -179,7 +182,7 @@ DOCUMENTOS ADJUNTOS AL EXPEDIENTE:
 {chr(10).join(docs_summary)}
 
 INSTRUCCIONES:
-1. Llena `datos_accionante_o_actor` y `datos_accionado_o_demandado` y `datos_proceso` solo con datos reales extraídos, indicando `fuente_documento`.
+1. Llena `datos_accionante_o_actor`, `datos_accionado_o_demandado` y `datos_proceso` con todos los datos reales extraídos de TODOS los documentos (incluyendo cédula/NUI normalizada a 10 dígitos, barrio/parroquia/calles, correo electrónico, teléfono, número SATJE, juez, cuantía y fechas), indicando `fuente_documento`.
 2. Construye `linea_tiempo_eventos` en estricto orden cronológico.
 3. En `catalogo_pruebas_y_anexos` lista del Anexo 1 al {len(docs_data)} detallando `que_prueba_especificamente` y el `fundamento_admisibilidad` exacto bajo el régimen {regimen_procesal}.
 4. En `analisis_tecnico_documental` redacta análisis técnico-litigante orientado a la postura {postura}:
@@ -312,20 +315,26 @@ INSTRUCCIONES:
                 text,
             )
 
-            # Segmentar por bloque si el documento separa actor y demandado
-            cedulas_all = ent.get("cedulas_ruc") or re.findall(r"\b\d{10}(?:001)?\b", text)
+            # Segmentar por bloque si el documento separa actor y demandado (incluyendo cédulas con guión ej. 171197546-4)
+            hyphen_cc = [f"{a}{b}" for a, b in re.findall(r"\b(\d{9})-(\d)\b", text)]
+            plain_cc = re.findall(r"\b\d{10}(?:001)?\b", text)
+            cedulas_all = list(dict.fromkeys([*(ent.get("cedulas_ruc") or []), *hyphen_cc, *plain_cc]))
             ced_actor_lbl = _first_match(
                 [
-                    r"(?:C[eé]dula(?:\s+de\s+ciudadan[ií]a)?|C\.C\.|RUC)\s*(?:del\s+(?:actor|compareciente|solicitante|conductor))?\s*(?:N[°ºo.]*|#|:)?\s*(\d{10}(?:001)?)",
+                    r"(?:C[eé]dula(?:\s+de\s+ciudadan[ií]a)?|C\.C\.|NUI|RUC)\s*(?:del\s+(?:actor|compareciente|solicitante|conductor))?\s*(?:N[°ºo.]*|#|:)?\s*(\d{9}-?\d(?:001)?)",
                 ],
                 text,
             )
+            if ced_actor_lbl:
+                ced_actor_lbl = ced_actor_lbl.replace("-", "")
             ced_dem_lbl = _first_match(
                 [
-                    r"(?:Demandado|Accionado|Contraparte|Denunciado)[^\n]{0,80}?(?:C[eé]dula|C\.C\.|RUC)\s*(?:N[°ºo.]*|#|:)?\s*(\d{10}(?:001)?)",
+                    r"(?:Demandado|Accionado|Contraparte|Denunciado)[^\n]{0,100}?(?:C[eé]dula|C\.C\.|NUI|RUC)\s*(?:N[°ºo.]*|#|:)?\s*(\d{9}-?\d(?:001)?)",
                 ],
                 text,
             )
+            if ced_dem_lbl:
+                ced_dem_lbl = ced_dem_lbl.replace("-", "")
 
             estado_civil = _first_match([r"Estado\s+civil\s*:?\s*([A-Za-zÁÉÍÓÚÑáéíóúñ/()]+)"], text)
             edad_nac = _first_match(
@@ -355,7 +364,11 @@ INSTRUCCIONES:
             )
             correo_match = re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", text)
             correo = correo_match.group(0) if correo_match else None
-            tel_match = re.search(r"(?:Tel[eé]fono|Celular|Telf\.?)\s*:?\s*((?:\+593|09|02|04|07)[\d\s-]{6,14})", text, re.IGNORECASE)
+            tel_match = re.search(
+                r"(?:Tel[eé]fono|Celular|Telf\.?|M[oó]vil)\s*:?\s*((?:\+?593|09|02|04|07)[\d\s-]{6,14})",
+                text,
+                re.IGNORECASE,
+            ) or re.search(r"\b((?:\+593[-\s]?9\d{8}|09\d{2}[-\s]?\d{3}[-\s]?\d{3}|09\d{8}))\b", text)
             telefono = tel_match.group(1).strip() if tel_match else None
 
             if origen == "PROPIO":
@@ -398,12 +411,20 @@ INSTRUCCIONES:
                     demandado.nombres_completos = demandado_name or actor_name or (ent.get("personas") or [None])[0]
                 if not demandado.cedula_o_ruc:
                     demandado.cedula_o_ruc = ced_dem_lbl or (cedulas_all[0] if cedulas_all else None)
+                if not demandado.estado_civil and estado_civil:
+                    demandado.estado_civil = estado_civil
+                if not demandado.edad_o_fecha_nacimiento and edad_nac:
+                    demandado.edad_o_fecha_nacimiento = edad_nac
+                if not demandado.profesion_ocupacion and profesion:
+                    demandado.profesion_ocupacion = profesion
                 if citacion and not demandado.lugar_citacion_o_notificacion:
                     demandado.lugar_citacion_o_notificacion = citacion
-                elif direccion and not demandado.direccion_domicilio:
+                if direccion and not demandado.direccion_domicilio:
                     demandado.direccion_domicilio = direccion
                 if correo and not demandado.correo_electronico:
                     demandado.correo_electronico = correo
+                if telefono and not demandado.telefono:
+                    demandado.telefono = telefono
                 if repre and not demandado.representante_legal:
                     demandado.representante_legal = repre
                 if not demandado.fuente_documento and (demandado.nombres_completos or demandado.cedula_o_ruc):
@@ -412,6 +433,8 @@ INSTRUCCIONES:
                 if actor_name and not actor.nombres_completos:
                     actor.nombres_completos = actor_name
                     actor.fuente_documento = fname
+                if ced_actor_lbl and not actor.cedula_o_ruc:
+                    actor.cedula_o_ruc = ced_actor_lbl
 
             # Datos del proceso
             satje = (ent.get("numeros_juicio_satje") or [None])[0] or _first_match(

@@ -129,6 +129,21 @@ export function CasePleadingsGenerator({
       .catch(() => {});
   }, [caseId, materiaId, postura]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    const onDossierUpdated = (event: Event) => {
+      const custom = event as CustomEvent<{
+        caseId?: string;
+        dossier?: ConsolidatedDossierData | null;
+      }>;
+      if (custom.detail?.caseId === caseId && custom.detail?.dossier) {
+        setDossier(custom.detail.dossier);
+        applyDossierToDatos(custom.detail.dossier, false);
+      }
+    };
+    window.addEventListener("app:dossier-updated", onDossierUpdated);
+    return () => window.removeEventListener("app:dossier-updated", onDossierUpdated);
+  }, [caseId, materiaId, postura]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const applyDossierToDatos = (
     dc: ConsolidatedDossierData,
     overwrite: boolean = true,
@@ -263,11 +278,20 @@ export function CasePleadingsGenerator({
     setModifyBanner(null);
     setGenerating(true);
     try {
+      let latestDossier = dossier;
+      try {
+        const refreshed = await fetchDossierConsolidado(caseId);
+        latestDossier = refreshed;
+        setDossier(refreshed);
+        applyDossierToDatos(refreshed, false);
+      } catch {
+        // Mantener el estado/snapshot actual si el servidor está rehidratando o falla esta consulta previa
+      }
       const created = await generarEscritoProcesal(caseId, {
         tipo_escrito: selectedTipo,
         datos_partes_y_abogado: datos,
         instrucciones_adicionales: instrucciones.trim(),
-        dossier_consolidado_override: dossier,
+        dossier_consolidado_override: latestDossier,
       });
       setEscritos((prev) => [created, ...prev]);
       setActiveEscrito(created);

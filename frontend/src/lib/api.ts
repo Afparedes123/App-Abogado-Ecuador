@@ -491,6 +491,8 @@ export interface CaseSessionSnapshot {
   } | null;
   refinamientos?: RefinementItem[];
   dossier_consolidado?: ConsolidatedDossierData | null;
+  cruce_expediente?: DossierCrossExamination | null;
+  documentos_cache?: DocumentOut[];
   telemetria?: StrategyResponse["telemetria"] | null;
   updated_at?: string;
 }
@@ -587,31 +589,55 @@ export function saveCaseSnapshot(snapshot: CaseSessionSnapshot): void {
   const merged: CaseSessionSnapshot = {
     ...existing,
     ...snapshot,
+    dossier_consolidado:
+      snapshot.dossier_consolidado !== undefined
+        ? snapshot.dossier_consolidado
+        : existing?.dossier_consolidado,
+    cruce_expediente:
+      snapshot.cruce_expediente !== undefined
+        ? snapshot.cruce_expediente
+        : existing?.cruce_expediente,
+    documentos_cache:
+      snapshot.documentos_cache !== undefined
+        ? snapshot.documentos_cache
+        : existing?.documentos_cache,
     updated_at: new Date().toISOString(),
   };
   memoryCaseSnapshots.set(snapshot.case_id, merged);
   if (typeof window !== "undefined") {
     const mapObj = readSnapshotMap();
     mapObj[snapshot.case_id] = merged;
-    const entries = Object.entries(mapObj);
-    const trimmed =
-      entries.length > 10
-        ? Object.fromEntries(
-            entries
-              .sort((a, b) =>
-                String(b[1]?.updated_at || "").localeCompare(String(a[1]?.updated_at || ""))
-              )
-              .slice(0, 10)
-          )
-        : mapObj;
-    const serialized = JSON.stringify(trimmed);
-    try {
-      window.localStorage.setItem(CASE_SNAPSHOT_STORAGE_KEY, serialized);
-    } catch {
+    const entries = Object.entries(mapObj).sort((a, b) =>
+      String(b[1]?.updated_at || "").localeCompare(String(a[1]?.updated_at || ""))
+    );
+    const trimmed = Object.fromEntries(entries.slice(0, 10));
+    const tryPersist = (obj: Record<string, CaseSessionSnapshot>): boolean => {
+      const serialized = JSON.stringify(obj);
       try {
-        window.sessionStorage.setItem(CASE_SNAPSHOT_STORAGE_KEY, serialized);
+        window.localStorage.setItem(CASE_SNAPSHOT_STORAGE_KEY, serialized);
+        return true;
       } catch {
-        // Ignorar cuota de almacenamiento
+        try {
+          window.sessionStorage.setItem(CASE_SNAPSHOT_STORAGE_KEY, serialized);
+          return true;
+        } catch {
+          return false;
+        }
+      }
+    };
+
+    if (!tryPersist(trimmed)) {
+      // Si se excede cuota de navegador, conservar documentos_cache solo para el caso activo
+      const slimmed = Object.fromEntries(
+        Object.entries(trimmed).map(([k, v]) =>
+          k === snapshot.case_id ? [k, v] : [k, { ...v, documentos_cache: undefined }]
+        )
+      );
+      if (!tryPersist(slimmed)) {
+        const noDocsCache = Object.fromEntries(
+          Object.entries(slimmed).map(([k, v]) => [k, { ...v, documentos_cache: undefined }])
+        );
+        tryPersist(noDocsCache);
       }
     }
   }
@@ -637,7 +663,10 @@ async function rehidratarCasoSiFalta(caseId: string): Promise<boolean> {
     const res = await apiFetch(`${API_BASE}/api/v1/casos/rehidratar`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(snapshot),
+      body: JSON.stringify({
+        ...snapshot,
+        documentos: snapshot.documentos_cache,
+      }),
     });
     return res.ok;
   } catch {
@@ -999,14 +1028,74 @@ export interface DocumentUploadResponse {
   telemetria: StrategyResponse["telemetria"];
 }
 
+function compactDocumentForCache(doc: DocumentOut): DocumentOut {
+  return {
+    ...doc,
+    texto_extraido: (doc.texto_extraido || "").slice(0, 18000),
+    hechos_verificables: Array.isArray(doc.hechos_verificables)
+      ? doc.hechos_verificables.slice(0, 20)
+      : [],
+    citas_literales_relevantes: Array.isArray(doc.citas_literales_relevantes)
+      ? doc.citas_literales_relevantes.slice(0, 12)
+      : [],
+  };
+}
+
 function syncSnapshotDossier(
   caseId: string,
-  dossier: ConsolidatedDossierData | null | undefined
+  updates: {
+    dossier?: ConsolidatedDossierData | null;
+    cruce?: DossierCrossExamination | null;
+    docs?: DocumentOut[];
+    addedDoc?: DocumentOut;
+    removedDocId?: string;
+  }
 ): void {
-  if (!caseId || !dossier) return;
+  if (!caseId) return;
   const existing = getCaseSnapshot(caseId);
-  if (existing) {
-    saveCaseSnapshot({ ...existing, dossier_consolidado: dossier });
+  const activeWs = loadActiveWorkspaceState();
+  const baseSnapshot: CaseSessionSnapshot = existing || {
+    case_id: caseId,
+    materia_id: activeWs?.materiaId || "civil",
+    canton: activeWs?.canton || "Quito",
+    relato_original: activeWs?.relato || "",
+    fechas_clave: activeWs?.fechas || "",
+    documentos_disponibles: activeWs?.documentos || "",
+    problema_juridico_actual: "",
+  };
+
+  let nextDocs = baseSnapshot.documentos_cache
+    ? [...baseSnapshot.documentos_cache]
+    : undefined;
+  if (Array.isArray(updates.docs)) {
+    nextDocs = updates.docs.map(compactDocumentForCache);
+  } else if (updates.addedDoc) {
+    const compacted = compactDocumentForCache(updates.addedDoc);
+    const prev = nextDocs || [];
+    nextDocs = [compacted, ...prev.filter((d) => d.id !== compacted.id)];
+  } else if (updates.removedDocId && nextDocs) {
+    nextDocs = nextDocs.filter((d) => d.id !== updates.removedDocId);
+  }
+
+  saveCaseSnapshot({
+    ...baseSnapshot,
+    dossier_consolidado:
+      updates.dossier !== undefined
+        ? updates.dossier
+        : baseSnapshot.dossier_consolidado,
+    cruce_expediente:
+      updates.cruce !== undefined
+        ? updates.cruce
+        : baseSnapshot.cruce_expediente,
+    documentos_cache: nextDocs,
+  });
+
+  if (typeof window !== "undefined" && updates.dossier) {
+    window.dispatchEvent(
+      new CustomEvent("app:dossier-updated", {
+        detail: { caseId, dossier: updates.dossier },
+      })
+    );
   }
 }
 
@@ -1018,7 +1107,11 @@ export async function fetchDocumentosCaso(caseId: string): Promise<DossierListRe
   );
   if (!res.ok) throw new Error("No se pudieron cargar los documentos del expediente.");
   const data = (await res.json()) as DossierListResponse;
-  syncSnapshotDossier(caseId, data.dossier_consolidado);
+  syncSnapshotDossier(caseId, {
+    dossier: data.dossier_consolidado,
+    cruce: data.cruce_expediente,
+    docs: data.documentos,
+  });
   return data;
 }
 
@@ -1032,7 +1125,7 @@ export async function fetchDossierConsolidado(
   );
   if (!res.ok) throw new Error("No se pudo cargar la ficha consolidada del expediente.");
   const data = (await res.json()) as ConsolidatedDossierData;
-  syncSnapshotDossier(caseId, data);
+  syncSnapshotDossier(caseId, { dossier: data });
   return data;
 }
 
@@ -1049,7 +1142,7 @@ export async function actualizarDossierConsolidado(
   );
   if (!res.ok) throw new Error("No se pudo actualizar la ficha consolidada del expediente.");
   const data = (await res.json()) as ConsolidatedDossierData;
-  syncSnapshotDossier(caseId, data);
+  syncSnapshotDossier(caseId, { dossier: data });
   return data;
 }
 
@@ -1086,7 +1179,11 @@ export async function subirDocumentoCaso(
       throw new Error(err.error_llm || err.detail || "No se pudo procesar el documento.");
     }
     const data = (await res.json()) as DocumentUploadResponse;
-    syncSnapshotDossier(caseId, data.dossier_consolidado);
+    syncSnapshotDossier(caseId, {
+      dossier: data.dossier_consolidado,
+      cruce: data.cruce_expediente,
+      addedDoc: data.documento,
+    });
     return data;
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
@@ -1119,7 +1216,11 @@ export async function eliminarDocumentoCaso(
     cruce_expediente: DossierCrossExamination | null;
     dossier_consolidado?: ConsolidatedDossierData | null;
   };
-  syncSnapshotDossier(caseId, data.dossier_consolidado);
+  syncSnapshotDossier(caseId, {
+    dossier: data.dossier_consolidado,
+    cruce: data.cruce_expediente,
+    removedDocId: docId,
+  });
   return data;
 }
 
@@ -1135,7 +1236,9 @@ export async function recalcularCruceCaso(
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error_llm || err.detail || "Error al recalcular el cruce del expediente.");
   }
-  return res.json();
+  const data = (await res.json()) as DossierCrossExamination;
+  syncSnapshotDossier(caseId, { cruce: data });
+  return data;
 }
 
 export async function rediagnosticarConDocumentos(
@@ -1264,11 +1367,17 @@ export async function generarEscritoProcesal(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 120000);
   try {
+    const snapshotDossier = getCaseSnapshot(caseId)?.dossier_consolidado ?? null;
+    const requestPayload =
+      payload.dossier_consolidado_override === undefined ||
+      payload.dossier_consolidado_override === null
+        ? { ...payload, dossier_consolidado_override: snapshotDossier }
+        : payload;
     const res = await fetchWithCaseRehydrate(caseId, () =>
       apiFetch(`${API_BASE}/api/v1/casos/${caseId}/escritos/generar`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(requestPayload),
         signal: controller.signal,
       })
     );

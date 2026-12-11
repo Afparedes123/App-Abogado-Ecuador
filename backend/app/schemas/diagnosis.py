@@ -136,4 +136,6 @@ class RehydrateCaseRequest(BaseModel):
     estrategia: Optional[dict] = None
     refinamientos: Optional[List[dict]] = None
     dossier_consolidado: Optional[dict] = None
+    cruce_expediente: Optional[dict] = None
+    documentos: Optional[List[dict]] = None
     telemetria: Optional[dict] = None

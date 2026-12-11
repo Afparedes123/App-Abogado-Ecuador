@@ -227,8 +227,12 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema:
                 )
             )
         )
+        raw_cedulas_hyphen = re.findall(r"\b(\d{9})-(\d)\b", texto_extraido)
+        raw_cedulas_plain = re.findall(r"\b\d{10}(?:001)?\b", texto_extraido)
         cedulas_ruc = list(
-            dict.fromkeys(re.findall(r"\b\d{10}(?:001)?\b", texto_extraido))
+            dict.fromkeys(
+                [f"{a}{b}" for a, b in raw_cedulas_hyphen] + list(raw_cedulas_plain)
+            )
         )
         montos = list(
             dict.fromkeys(
@@ -252,7 +256,18 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema:
             )
         )
         placas = list(
-            dict.fromkeys(re.findall(r"\b[A-Z]{3}-\d{3,4}\b", texto_extraido))
+            dict.fromkeys(
+                [
+                    p.strip().upper()
+                    for p in re.findall(
+                        r"(?:placa\s*(?:N[°ºo.]*|:)?\s*([A-Z]{2,3}[-\s]?\d{3,4})|\b([A-Z]{3}-\d{3,4})\b)",
+                        texto_extraido,
+                        re.IGNORECASE,
+                    )
+                    for p in p
+                    if p
+                ]
+            )
         )
         noticias = list(
             dict.fromkeys(re.findall(r"\b\d{12,15}\b", texto_extraido))
@@ -260,6 +275,19 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema:
         folios = list(
             dict.fromkeys(
                 re.findall(r"(?:foja|folio)s?\s*(?:N[°ºo.]*)?\s*(\d{1,5})", texto_extraido, re.IGNORECASE)
+            )
+        )
+        direcciones = list(
+            dict.fromkeys(
+                [
+                    d.strip(" .,:;\r\n")
+                    for d in re.findall(
+                        r"(?:Direcci[oó]n(?:\s+domiciliaria)?\s*:|Domicilio\s*:|domiciliad[oa]\s+en|Lugar\s+de\s+citaci[oó]n\s*:)\s*([^\n.;]{8,160})",
+                        texto_extraido,
+                        re.IGNORECASE,
+                    )
+                    if d.strip()
+                ]
             )
         )
 
@@ -292,7 +320,7 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema:
             numeros_juicio_satje=juicios,
             noticias_del_delito=noticias,
             numeros_boleta=boletas,
-            direcciones=[],
+            direcciones=direcciones,
             placas=placas,
             folios=folios,
         )

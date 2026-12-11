@@ -805,17 +805,22 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
                 return dossier_clean
             return _pick(raw_clean, dossier_clean)
 
-        corpus_parts = [instrucciones or "", relato_hechos or ""]
+        own_parts = [instrucciones or "", relato_hechos or ""]
+        all_parts = [instrucciones or "", relato_hechos or ""]
         for d in docs_rows or []:
             txt_doc = d.get("texto_extraido") or ""
             if txt_doc:
-                corpus_parts.append(txt_doc[:12000])
-        raw_corpus = "\n".join(p for p in corpus_parts if p.strip())
+                all_parts.append(txt_doc[:12000])
+                if d.get("origen") == "PROPIO":
+                    own_parts.append(txt_doc[:12000])
+        raw_corpus = "\n".join(p for p in all_parts if p.strip())
+        own_corpus = "\n".join(p for p in own_parts if p.strip())
 
-        def _corpus_match(pattern: str) -> str:
-            if not raw_corpus:
+        def _corpus_match(pattern: str, *, source: Optional[str] = None) -> str:
+            text_src = raw_corpus if source is None else source
+            if not text_src:
                 return ""
-            m = re.search(pattern, raw_corpus, re.IGNORECASE | re.MULTILINE)
+            m = re.search(pattern, text_src, re.IGNORECASE | re.MULTILINE)
             if not m:
                 return ""
             return _clean_non_empty(m.group(1).strip(" .,:;\t\r\n"))
@@ -825,16 +830,28 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
             contra_src.get("cedula_o_ruc"),
             comp_src.get("cedula_o_ruc"),
         )
+        if contra_cc:
+            contra_cc = contra_cc.replace("-", "")
         contra_correo = _pick(contra_src.get("correo_electronico"))
 
         fallback_satje = _corpus_match(r"(?:Juicio|Proceso|Causa|Nro\.?|SATJE)\s*(?:Nro\.?|N[°ºo.]*)?\s*:?\s*(\d{5}-\d{4}-\d{4,6})")
         fallback_unidad = _corpus_match(r"(Unidad\s+Judicial[^\n;.-]{6,180}|Fiscal[ií]a[^\n;.-]{6,180}|Tribunal\s+Distrital[^\n;.-]{6,180})")
         fallback_juez = _corpus_match(r"(?:Atn\.?\s*|Juez(?:/a)?(?:\s+Ponente)?\s*:?\s*)((?:Dr\.|Dra\.|Abg\.|Mgs\.)\s*[A-ZÁÉÍÓÚÑ][^\n;)]{4,70})")
         fallback_cuantia = _corpus_match(r"(?:Cuant[ií]a|pensi[oó]n(?:\s+alimenticia)?\s+(?:mensual\s+)?de)\s*:?\s*((?:USD|\$)\s*\$?\s*\d+(?:[.,]\d{3})*(?:[.,]\d{1,2})?)")
-        fallback_domicilio = _corpus_match(r"domiciliad[oa]\s+en\s+([^\n.;]{8,150})")
-        fallback_abg = _corpus_match(r"\bAbg\.\s+([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ.\s]{5,65})")
-        fallback_mat = _corpus_match(r"Mat(?:r[ií]cula)?\.?\s*(?:Prof(?:esional)?\.?)?\s*(?:Nro\.?|N[°ºo.]*)?\s*:?\s*(\d{2}-\d{4}-\d{1,5})")
-        fallback_casillero = _corpus_match(r"casillero\s+(?:judicial\s+)?(?:electr[oó]nico\s+)?([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\d{3,8})")
+        fallback_domicilio = _corpus_match(
+            r"(?:domiciliad[oa]\s+en\s+|Direcci[oó]n(?:\s+domiciliaria)?\s*:\s*|Domicilio\s*:\s*)([^\n.;]{8,160})"
+        ) or _corpus_match(r"((?:Parroquia|Barrio|Sector)\s+[^\n;]{10,150})")
+        fallback_telefono = _corpus_match(
+            r"(?:Tel[eé]fono|Celular|Telf\.?|M[oó]vil)\s*:?\s*((?:\+?593|09|02|04|07)[\d\s-]{6,14})"
+        ) or _corpus_match(r"\b((?:\+593[-\s]?9\d{8}|09\d{2}[-\s]?\d{3}[-\s]?\d{3}|09\d{8}))\b")
+        fallback_placa = _pick(
+            (verified_entities.get("placas") or [None])[0],
+            _corpus_match(r"(?:placa\s*(?:N[°ºo.]*|:)?\s*|veh[ií]culo[^\n]{0,30}?)([A-Z]{2,3}[-\s]?\d{3,4})"),
+        )
+        # Datos del abogado patrocinador SOLO desde formulario, instrucciones, relato o documentos PROPIOS (jamás del abogado actor en demanda CONTRAPARTE)
+        fallback_abg = _corpus_match(r"\bAbg\.\s+([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ.\s]{5,65})", source=own_corpus)
+        fallback_mat = _corpus_match(r"Mat(?:r[ií]cula)?\.?\s*(?:Prof(?:esional)?\.?)?\s*(?:Nro\.?|N[°ºo.]*)?\s*:?\s*(\d{2}-\d{4}-\d{1,5})", source=own_corpus)
+        fallback_casillero = _corpus_match(r"casillero\s+(?:judicial\s+)?(?:electr[oó]nico\s+)?([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\d{3,8})", source=own_corpus)
 
         comp_cc = _pick(
             _prefer_role_if_stale(
@@ -844,8 +861,11 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
             ),
             (verified_entities.get("cedulas_ruc") or [None])[0],
         )
+        if comp_cc:
+            comp_cc = comp_cc.replace("-", "")
         if not comp_cc and raw_corpus:
-            for cand_cc in re.findall(r"\b\d{10}\b", raw_corpus):
+            all_cc_candidates = [f"{a}{b}" for a, b in re.findall(r"\b(\d{9})-(\d)\b", raw_corpus)] + re.findall(r"\b\d{10}\b", raw_corpus)
+            for cand_cc in all_cc_candidates:
                 if cand_cc != contra_cc:
                     comp_cc = cand_cc
                     break
@@ -932,7 +952,8 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
             "estado_civil": _pick(comp_src.get("estado_civil")),
             "edad_o_fecha_nacimiento": _pick(comp_src.get("edad_o_fecha_nacimiento")),
             "profesion_ocupacion": _pick(comp_src.get("profesion_ocupacion")),
-            "telefono": _pick(comp_src.get("telefono")),
+            "telefono": _pick(comp_src.get("telefono"), fallback_telefono),
+            "placa_vehiculo": fallback_placa,
             "calidad_comparecencia": _pick(comp_src.get("calidad_comparecencia")),
             "correo_contraparte": contra_correo,
             "telefono_contraparte": _pick(contra_src.get("telefono")),
@@ -1025,14 +1046,70 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
                 if any(k in upper for k in ("TESTIGO", "PERICI", "EXHIBICI", "EXCEPCI")):
                     return token
 
-                # Si menciona adjuntar documentos habilitantes/cédula/prueba y YA existen anexos reales cargados, resolverlos con los anexos reales
-                if any(k in upper for k in ("ADJUNTAR", "COPIA DE", "DOCUMENTOS HABILITANTES", "PRUEBA DOCUMENTAL")):
+                mentions_abogado = any(
+                    w in upper
+                    for w in (
+                        "ABOGAD",
+                        "PATROCINADOR",
+                        "FORO DE ABOGAD",
+                        "MATRÍCULA FORENSE",
+                        "MATRICULA FORENSE",
+                        "MATRÍCULA PROFESIONAL",
+                        "MATRICULA PROFESIONAL",
+                        "DEFENSOR",
+                        "DEFENSA TÉCNICA",
+                        "DEFENSA TECNICA",
+                        "CASILLERO",
+                    )
+                )
+
+                # Si menciona documentos probatorios o habilitantes (copia, certificado, matrícula vehicular, sentencia, historia laboral, etc.)
+                # y YA existen anexos reales cargados, resolverlos apuntando al anexo real más cercano del expediente.
+                # NUNCA capturar campos propios del abogado patrocinador (nombre, matrícula profesional/forense, casillero, correo del abogado).
+                _is_vehicle_doc = any(
+                    v in upper for v in ("VEHÍC", "VEHIC", "VOLQUETA", "AUTOMOTOR", "COPIA DE MATRÍCULA", "COPIA DE MATRICULA")
+                )
+                _doc_exhibit_kw = (
+                    "ADJUNTAR",
+                    "COPIA",
+                    "CERTIFICADO",
+                    "SENTENCIA",
+                    "HISTORIA LABORAL",
+                    "MECANIZADO",
+                    "PAPELETA",
+                    "DOCUMENTOS HABILITANTES",
+                    "PRUEBA DOCUMENTAL",
+                    "CONTRATO",
+                    "FACTURA",
+                    "ACTA",
+                    "ESCRITURA",
+                    "COMPROBANTE",
+                    "MATRÍCULA DEL VEH",
+                    "MATRICULA DEL VEH",
+                    "MATRÍCULA VEHIC",
+                    "MATRICULA VEHIC",
+                )
+                if not mentions_abogado and (any(k in upper for k in _doc_exhibit_kw) or _is_vehicle_doc):
                     if has_real_annexes:
+                        tokens_q = [
+                            w
+                            for w in re.findall(r"[A-ZÁÉÍÓÚÑ0-9]{4,}", upper)
+                            if w not in {"COMPLETAR", "COPIA", "CERTIFICADA", "CERTIFICADO", "DEL", "PARA", "CON", "POR", "ACCIONADO", "ACTOR"}
+                        ]
+                        best_annex = annex_list[0].split("—")[0].strip()
+                        best_score = -1
+                        for anx in annex_list:
+                            anx_up = anx.upper()
+                            sc = sum(1 for tok in tokens_q if tok in anx_up)
+                            if sc > best_score:
+                                best_score = sc
+                                best_annex = anx.split("—")[0].strip()
+                        if best_score > 0:
+                            return _record_avoided(token, f"Documento incorporado en el expediente ({best_annex})")
                         summary_annexes = "; ".join(a.split("—")[0].strip() for a in annex_list[:4])
-                        return _record_avoided(token, f"Documentación ya incorporada en el expediente ({summary_annexes})")
+                        return _record_avoided(token, f"Documentación incorporada en el expediente ({summary_annexes})")
                     return token
 
-                mentions_abogado = any(w in upper for w in ("ABOGAD", "PATROCINADOR"))
                 mentions_actor = any(w in upper for w in ("ACTOR", "ACCIONANTE", "DEMANDANTE", "DENUNCIANTE"))
                 mentions_demandado = any(
                     w in upper for w in ("DEMANDAD", "ACCIONAD", "DENUNCIAD", "CONTESTANTE", "IMPUTAD")
@@ -1046,7 +1123,7 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
                     is_contraparte = mentions_demandado or mentions_contraparte_word
 
                 # 1. Campos de identidad (cédula / RUC)
-                if any(w in upper for w in ("CÉDULA", "CEDULA", "RUC")):
+                if any(w in upper for w in ("CÉDULA", "CEDULA", "RUC", "NUI")):
                     val = datos.cedula_ruc_contraparte if is_contraparte else datos.cedula_compareciente
                     return _record_avoided(token, val.strip()) if val.strip() else token
 
@@ -1060,13 +1137,30 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
                         val = datos.correo_compareciente
                     return _record_avoided(token, val.strip()) if val.strip() else token
 
-                # 3. Campos de dirección / citación / domicilio
-                if any(w in upper for w in ("CITACIÓN", "CITACION", "DIRECCIÓN", "DIRECCION", "DOMICILIO")):
+                # 3. Campos de dirección / citación / domicilio / barrio / calles / parroquia
+                if any(
+                    w in upper
+                    for w in (
+                        "CITACIÓN",
+                        "CITACION",
+                        "DIRECCIÓN",
+                        "DIRECCION",
+                        "DOMICILIO",
+                        "BARRIO",
+                        "CALLES",
+                        "CALLE",
+                        "PARROQUIA",
+                        "SECTOR",
+                        "RESIDENCIA",
+                        "UBICACIÓN",
+                        "UBICACION",
+                    )
+                ):
                     val = datos.direccion_citacion_contraparte if is_contraparte else datos.domicilio_compareciente
                     return _record_avoided(token, val.strip()) if val.strip() else token
 
                 # 4. Campos del abogado patrocinador
-                if "MATRÍCULA" in upper or "MATRICULA" in upper:
+                if ("MATRÍCULA" in upper or "MATRICULA" in upper) and not _is_vehicle_doc:
                     return _record_avoided(token, datos.matricula_abogado.strip()) if datos.matricula_abogado.strip() else token
                 if "CASILLERO" in upper:
                     return _record_avoided(token, datos.casillero_judicial.strip()) if datos.casillero_judicial.strip() else token
@@ -1078,7 +1172,7 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
                     val = datos.nombre_contraparte if is_contraparte else datos.nombre_compareciente
                     return _record_avoided(token, val.strip()) if val.strip() else token
 
-                # 6. Generales adicionales, teléfono y representante legal
+                # 6. Generales adicionales, teléfono, placa vehicular y representante legal
                 if "ESTADO CIVIL" in upper:
                     val = extra.get("estado_civil_contraparte", "") if is_contraparte else extra.get("estado_civil", "")
                     if val.strip():
@@ -1090,15 +1184,17 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
                     val = extra.get("profesion_contraparte", "") if is_contraparte else extra.get("profesion_ocupacion", "")
                     if val.strip():
                         return _record_avoided(token, val.strip())
-                if any(w in upper for w in ("TELÉFONO", "TELEFONO", "CELULAR")):
+                if any(w in upper for w in ("TELÉFONO", "TELEFONO", "CELULAR", "MÓVIL", "MOVIL")):
                     val = extra.get("telefono_contraparte", "") if is_contraparte else extra.get("telefono", "")
                     if val.strip():
                         return _record_avoided(token, val.strip())
+                if "PLACA" in upper and extra.get("placa_vehiculo", "").strip():
+                    return _record_avoided(token, extra["placa_vehiculo"].strip())
                 if "REPRESENTANTE LEGAL" in upper and extra.get("representante_legal_contraparte", "").strip():
                     return _record_avoided(token, extra["representante_legal_contraparte"].strip())
 
                 # 7. Datos del proceso / autoridad / fechas / territorio
-                if "SATJE" in upper or "NÚMERO DE PROCESO" in upper or "NUMERO DE PROCESO" in upper or "CAUSA" in upper:
+                if any(w in upper for w in ("SATJE", "NÚMERO DE PROCESO", "NUMERO DE PROCESO", "NÚMERO DE JUICIO", "NUMERO DE JUICIO", "CAUSA")):
                     return _record_avoided(token, datos.numero_proceso_satje.strip()) if datos.numero_proceso_satje.strip() else token
                 if "NDD" in upper or "NOTICIA DEL DELITO" in upper:
                     return _record_avoided(token, datos.numero_ndd.strip()) if datos.numero_ndd.strip() else token
@@ -1690,7 +1786,7 @@ REGLAS OBLIGATORIAS DE TÉCNICA JURÍDICA Y COMPLETITUD:
 4. FUNDAMENTOS DE DERECHO POR JERARQUÍA NORMATIVA (Art. 425 CRE): Organiza claramente por cuerpos legales (Constitución -> Código/Ley Especial Orgánica aplicable -> Código Sustantivo -> Código Procesal -> Jurisprudencia CCE/CNJ verificada reproduciendo entre comillas su `extracto_literal_verificado` y párrafo exacto), aplicando CADA artículo a los hechos concretos del cliente.
 5. ANUNCIO PROBATORIO CON OBJETO, PERTINENCIA, CONDUCENCIA Y UTILIDAD (Arts. 152, 159 y 160 COGEP / Arts. 454-456 COIP): Enumera por categorías (Documental, Pericial/Oficios y Testimonial/Declaración de Parte). En CADA medio probatorio indica expresamente su **Objeto y Pertinencia** explicando qué hecho exacto acredita (ej. fojas, fecha de emisión, falta de aportaciones desde ..., carácter particular del vehículo, gratuidad de examen pericial).
 6. PRETENSIONES CONCRETAS BIFURCADAS (Plan A y Plan B): En `peticiones_concretas` formula solicitudes completas y ejecutables (admisión + pruebas + escenario principal absolutorio/negativo vs. escenario subsidiario mínimo en Derecho + negativa/levantamiento de medidas cautelares improcedentes).
-7. LIMPIEZA ESTRUCTURAL: Prohibido usar la cadena literal 'N/D'. Prohibido crear secciones finales redundantes terminadas en ':' o repetir `PETICIÓN CONCRETA`, `ANEXOS` y `NOTIFICACIONES` dentro de `secciones`.
+7. LIMPIEZA ESTRUCTURAL Y CERO PLACEHOLDERS INNECESARIOS: Prohibido usar la cadena literal 'N/D'. Prohibido crear secciones finales redundantes terminadas en ':' o repetir `PETICIÓN CONCRETA`, `ANEXOS` y `NOTIFICACIONES` dentro de `secciones`. PROHIBIDO encerrar nombres de documentos adjuntos o medios de prueba dentro de `[COMPLETAR: COPIA DE ...]`, `[COMPLETAR: CERTIFICADO ...]`, `[COMPLETAR: MATRÍCULA ...]` o `[COMPLETAR: SENTENCIA ...]`: cita directamente `Anexo X (nombre_archivo)` en texto normal y reserva `[COMPLETAR: ...]` ÚNICAMENTE para credenciales del abogado patrocinador si no constan o testigos cuyos nombres no hayan sido proporcionados.
 
 Devuelve ÚNICAMENTE JSON válido con esta estructura:
 {{

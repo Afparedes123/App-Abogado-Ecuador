@@ -612,3 +612,299 @@ def test_dossier_consolidator_extracts_long_unidad_with_commas_domicilio_and_jue
     assert consolidated.datos_proceso.numero_proceso_satje == "17981-2026-04465"
     assert "300" in (consolidated.datos_proceso.cuantia_estimada or "")
 
+
+def test_mixed_pdf_triggers_ocr_on_scanned_pages():
+    import pymupdf
+    from app.services.document_processor import _extract_pdf_digital_and_images
+
+    # Crear un PDF multipágina mixto:
+    # Página 1 con bastante texto digital (> 400 caracteres para elevar el promedio global > 80)
+    # Página 2 escaneada (imagen incrustada y sin texto seleccionable)
+    doc = pymupdf.open()
+    page1 = doc.new_page()
+    long_text = (
+        "UNIDAD JUDICIAL DE FAMILIA, MUJER, NIÑEZ Y ADOLESCENCIA CON SEDE EN QUITO. "
+        "JUICIO NRO. 17981-2026-04465. ACTOR: DOMENICA ORDOÑEZ. DEMANDADO: JOSE MAYORGA VEGA "
+        "CON CÉDULA 171197546-4. "
+    ) * 4
+    page1.insert_textbox(pymupdf.Rect(40, 40, 550, 750), long_text)
+
+    page2 = doc.new_page()
+    # Incrustar una imagen PNG válida en la página 2 (sin capa de texto)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 200, 100), False)
+    pix.clear_with(245)
+    page2.insert_image(pymupdf.Rect(50, 50, 250, 150), stream=pix.tobytes("png"))
+
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    digital_text, page_count, ocr_images, scanned_pages = _extract_pdf_digital_and_images(pdf_bytes)
+    assert page_count == 2
+    assert "17981-2026-04465" in digital_text
+    assert 2 in scanned_pages
+    assert 1 not in scanned_pages
+    assert len(ocr_images) == 1
+
+
+def test_resolve_and_sanitize_eliminates_barrio_placa_telefono_hyphen_cedula_and_doc_exhibits(
+    monkeypatch,
+):
+    from app.schemas.pleadings import PleadingGenerateRequest
+    from app.services.dossier_consolidator import DossierConsolidator
+
+    monkeypatch.setattr(pg_mod, "get_settings", lambda: _mock_settings(use_live=True))
+
+    async def fake_structured_gemini(*, stage, schema_cls, prompt, max_output_tokens=None, **kwargs):
+        if stage == "capa_9_devils_advocate":
+            return (
+                schema_cls(
+                    vulnerabilidades_y_blindaje=[
+                        {
+                            "ataque_probable_contraparte_o_juez": "Alegación de ingresos por titularidad vehicular.",
+                            "gravedad": "ALTA",
+                            "como_blindarse_desde_ahora": "Acreditar servicio particular y sociedad conyugal indivisa.",
+                        }
+                    ],
+                    elementos_formales_omitidos=[],
+                    clausula_subsanacion_sugerida="",
+                ),
+                "gemini-mock-adv",
+            )
+        return (
+            schema_cls(
+                titulo_documento="CONTESTACIÓN A LA DEMANDA",
+                encabezado_autoridad="SEÑOR/A JUEZ/A DE LA UNIDAD JUDICIAL DE FAMILIA DE QUITUMBE",
+                referencia_causa="JUICIO N.° [COMPLETAR: NÚMERO DE JUICIO SATJE]",
+                compareciente_introduccion=(
+                    "JOSÉ AQUILINO MAYORGA VEGA, con cédula [COMPLETAR: CÉDULA], domicilio en "
+                    "[COMPLETAR: BARRIO, CALLES Y PARROQUIA], correo [COMPLETAR: CORREO ELECTRÓNICO] "
+                    "y teléfono [COMPLETAR: TELÉFONO]."
+                ),
+                secciones=[
+                    PleadingSection(
+                        numero_romano="I",
+                        titulo="SOBRE EL VEHÍCULO Y PRUEBAS",
+                        parrafos=[
+                            "Respecto del vehículo volqueta placa [COMPLETAR: PLACA], pertenece a la extinta sociedad conyugal.",
+                            "Testigos propuestos: [COMPLETAR: NOMBRE DE TESTIGO 1] y [COMPLETAR: NOMBRE DE TESTIGO 2].",
+                        ],
+                        items_numerados=[
+                            "[COMPLETAR: COPIA CERTIFICADA DE CÉDULA DE CIUDADANÍA DE JOSÉ MAYORGA]",
+                            "[COMPLETAR: CERTIFICADO MECANIZADO DE HISTORIA LABORAL DEL IESS]",
+                            "[COMPLETAR: COPIA DE MATRÍCULA DEL VEHÍCULO VOLQUETA]",
+                            "[COMPLETAR: COPIA DE SENTENCIA DE DIVORCIO DE FEBRERO 2023]",
+                        ],
+                    )
+                ],
+                peticiones_concretas=["Aceptar la contestación a la demanda."],
+                anexos=[
+                    "[COMPLETAR: ADJUNTAR COPIA DE CÉDULA Y DOCUMENTOS HABILITANTES / PRUEBA DOCUMENTAL]"
+                ],
+                bloque_notificaciones=(
+                    "Notificaciones al casillero [COMPLETAR: CASILLERO JUDICIAL] y correo "
+                    "[COMPLETAR: CORREO ELECTRÓNICO DEL ABOGADO]."
+                ),
+                firma_compareciente="JOSÉ AQUILINO MAYORGA VEGA",
+                firma_abogado="Abg. [COMPLETAR: NOMBRE DEL ABOGADO] — Mat. [COMPLETAR: MATRÍCULA FORO DE ABOGADOS]",
+            ),
+            "gemini-mock-pleading",
+        )
+
+    monkeypatch.setattr(gemini_mod, "generate_structured_with_gemini", fake_structured_gemini)
+    monkeypatch.setattr(pg_mod, "generate_structured_with_gemini", fake_structured_gemini, raising=False)
+
+    docs_rows = [
+        {
+            "id": "d-1",
+            "nombre_archivo": "demanda_quitumbe.pdf",
+            "origen": "CONTRAPARTE",
+            "categoria_documental": "DEMANDA_RECIBIDA",
+            "nota_abogado": "",
+            "resumen_probatorio": "Demanda de alimentos Nro. 17981-2026-04465 contra José Aquilino Mayorga Vega",
+            "texto_extraido": (
+                "UNIDAD JUDICIAL DE FAMILIA, MUJER, NIÑEZ Y ADOLESCENCIA CON SEDE EN LA PARROQUIA QUITUMBE\n"
+                "Juicio N.° 17981-2026-04465\n"
+                "Actor: DOMÉNICA GISSEL ORDOÑEZ GAONA C.C. 172314101-4\n"
+                "Demandado: JOSÉ AQUILINO MAYORGA VEGA Cédula: 171197546-4, divorciado, "
+                "domiciliado en Parroquia Tumbaco, Barrio Churuloma, calles Gonzalo Pizarro y Las Minas S/N, "
+                "teléfono 0998765432, correo dualmove.22@gmail.com.\n"
+                "Nota contraparte: Abg. Rival de la Actora Matrícula 17-2010-123 correo rival@ejemplo.ec."
+            ),
+            "entidades_extraidas": {
+                "cedulas_ruc": ["1723141014", "1711975464"],
+                "numeros_juicio_satje": ["17981-2026-04465"],
+                "placas": ["PBA-4521"],
+            },
+        },
+        {
+            "id": "d-2",
+            "nombre_archivo": "cedula_jose_mayorga.pdf",
+            "origen": "PROPIO",
+            "categoria_documental": "CEDULA_O_HABILITANTE",
+            "nota_abogado": "",
+            "resumen_probatorio": "Cédula de ciudadanía 171197546-4 de José Aquilino Mayorga Vega",
+            "texto_extraido": "REPUBLICA DEL ECUADOR CÉDULA DE CIUDADANÍA Nro. 171197546-4 JOSÉ AQUILINO MAYORGA VEGA",
+            "entidades_extraidas": {"cedulas_ruc": ["1711975464"]},
+        },
+        {
+            "id": "d-3",
+            "nombre_archivo": "mecanizado_iess_mayorga.pdf",
+            "origen": "PROPIO",
+            "categoria_documental": "PRUEBA_DOCUMENTAL",
+            "nota_abogado": "",
+            "resumen_probatorio": "Certificado mecanizado de historia laboral del IESS sin aportes desde 2018",
+            "texto_extraido": "IESS HISTORIA LABORAL MECANIZADO Cédula 171197546-4 Teléfono 0998765432 dualmove.22@gmail.com",
+            "entidades_extraidas": {"cedulas_ruc": ["1711975464"]},
+        },
+        {
+            "id": "d-4",
+            "nombre_archivo": "matricula_volqueta_pba4521.pdf",
+            "origen": "PROPIO",
+            "categoria_documental": "PRUEBA_DOCUMENTAL",
+            "nota_abogado": "",
+            "resumen_probatorio": "Matrícula vehicular particular de la volqueta placa PBA-4521",
+            "texto_extraido": "ANT MATRÍCULA VEHÍCULO SERVICIO PARTICULAR VOLQUETA PLACA PBA-4521 PROPIETARIO JOSÉ AQUILINO MAYORGA VEGA",
+            "entidades_extraidas": {"placas": ["PBA-4521"]},
+        },
+        {
+            "id": "d-5",
+            "nombre_archivo": "sentencia_divorcio_2023.pdf",
+            "origen": "PROPIO",
+            "categoria_documental": "PRUEBA_DOCUMENTAL",
+            "nota_abogado": "",
+            "resumen_probatorio": "Copia certificada de sentencia de divorcio inscrita en febrero de 2023",
+            "texto_extraido": "ACTA Y SENTENCIA DE DIVORCIO DE JOSÉ AQUILINO MAYORGA VEGA DE 09 DE FEBRERO DE 2023",
+            "entidades_extraidas": {},
+        },
+    ]
+
+    dossier_dict = (
+        DossierConsolidator()
+        ._deterministic_consolidate(
+            materia_id="familia_ninez",
+            regimen_procesal="COGEP",
+            canton="Quito",
+            postura="ACCIONADO",
+            relato_usuario="Contestación demanda de alimentos Nro. 17981-2026-04465 sin abogado asignado aún.",
+            fechas_clave="",
+            docs_data=docs_rows,
+            cruce_expediente=None,
+        )
+        .model_dump()
+    )
+
+    gen = PleadingGenerator()
+    _struct, md, placeholders, _compliance, _model = asyncio.run(
+        gen.generate_pleading(
+            materia_id="familia_ninez",
+            canton="Quito",
+            postura="ACCIONADO",
+            relato_hechos="Contestar demanda de alimentos con presunción de paternidad.",
+            fechas_clave="",
+            problema_juridico="Contestación demanda alimentos",
+            diagnostico={},
+            bundle=VerifiedLegalResearchBundle(materia_id="familia_ninez"),
+            estrategia={},
+            refinamientos=[],
+            docs_rows=docs_rows,
+            cruce_expediente=None,
+            dossier_consolidado=dossier_dict,
+            request=PleadingGenerateRequest(tipo_escrito="CONTESTACION_DEMANDA_COGEP"),
+            telemetry=CaseTelemetry(),
+        )
+    )
+
+    placeholders_text = " | ".join(placeholders).upper()
+    for forbidden in (
+        "NÚMERO DE JUICIO SATJE",
+        "CÉDULA",
+        "BARRIO, CALLES Y PARROQUIA",
+        "CORREO ELECTRÓNICO]",
+        "TELÉFONO",
+        "PLACA",
+        "COPIA CERTIFICADA DE CÉDULA",
+        "CERTIFICADO MECANIZADO DE HISTORIA LABORAL",
+        "COPIA DE MATRÍCULA",
+        "COPIA DE SENTENCIA",
+        "ADJUNTAR COPIA DE CÉDULA",
+    ):
+        assert forbidden not in placeholders_text, f"Se quedó placeholder indebido: {forbidden} en {placeholders}"
+
+    # Valores reales extraídos sí constan en el documento final
+    assert "1711975464" in md
+    assert "17981-2026-04465" in md
+    assert "Tumbaco" in md
+    assert "dualmove.22@gmail.com" in md
+    assert "0998765432" in md
+    assert "PBA-4521" in md
+    # El abogado rival nunca contamina la defensa propia
+    assert "rival@ejemplo.ec" not in md
+    assert "17-2010-123" not in md
+
+    # ÚNICAMENTE deben quedar pendientes la info del abogado patrocinador y los testigos
+    expected_pending = {
+        "[COMPLETAR: NOMBRE DE TESTIGO 1]",
+        "[COMPLETAR: NOMBRE DE TESTIGO 2]",
+        "[COMPLETAR: CASILLERO JUDICIAL]",
+        "[COMPLETAR: CORREO ELECTRÓNICO DEL ABOGADO]",
+        "[COMPLETAR: NOMBRE DEL ABOGADO]",
+        "[COMPLETAR: MATRÍCULA FORO DE ABOGADOS]",
+    }
+    assert set(placeholders) == expected_pending
+
+
+def test_rehydrate_restores_uploaded_documents_and_dossier(monkeypatch):
+    import uuid
+    monkeypatch.setattr(pg_mod, "get_settings", lambda: _mock_settings(use_live=False))
+
+    case_id = f"rehid_test_docs_{uuid.uuid4().hex[:8]}"
+    rehyd_payload = {
+        "case_id": case_id,
+        "materia_id": "familia_ninez",
+        "canton": "Quito",
+        "relato_original": "Contestación de demanda de alimentos en Quitumbe.",
+        "fechas_clave": "10/08/2017 compra vehículo",
+        "documentos_disponibles": "Cédula, Demanda, IESS",
+        "problema_juridico_actual": "Fijación de alimentos conforme capacidad real",
+        "postura": "ACCIONADO",
+        "dossier_consolidado": _sample_dossier_override(),
+        "cruce_expediente": {"hechos_admitidos_o_no_controvertidos": ["Matrimonio disuelto en 2023"]},
+        "documentos": [
+            {
+                "id": f"doc_restore_{uuid.uuid4().hex[:8]}",
+                "nombre_archivo": "Ce_dula_Jose_Mayorga.pdf",
+                "tipo_mime": "application/pdf",
+                "origen": "PROPIO",
+                "categoria_documental": "CEDULA_O_HABILITANTE",
+                "nota_abogado": "Cédula del compareciente",
+                "metodo_extraccion": "hibrido_digital_ocr",
+                "texto_extraido": "JOSÉ AQUILINO MAYORGA VEGA C.C. 171197546-4 TELÉFONO 0997654321",
+                "entidades_extraidas": {"cedulas_ruc": ["1711975464"]},
+                "resumen_probatorio": "Identidad del compareciente",
+                "hechos_verificables": ["Cédula 1711975464"],
+                "citas_literales_relevantes": [],
+            }
+        ],
+    }
+
+    r_rehyd = client.post("/api/v1/casos/rehidratar", json=rehyd_payload)
+    assert r_rehyd.status_code == 200
+    rehyd_data = r_rehyd.json()
+    assert rehyd_data["restored_docs"] >= 1
+
+    r_docs = client.get(f"/api/v1/casos/{case_id}/documentos")
+    assert r_docs.status_code == 200
+    docs_json = r_docs.json()
+    assert docs_json["total_documentos"] >= 1
+    assert any(d["nombre_archivo"] == "Ce_dula_Jose_Mayorga.pdf" for d in docs_json["documentos"])
+
+    r_gen = client.post(
+        f"/api/v1/casos/{case_id}/escritos/generar",
+        json={"tipo_escrito": "CONTESTACION_DEMANDA_COGEP"},
+    )
+    assert r_gen.status_code == 200
+    md = r_gen.json()["contenido_markdown"]
+    assert "1711975464" in md
+    assert "Ce_dula_Jose_Mayorga.pdf" in md
+
+
