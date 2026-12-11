@@ -339,11 +339,14 @@ INSTRUCCIONES:
                 text,
             )
             direccion = _first_match(
-                [r"(?:Direcci[oó]n(?:\s+domiciliaria)?|Domicilio)\s*:?\s*([^\n;]{5,120})"],
+                [
+                    r"(?:Direcci[oó]n(?:\s+domiciliaria)?|Domicilio)\s*:\s*([^\n;]{5,150})",
+                    r"domiciliad[oa]\s+en\s+([^\n.;]{8,150})",
+                ],
                 text,
             )
             citacion = _first_match(
-                [r"(?:Lugar\s+de\s+citaci[oó]n|Direcci[oó]n\s+de\s+citaci[oó]n|Citar(?:se)?\s+en|Notificar(?:se)?\s+en)\s*:?\s*([^\n;]{5,140})"],
+                [r"(?:Lugar\s+de\s+citaci[oó]n|Direcci[oó]n\s+de\s+citaci[oó]n|Citar(?:se)?\s+en|Notificar(?:se)?\s+en)\s*:?\s*([^\n;]{5,150})"],
                 text,
             )
             repre = _first_match(
@@ -412,7 +415,7 @@ INSTRUCCIONES:
 
             # Datos del proceso
             satje = (ent.get("numeros_juicio_satje") or [None])[0] or _first_match(
-                [r"(?:Juicio|Proceso|Causa)\s*(?:SATJE|N[°ºo.]*)?\s*:?\s*(\d{5}-\d{4}-\d{4,6})"], text
+                [r"(?:Juicio|Proceso|Causa)\s*(?:SATJE|Nro\.?|N[°ºo.]*)?\s*:?\s*(\d{5}-\d{4}-\d{4,6})"], text
             )
             ndd = (ent.get("noticias_del_delito") or [None])[0] or _first_match(
                 [r"(?:NDD|Noticia\s+del\s+Delito)\s*(?:N[°ºo.]*)?\s*:?\s*(\d{10,16})"], text
@@ -421,11 +424,17 @@ INSTRUCCIONES:
                 [r"(?:Boleta|Citaci[oó]n|Resoluci[oó]n|Acta)\s*(?:N[°ºo.]*|#)\s*([A-Z0-9-]{4,24})"], text
             )
             unidad = _first_match(
-                [r"(Unidad\s+Judicial[^\n,;]{4,90}|Fiscal[ií]a[^\n,;]{4,90}|Juzgado[^\n,;]{4,90})"], text
+                [r"(Unidad\s+Judicial[^\n;.-]{6,180}|Fiscal[ií]a[^\n;.-]{6,180}|Tribunal\s+Distrital[^\n;.-]{6,180}|Juzgado[^\n;.-]{6,180})"],
+                text,
             )
-            juez = _first_match([r"(?:Juez(?:/a)?|Fiscal)\s*:?\s*([A-ZÁÉÍÓÚÑ][^\n,;]{4,70})"], text)
+            juez = _first_match(
+                [
+                    r"(?:Juez(?:/a)?(?:\s+Ponente)?|Fiscal|Atn\.?)\s*:?\s*((?:Dr\.|Dra\.|Abg\.|Mgs\.)?\s*[A-ZÁÉÍÓÚÑ][^\n;)]{4,70})",
+                ],
+                text,
+            )
             cuantia = _first_match(
-                [r"(?:Cuant[ií]a|Monto\s+total|Total)\s*:?\s*((?:USD|\$)\s*\d+(?:[.,]\d{3})*(?:[.,]\d{1,2})?)"], text
+                [r"(?:Cuant[ií]a|Monto\s+total|Pensi[oó]n(?:\s+mensual)?|Total)\s*:?\s*((?:USD|\$)\s*\$?\s*\d+(?:[.,]\d{3})*(?:[.,]\d{1,2})?)"], text
             ) or ((ent.get("montos") or [None])[0])
             prov = _first_match([r"Provincia\s*(?:de)?\s*:?\s*([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ\s]{2,30})"], text)
             cant_doc = _first_match([r"Cant[oó]n\s*:?\s*([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ\s]{2,30})"], text)

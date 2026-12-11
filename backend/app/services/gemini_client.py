@@ -142,6 +142,7 @@ async def generate_structured_with_gemini(
     temperature: float = 0.15,
     use_flash_semaphore: bool = False,
     timeout_seconds: Optional[float] = None,
+    max_output_tokens: Optional[int] = None,
 ) -> Tuple[T, str]:
     """Invoca Gemini (v1beta) con backoff exponencial (máx. 3 intentos), rotación de modelos y cero fallback silencioso."""
     settings = get_settings()
@@ -176,6 +177,7 @@ async def generate_structured_with_gemini(
                         system_instruction=system_instruction,
                         temperature=temperature,
                         response_mime_type="application/json",
+                        **({"max_output_tokens": max_output_tokens} if max_output_tokens else {}),
                         **({"response_json_schema": json_schema} if use_strict_schema else {}),
                     )
 

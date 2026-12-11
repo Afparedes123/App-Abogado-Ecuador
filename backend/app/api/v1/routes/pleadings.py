@@ -168,8 +168,11 @@ async def generar_escrito(
                 "nombre_archivo": d.nombre_archivo,
                 "origen": d.origen,
                 "categoria_documental": d.categoria_documental,
+                "nota_abogado": d.nota_abogado or "",
+                "texto_extraido": d.texto_extraido or "",
                 "resumen_probatorio": d.resumen_probatorio,
                 "entidades_extraidas": ent,
+                "auditoria_adversaria": json.loads(d.auditoria_adversaria_json or "{}"),
             }
         )
         docs_for_consolidate.append(
@@ -398,6 +401,8 @@ async def modificar_escrito_por_instruccion(
             "nombre_archivo": d.nombre_archivo,
             "origen": d.origen,
             "categoria_documental": d.categoria_documental,
+            "nota_abogado": d.nota_abogado or "",
+            "texto_extraido": d.texto_extraido or "",
             "resumen_probatorio": d.resumen_probatorio,
             "entidades_extraidas": {
                 k: v
@@ -423,6 +428,7 @@ async def modificar_escrito_por_instruccion(
                     canton=caso.canton,
                     postura=caso.postura or ("ACCIONADO" if "CONTESTACION" in row.tipo_escrito or "IMPUGNACION" in row.tipo_escrito else "ACCIONANTE"),
                     fechas_clave=caso.fechas_clave,
+                    relato_hechos=caso.relato_original or "",
                     bundle=bundle,
                     docs_rows=docs_rows,
                     dossier_consolidado=dossier_consolidado,

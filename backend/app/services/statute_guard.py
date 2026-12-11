@@ -304,7 +304,97 @@ STATUTE_CANONICAL_ANCHORS: Tuple[StatuteAnchor, ...] = (
         contenido_esencial="Regula los efectos procesales en audiencia según si la excepción previa es subsanable o insubsanable.",
         trampa_frecuente="No confundir con defensas penales ni usar en procesos COIP.",
         keywords=("154", "excepcion previa", "subsanable", "archivo"),
-        matters=("civil_inquilinato", "laboral", "administrativo"),
+        matters=("civil_inquilinato", "civil_sucesiones", "laboral", "administrativo"),
+    ),
+    StatuteAnchor(
+        key="COGEP_152_159_160",
+        codigo="COGEP",
+        slug_biblioteca="cogep",
+        articulo="Arts. 152, 159, 160, 162 y 164",
+        titulo="Anuncio Probatorio en Contestación, Oportunidad, Admisibilidad y Sana Crítica",
+        contenido_esencial=(
+            "La contestación debe anunciar todos los medios probatorios de descargo especificando objeto, "
+            "pertinencia, conducencia y utilidad (Arts. 152, 159 y 160 COGEP); la carga de probar los hechos "
+            "alegados recae sobre quien los afirma (Art. 162) y la prueba se valora en conjunto bajo la sana crítica (Art. 164)."
+        ),
+        trampa_frecuente="No anunciar prueba genérica sin precisar objeto y pertinencia; la falta de anuncio precluye la prueba en audiencia.",
+        keywords=("152", "159", "160", "162", "164", "prueba", "pertinencia", "conducencia", "utilidad", "sana critica", "contestacion"),
+        matters=("familia_ninez", "civil_inquilinato", "civil_sucesiones", "laboral", "administrativo", "mercantil_inquilinato", "all"),
+    ),
+    StatuteAnchor(
+        key="COGEP_294_SANEAMIENTO",
+        codigo="COGEP",
+        slug_biblioteca="cogep",
+        articulo="Art. 294",
+        titulo="Saneamiento Procesal en Audiencia Preliminar / Única",
+        contenido_esencial=(
+            "En la fase inicial de la audiencia (o primera fase de audiencia única, Art. 333.4 COGEP), la o el juzgador "
+            "resolverá sobre excepciones previas, validez del proceso y saneamiento de errores formales o de digitación (ej. acta de sorteo)."
+        ),
+        trampa_frecuente="Los errores materiales de digitación o acta de sorteo se corrigen en saneamiento sin nulidad cuando no causan indefensión.",
+        keywords=("294", "saneamiento", "acta de sorteo", "error de digitacion", "audiencia unica", "audiencia preliminar"),
+        matters=("familia_ninez", "civil_inquilinato", "civil_sucesiones", "laboral", "administrativo", "mercantil_inquilinato"),
+    ),
+    StatuteAnchor(
+        key="CONA_INN_9_10",
+        codigo="CONA",
+        slug_biblioteca="cona",
+        articulo="Arts. Innumerados 9 y 10 (R.O.S. 643)",
+        titulo="Alimentos con Presunción de Paternidad y Gratuidad de Examen ADN",
+        contenido_esencial=(
+            "El Art. Innumerado 9 regula la demanda de alimentos con presunción de paternidad/maternidad y examen "
+            "comparativo de ADN (fijación definitiva supeditada al vínculo filial). El Art. Innumerado 10 dispone "
+            "que el examen de ADN se practicará de forma GRATUITA en laboratorios o entidades públicas acreditadas "
+            "cuando el obligado carezca de recursos económicos o justifique insuficiencia económica."
+        ),
+        trampa_frecuente="Nunca afirmar que el demandado debe costear obligatoriamente ADN privado si acredita falta de ingresos; corresponde invocar gratuidad Art. Innumerado 10 CONA.",
+        keywords=("adn", "paternidad", "filiacion", "filiación", "presuncion", "presunción", "gratuidad", "gratuito", "alimentos", "innumerado 9", "innumerado 10"),
+        matters=("familia_ninez",),
+    ),
+    StatuteAnchor(
+        key="CONA_INN_15_43",
+        codigo="CONA",
+        slug_biblioteca="cona",
+        articulo="Arts. Innumerados 15 y 43 (R.O.S. 643)",
+        titulo="Parámetros y Tabla de Pensiones Alimenticias Mínimas (SBU / Nivel 1)",
+        contenido_esencial=(
+            "El juzgador debe aplicar la Tabla de Pensiones Alimenticias Mínimas ponderando los ingresos reales "
+            "efectivamente acreditados del obligado; cuando no conste relación de dependencia ni ingresos superiores "
+            "(trabajo informal/eventual), el cálculo corresponde estrictamente al Nivel 1 sobre la base de 1 Salario Básico Unificado (SBU)."
+        ),
+        trampa_frecuente="Exigir prueba objetiva de ingresos antes de fijar montos superiores al Nivel 1 SBU; el IESS/SRI en cero desvirtúa suposiciones sin respaldo.",
+        keywords=("alimentos", "tabla", "pension", "pensión", "sbu", "salario basico", "informal", "iess", "sri", "innumerado 15", "innumerado 43"),
+        matters=("familia_ninez",),
+    ),
+    StatuteAnchor(
+        key="CC_139_157_189",
+        codigo="Código Civil",
+        slug_biblioteca="codigo_civil",
+        articulo="Arts. 139, 157 y 189 y ss.",
+        titulo="Sociedad Conyugal, Bienes Gananciales y Comunidad Indivisa Post-Divorcio",
+        contenido_esencial=(
+            "Los bienes adquiridos a título oneroso durante la vigencia del matrimonio integran el haber de la sociedad "
+            "conyugal (Art. 157 CC); disuelta la sociedad por divorcio y mientras no se practique su liquidación, "
+            "surge una comunidad indivisa de gananciales, por lo que la mera titularidad registral no equivale a dominio exclusivo ni renta personal."
+        ),
+        trampa_frecuente="En juicios de alimentos o ejecutivos, un bien adquirido dentro de un matrimonio anterior disuelto no constituye renta líquida disponible del demandado si pende de liquidación conyugal o lo posee el ex cónyuge.",
+        keywords=("sociedad conyugal", "divorcio", "matrimonio", "ganancial", "liquidacion", "vehiculo", "volqueta", "terreno", "inmueble", "bienes"),
+        matters=("familia_ninez", "civil_inquilinato", "civil_sucesiones", "mercantil_inquilinato"),
+    ),
+    StatuteAnchor(
+        key="LOTTTSV_51_57_72",
+        codigo="LOTTTSV",
+        slug_biblioteca="lotttsv",
+        articulo="Arts. 51, 57 y 72",
+        titulo="Clasificación del Transporte Terrestre: Particular vs. Comercial",
+        contenido_esencial=(
+            "Distingue entre servicio de transporte particular (uso propio sin remuneración) y transporte comercial "
+            "(Art. 57 LOTTTSV), el cual requiere obligatoriamente constitución en cooperativa o compañía y permiso "
+            "de operación habilitante (Art. 72). Un vehículo matriculado como particular está legalmente impedido de operar comercialmente."
+        ),
+        trampa_frecuente="Un automotor particular (incluso pesado/volqueta) sin cooperativa ni permiso de operación no puede presumirse generador de ingresos comerciales remunerados.",
+        keywords=("particular", "comercial", "volqueta", "vehiculo", "vehículo", "matricula", "matrícula", "permiso de operacion", "cooperativa", "transporte", "ant"),
+        matters=("transito", "familia_ninez", "civil_inquilinato", "mercantil_inquilinato"),
     ),
     StatuteAnchor(
         key="COGEP_289",
@@ -610,10 +700,24 @@ def get_relevant_statute_anchors(
                 "mediación",
                 "cautelar",
                 "preventiva",
-                "alimentos",
             )
         ) and anchor.key in {"COGEP_332", "CONA_INN_25", "LAM_47", "COGEP_124", "COGEP_131", "COGEP_133", "COGEP_363", "CRE_66_14"}:
             score += 9
+
+        # Empuje específico para contestación de alimentos / presunción paternidad / ADN / SBU / bienes gananciales
+        if any(
+            term in q_low
+            for term in ("alimentos", "paternidad", "adn", "sbu", "tabla", "contestacion", "contestación")
+        ) and anchor.key in {
+            "COGEP_332",
+            "COGEP_333",
+            "COGEP_151",
+            "COGEP_152_159_160",
+            "COGEP_294_SANEAMIENTO",
+            "CONA_INN_9_10",
+            "CONA_INN_15_43",
+        }:
+            score += 8
 
         if score > 2:
             scored.append((score, anchor))
@@ -646,7 +750,7 @@ def format_statute_anchors_for_prompt(
     query_or_context: str,
     matter_id: str = "",
     *,
-    max_anchors: int = 8,
+    max_anchors: int = 12,
 ) -> str:
     anchors = get_relevant_statute_anchors(query_or_context, matter_id, max_anchors=max_anchors)
     if not anchors:

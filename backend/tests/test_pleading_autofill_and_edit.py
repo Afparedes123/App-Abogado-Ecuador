@@ -413,3 +413,202 @@ def test_modify_pleading_live_llm_mocked_respects_statute_guard(monkeypatch):
     # StatuteGuard debe corregir/sanear la falsa atribución de procedimiento ordinario al Art. 332 COGEP
     assert "procedimiento sumario" in md.lower()
     assert report["cumple_ecuador_exclusivo"] is True
+
+
+def test_call_gemini_pleading_passes_full_doc_excerpts_statute_anchors_max_tokens_and_sanitizes_nd(monkeypatch):
+    monkeypatch.setattr(pg_mod, "get_settings", lambda: _mock_settings(use_live=True))
+
+    captured_prompts: dict = {}
+
+    async def _fake_generate_structured_with_gemini(*, stage, schema_cls, prompt, max_output_tokens=None, **kwargs):
+        captured_prompts[stage] = {
+            "prompt": prompt,
+            "max_output_tokens": max_output_tokens,
+        }
+        if stage == "capa_9_devils_advocate":
+            return (
+                schema_cls(
+                    vulnerabilidades_y_blindaje=[
+                        {
+                            "ataque_probable_contraparte_o_juez": "Presunción de ingresos por titularidad vehicular sin aclarar gananciales.",
+                            "gravedad": "ALTA",
+                            "como_blindarse_desde_ahora": "Acreditar matrimonio, divorcio, posesión ex cónyuge y servicio PARTICULAR.",
+                        }
+                    ],
+                    elementos_formales_omitidos=["Falta precisar término de contestación Art. 333.3 COGEP."],
+                    clausula_subsanacion_sugerida="Se deja constancia de comparecencia dentro del término de 10 días del Art. 333 num. 3 COGEP.",
+                ),
+                "gemini-mock-adv",
+            )
+        return (
+            schema_cls(
+                titulo_documento="CONTESTACIÓN A LA DEMANDA DE ALIMENTOS CON PRESUNCIÓN DE PATERNIDAD",
+                encabezado_autoridad="SEÑOR JUEZ DE LA UNIDAD JUDICIAL DE FAMILIA QUITUMBE (Atn. Dr. Pepe Alonso Granda Herrera)",
+                referencia_causa="JUICIO Nro. 17981-2026-04465",
+                compareciente_introduccion=(
+                    "JOSÉ AQUILINO MAYORGA VEGA, con cédula de ciudadanía N/D, dentro del juicio N.° [COMPLETAR: NÚMERO DE PROCESO SATJE]."
+                ),
+                secciones=[
+                    PleadingSection(
+                        numero_romano="I",
+                        titulo="COMPARECENCIA Y GENERALES DE LEY DEL DEMANDADO (ART. 151 COGEP)",
+                        parrafos=["Comparece con cédula de ciudadanía N/D y correo electrónico [COMPLETAR: CORREO ELECTRÓNICO DEL ACCIONADO]."],
+                        items_numerados=[],
+                    ),
+                    PleadingSection(
+                        numero_romano="VIII",
+                        titulo="PRETENSIÓN DE LA CONTESTACIÓN, NOTIFICACIONES Y FIRMAS",
+                        parrafos=["Por lo expuesto, solicito a su autoridad disponer lo siguiente:"],
+                        items_numerados=[],
+                    ),
+                ],
+                peticiones_concretas=[
+                    "Ordenar el examen de ADN de manera gratuita ante el MSP (Art. Innumerado 10 CONA).",
+                    "De resultar positiva la paternidad, fijar pensión acorde al Nivel 1 sobre 1 SBU.",
+                ],
+                anexos=["ANEXO 1: historia_iess.pdf [PROPIO | Documental]"],
+                bloque_notificaciones="Notificaciones en dualmove.22@gmail.com.",
+                firma_compareciente="JOSÉ AQUILINO MAYORGA VEGA",
+                firma_abogado="Abg. Andersson F. Paredes Ch.",
+            ),
+            "gemini-mock-pleading",
+        )
+
+    monkeypatch.setattr(gemini_mod, "generate_structured_with_gemini", _fake_generate_structured_with_gemini)
+    monkeypatch.setattr(pg_mod, "generate_structured_with_gemini", _fake_generate_structured_with_gemini, raising=False)
+
+    from app.schemas.pleadings import PleadingGenerateRequest
+
+    docs_rows = [
+        {
+            "id": "doc-1",
+            "nombre_archivo": "demanda_alimentos.pdf",
+            "origen": "CONTRAPARTE",
+            "categoria_documental": "DEMANDA_INICIAL",
+            "nota_abogado": "Revisar error del acta de sorteo vs cédula",
+            "resumen_probatorio": "Demanda por $300 con error en acta de sorteo",
+            "texto_extraido": (
+                "UNIDAD JUDICIAL DE FAMILIA, MUJER, NIÑEZ Y ADOLESCENCIA CON SEDE EN LA PARROQUIA QUITUMBE "
+                "DEL DISTRITO METROPOLITANO DE QUITO. Atn. Dr. Pepe Alonso Granda Herrera. Juicio Nro. 17981-2026-04465. "
+                "Acta de sorteo consta Erika Gissela Ordoñez Gaona cuando la actora es Doménica Gissel Ordoñez Gaona CC 1723141014. "
+                "Menores: Santiago José Ordoñez Gaona (nacido el 2 de mayo de 2019, 7 años) y Erika Abygail Ordoñez Gaona "
+                "(nacida el 14 de julio de 2022, 4 años). Pretende pensión alimenticia de USD $300,00 mensuales."
+            ),
+            "entidades_extraidas": {},
+        },
+        {
+            "id": "doc-2",
+            "nombre_archivo": "historia_laboral_iess_y_volqueta.pdf",
+            "origen": "PROPIO",
+            "categoria_documental": "PRUEBA_DOCUMENTAL",
+            "nota_abogado": "Matrícula PARTICULAR y sociedad conyugal indivisa",
+            "resumen_probatorio": "IESS sin aportaciones desde dic 2018 y matrícula particular de volqueta",
+            "texto_extraido": (
+                "Historia Laboral del IESS emitida el 23 de noviembre de 2026 (6 fojas): sin aportaciones desde diciembre de 2018. "
+                "Matrimonio celebrado el 22 de octubre de 1996 y divorcio el 09 de febrero de 2023. "
+                "Volqueta adquirida el 10 de agosto de 2017 de servicio PARTICULAR sin permiso de operación comercial. "
+                "Domiciliado en la ciudad de Quito, parroquia Tumbaco, barrio Churuloma, calles Gonzalo Pizarro y Las Minas S/N. "
+                "Correo dualmove.22@gmail.com. Abg. Andersson F. Paredes Ch. Mat. Prof. 04-2018-13."
+            ),
+            "entidades_extraidas": {},
+        },
+    ]
+
+    gen = PleadingGenerator()
+    struct, md, placeholders, compliance, model_used = asyncio.run(
+        gen.generate_pleading(
+            materia_id="familia_ninez",
+            canton="Quito",
+            postura="ACCIONADO",
+            relato_hechos=(
+                "Demanda de alimentos con presunción de paternidad contra José Aquilino Mayorga Vega C.C. 1711975464; "
+                "solicito examen de ADN gratuito y oposición a USD $300 porque la volqueta es bien ganancial particular."
+            ),
+            fechas_clave="09/02/2023 divorcio; 10/08/2017 compra vehículo",
+            problema_juridico="¿Cómo contestar demanda de alimentos con presunción de paternidad y probar capacidad real?",
+            diagnostico={},
+            bundle=VerifiedLegalResearchBundle(materia_id="familia_ninez"),
+            estrategia={},
+            refinamientos=[],
+            docs_rows=docs_rows,
+            cruce_expediente=None,
+            dossier_consolidado={
+                "datos_accionante_o_actor": {"nombres_completos": "DOMÉNICA GISSEL ORDOÑEZ GAONA", "cedula_o_ruc": "1723141014"},
+                "datos_accionado_o_demandado": {"nombres_completos": "JOSÉ AQUILINO MAYORGA VEGA", "cedula_o_ruc": "1711975464"},
+                "datos_proceso": {"numero_proceso_satje": "17981-2026-04465"},
+            },
+            request=PleadingGenerateRequest(tipo_escrito="CONTESTACION_DEMANDA_COGEP"),
+            telemetry=CaseTelemetry(),
+        )
+    )
+
+    assert model_used == "gemini-mock-pleading"
+    live_call = captured_prompts["capa_9_escrito_procesal"]
+    sent_prompt = live_call["prompt"]
+
+    # 1) Se enviaron íntegramente los extractos literales de los documentos PDF y no se truncaron los detalles clave
+    assert "Santiago José Ordoñez Gaona" in sent_prompt
+    assert "Erika Abygail Ordoñez Gaona" in sent_prompt
+    assert "Pepe Alonso Granda Herrera" in sent_prompt
+    assert "Erika Gissela Ordoñez Gaona" in sent_prompt
+    assert "23 de noviembre de 2026 (6 fojas)" in sent_prompt
+    assert "servicio PARTICULAR" in sent_prompt
+    assert live_call["max_output_tokens"] == 16384
+    assert "C.C. N/D" not in sent_prompt
+
+    # 2) Se inyectaron anclas legales específicas (CONA ADN gratuidad, Tabla SBU, Sociedad Conyugal CC, Transporte Particular LOTTTSV, Saneamiento)
+    assert "Innumerados 9 y 10" in sent_prompt
+    assert "Innumerados 15 y 43" in sent_prompt
+    assert "Arts. 139, 157 y 189" in sent_prompt
+    assert "Arts. 51, 57 y 72" in sent_prompt
+    assert "Art. 294" in sent_prompt
+
+    # 3) Post-procesamiento eliminó "N/D", resolvió placeholders con datos reales extraídos y limpió sección vacía terminada en ':'
+    assert "N/D" not in md
+    assert "1711975464" in md
+    assert "17981-2026-04465" in md
+    assert "dualmove.22@gmail.com" in md
+    assert "PRETENSIÓN DE LA CONTESTACIÓN" not in md
+    assert "SUBSANACIÓN DE REQUISITOS FORMALES DE ADMISIBILIDAD" not in md
+    assert "Art. 333" in md
+    assert compliance["cumple_ecuador_exclusivo"] is True
+
+
+def test_dossier_consolidator_extracts_long_unidad_with_commas_domicilio_and_juez():
+    from app.services.dossier_consolidator import DossierConsolidator
+
+    dc = DossierConsolidator()
+    consolidated = dc._deterministic_consolidate(
+        materia_id="familia_ninez",
+        regimen_procesal="COGEP",
+        canton="Quito",
+        postura="ACCIONADO",
+        relato_usuario="Contestación demanda alimentos",
+        fechas_clave="",
+        docs_data=[
+            {
+                "nombre_archivo": "demanda.pdf",
+                "origen": "CONTRAPARTE",
+                "categoria_documental": "DEMANDA_INICIAL",
+                "resumen_probatorio": "Demanda alimentos",
+                "texto_extraido": (
+                    "UNIDAD JUDICIAL DE FAMILIA, MUJER, NIÑEZ Y ADOLESCENCIA CON SEDE EN LA PARROQUIA QUITUMBE "
+                    "DEL DISTRITO METROPOLITANO DE QUITO\n"
+                    "(Atn. Dr. Pepe Alonso Granda Herrera)\n"
+                    "Juicio Nro. 17981-2026-04465\n"
+                    "Demandado: JOSÉ AQUILINO MAYORGA VEGA Cédula: 1711975464, domiciliado en la ciudad de Quito, "
+                    "parroquia Tumbaco, barrio Churuloma, calles Gonzalo Pizarro y Las Minas S/N, correo dualmove.22@gmail.com.\n"
+                    "Cuantía: USD $300,00"
+                ),
+                "entidades_extraidas": {"cedulas_ruc": ["1711975464"], "numeros_juicio_satje": ["17981-2026-04465"]},
+            }
+        ],
+        cruce_expediente=None,
+    )
+
+    assert "PARROQUIA QUITUMBE" in (consolidated.datos_proceso.unidad_judicial_o_fiscalia or "").upper()
+    assert "Pepe Alonso Granda Herrera" in (consolidated.datos_proceso.juez_o_fiscal or "")
+    assert "Tumbaco" in (consolidated.datos_accionado_o_demandado.direccion_domicilio or "")
+    assert consolidated.datos_proceso.numero_proceso_satje == "17981-2026-04465"
+    assert "300" in (consolidated.datos_proceso.cuantia_estimada or "")
+

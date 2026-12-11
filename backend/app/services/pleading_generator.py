@@ -21,6 +21,10 @@ from app.schemas.pleadings import (
     PleadingSection,
 )
 from app.schemas.strategy import VerifiedLegalResearchBundle, VulnerabilidadYBlindaje
+from app.services.document_processor import (
+    HEAVY_DOC_CHUNK_THRESHOLD,
+    build_preservative_legal_digest,
+)
 from app.services.gemini_client import generate_structured_with_gemini
 from app.services.statute_guard import (
     format_statute_anchors_for_prompt,
@@ -35,6 +39,41 @@ from app.services.strategy_engine import (
 
 
 PLACEHOLDER_REGEX = re.compile(r"\[COMPLETAR:[^\]]+\]")
+_MISSING_SENTINEL_RE = re.compile(r"^(?:n/?d|s/?n|n/?a|no\s+consta|desconocid[oa]|por\s+precisar)$", re.IGNORECASE)
+
+
+def _clean_non_empty(val: Optional[str]) -> str:
+    txt = (val or "").strip()
+    if not txt or _MISSING_SENTINEL_RE.match(txt):
+        return ""
+    return txt
+
+
+def _build_expediente_document_excerpts(docs_rows: List[dict], *, total_budget: int = 34000) -> str:
+    if not docs_rows:
+        return "Sin documentos adjuntos en la Bóveda Documental."
+    per_doc_budget = max(2200, min(9000, total_budget // max(1, len(docs_rows))))
+    blocks: List[str] = []
+    for idx, d in enumerate(docs_rows, start=1):
+        raw_txt = (d.get("texto_extraido") or "").strip()
+        digest = (
+            build_preservative_legal_digest(
+                raw_txt,
+                threshold=min(HEAVY_DOC_CHUNK_THRESHOLD, per_doc_budget),
+                budget=per_doc_budget,
+            )
+            if raw_txt
+            else "(Sin texto plano extraído)"
+        )
+        blocks.append(
+            f"=== DOCUMENTO ANEXO {idx}: {d.get('nombre_archivo', '')} "
+            f"[Origen: {d.get('origen', 'PROPIO')} | Categoría: {d.get('categoria_documental', 'OTRO')}] ===\n"
+            f"- Nota del abogado: {d.get('nota_abogado') or 'Ninguna'}\n"
+            f"- Resumen probatorio: {d.get('resumen_probatorio') or 'N/A'}\n"
+            f"- Entidades clave: {json.dumps(d.get('entidades_extraidas') or {}, ensure_ascii=False)}\n"
+            f"- Contenido literal preservado ({len(raw_txt)} chars originales):\n{digest}"
+        )
+    return "\n\n".join(blocks)
 
 
 class _PleadingDevilsAdvocateOutput(BaseModel):
@@ -244,11 +283,15 @@ class PleadingGenerator:
             verified_entities=verified_entities,
             postura=postura,
             tipo_escrito=request.tipo_escrito,
+            relato_hechos=relato_hechos,
+            instrucciones=request.instrucciones_adicionales,
+            docs_rows=docs_rows,
         )
         annexes = self._build_enriched_annexes(docs_rows, dossier_consolidado)
 
         if self.settings.use_live_llm:
             struct, model_used = await self._call_gemini_pleading(
+                matter_id=matter.id,
                 matter_nombre=matter.nombre,
                 regimen_procesal=matter.regimen_procesal,
                 prohibiciones=matter.prohibiciones_regimen,
@@ -364,6 +407,7 @@ class PleadingGenerator:
         canton: str,
         postura: str,
         fechas_clave: str,
+        relato_hechos: str = "",
         bundle: VerifiedLegalResearchBundle,
         docs_rows: List[dict],
         dossier_consolidado: Optional[Dict[str, Any]],
@@ -381,13 +425,17 @@ class PleadingGenerator:
             verified_entities=verified_entities,
             postura=postura,
             tipo_escrito=tipo_escrito,
+            relato_hechos=relato_hechos,
+            instrucciones=request.instruccion,
+            docs_rows=docs_rows,
         )
         annexes = self._build_enriched_annexes(docs_rows, dossier_consolidado)
         base_md = (request.contenido_actual_markdown or current_markdown or structure_to_markdown(current_struct)).strip()
 
         if self.settings.use_live_llm:
+            docs_excerpts = _build_expediente_document_excerpts(docs_rows, total_budget=20000)
             anchors_block = format_statute_anchors_for_prompt(
-                f"{matter.nombre} {tpl.nombre} {request.instruccion}", matter.id
+                f"{matter.nombre} {tpl.nombre} {request.instruccion} {relato_hechos[:600]}", matter.id
             )
             norms_verif = [n.model_dump() for n in bundle.normativa_verificada]
             rulings_verif = (
@@ -396,12 +444,12 @@ class PleadingGenerator:
                 else [r.model_dump() for r in (bundle.sentencias_favorables + bundle.sentencias_adversas_criticas)]
             )
             sys_edit = (
-                "Eres un Abogado Litigante Senior del Ecuador experto en edición quirúrgica de escritos procesales. "
+                "Eres un Abogado Litigante Senior del Ecuador experto en edición quirúrgica y fortalecimiento procesal de escritos. "
                 "Recibes un escrito procesal existente y una instrucción directa del abogado para AUMENTAR, QUITAR o CORREGIR información. "
                 "REGLAS ESTRICTAS:\n"
-                "1. Cumple EXACTAMENTE la orden dada (aumentar lo pedido, suprimir lo indicado o corregir los datos/argumentos señalados).\n"
+                "1. Cumple EXACTAMENTE la orden dada (aumentar con rigor técnico y fáctico lo pedido, suprimir lo indicado o corregir los datos/argumentos señalados).\n"
                 "2. MANTÉN INTACTO el resto del escrito que no deba cambiarse (encabezado, estructura, hechos no modificados, pruebas, citas y firma).\n"
-                "3. PROHIBIDO inventar datos ni devolver [COMPLETAR: ...] para datos que SÍ consten en el escrito o en `datos` / `dossier_consolidado` / `anexos`.\n"
+                "3. PROHIBIDO usar 'N/D', inventar datos o devolver [COMPLETAR: ...] para datos que SÍ consten en el escrito, en los documentos adjuntos, en el relato o en `datos` / `dossier_consolidado`.\n"
                 "4. Respeta rigor exacto del régimen procesal "
                 f"({matter.regimen_procesal}): {' | '.join(matter.prohibiciones_regimen)}. "
                 "Jamás cambies la naturaleza de un artículo (ej. Art. 332 COGEP = Procedimiento Sumario) ni cites sentencias no verificadas."
@@ -412,18 +460,21 @@ ORDEN DEL ABOGADO A EJECUTAR:
 "{request.instruccion}"
 
 ESCRITO ACTUAL EN TEXTO / MARKDOWN:
-{base_md[:12000]}
+{base_md[:18000]}
 
 ESTRUCTURA JSON PREVIA DEL ESCRITO:
-{current_struct.model_dump_json()[:6000]}
+{current_struct.model_dump_json()[:8000]}
 
 DATOS VERIFICADOS DEL EXPEDIENTE (RESPETAR Y AUTO-LLENAR):
 - Datos resueltos: {json.dumps(datos.model_dump(), ensure_ascii=False)}
 - Datos adicionales: {json.dumps(extra_dossier, ensure_ascii=False)}
+- Relato base del cliente: {relato_hechos[:3500] or 'Ver escrito'}
 - Anexos: {json.dumps(annexes, ensure_ascii=False)}
+- Documentos adjuntos del expediente:
+{docs_excerpts}
 {anchors_block}
-- Normativa verificada: {json.dumps(norms_verif, ensure_ascii=False)[:2200]}
-- Jurisprudencia verificada: {json.dumps(rulings_verif, ensure_ascii=False)[:3000]}
+- Normativa verificada: {json.dumps(norms_verif, ensure_ascii=False)[:3500]}
+- Jurisprudencia verificada: {json.dumps(rulings_verif, ensure_ascii=False)[:4500]}
 
 Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructure` con la orden aplicada.
 """
@@ -435,6 +486,8 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
                 preferred_model=self.settings.GEMINI_MODEL_REASONING,
                 telemetry=telemetry,
                 temperature=0.1,
+                timeout_seconds=max(self.settings.GEMINI_TIMEOUT_SECONDS, 55.0),
+                max_output_tokens=16384,
             )
             telemetry.provider_mode = "gemini_live"
             telemetry.model_used = model_used
@@ -651,6 +704,9 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
         verified_entities: Dict[str, List[str]],
         postura: str,
         tipo_escrito: str,
+        relato_hechos: str = "",
+        instrucciones: str = "",
+        docs_rows: Optional[List[dict]] = None,
     ) -> Tuple[DatosPartesYAbogado, Dict[str, str]]:
         dc = dossier_consolidado or {}
         actor = dc.get("datos_accionante_o_actor") or {}
@@ -659,7 +715,7 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
 
         def _has_personal_data(src: Dict[str, Any]) -> bool:
             return any(
-                isinstance(src.get(k), str) and src.get(k, "").strip()
+                isinstance(src.get(k), str) and bool(_clean_non_empty(src.get(k)))
                 for k in (
                     "nombres_completos",
                     "cedula_o_ruc",
@@ -673,11 +729,11 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
             return sum(
                 1
                 for v in src.values()
-                if isinstance(v, str) and v.strip()
+                if isinstance(v, str) and bool(_clean_non_empty(v))
             )
 
         def _looks_like_public_transit_entity(src: Dict[str, Any]) -> bool:
-            name = (src.get("nombres_completos") or "").upper()
+            name = _clean_non_empty(src.get("nombres_completos")).upper()
             return any(
                 tok in name
                 for tok in ("AMT", "CTE", "AGENTE", "POLICIA", "POLICÍA", "TRANSITO", "TRÁNSITO", "MUNICIPIO", "GAD")
@@ -692,10 +748,10 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
         # En IMPUGNACION_CONTRAVENCION_TRANSITO_COIP la contraparte es la autoridad de tránsito y el
         # conductor impugnante puede haber sido llenado en actor o extraído en demandado (o en ambos).
         if tipo_escrito == "IMPUGNACION_CONTRAVENCION_TRANSITO_COIP":
-            actor_name = (actor.get("nombres_completos") or "").strip().lower()
-            demandado_name = (demandado.get("nombres_completos") or "").strip().lower()
-            actor_cc = (actor.get("cedula_o_ruc") or "").strip()
-            demandado_cc = (demandado.get("cedula_o_ruc") or "").strip()
+            actor_name = _clean_non_empty(actor.get("nombres_completos")).lower()
+            demandado_name = _clean_non_empty(demandado.get("nombres_completos")).lower()
+            actor_cc = _clean_non_empty(actor.get("cedula_o_ruc"))
+            demandado_cc = _clean_non_empty(demandado.get("cedula_o_ruc"))
             same_driver = (
                 bool(actor_cc and demandado_cc and actor_cc == demandado_cc)
                 or (
@@ -706,8 +762,9 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
             if same_driver or (has_actor and not _looks_like_public_transit_entity(actor) and _non_empty_count(actor) >= _non_empty_count(demandado)):
                 merged_driver: Dict[str, Any] = dict(demandado)
                 for k, v in actor.items():
-                    if isinstance(v, str) and v.strip():
-                        merged_driver[k] = v.strip()
+                    cleaned_v = _clean_non_empty(v) if isinstance(v, str) else ""
+                    if cleaned_v:
+                        merged_driver[k] = cleaned_v
                 comp_src = merged_driver
                 contra_src = demandado if (not same_driver and _looks_like_public_transit_entity(demandado)) else {}
             elif has_demandado:
@@ -725,14 +782,16 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
 
         def _pick(*vals: Optional[str]) -> str:
             for v in vals:
-                if isinstance(v, str) and v.strip():
-                    return v.strip()
+                if isinstance(v, str):
+                    clean_v = _clean_non_empty(v)
+                    if clean_v:
+                        return clean_v
             return ""
 
         def _prefer_role_if_stale(raw_val: Optional[str], dossier_role_val: Optional[str], opposite_role_val: Optional[str]) -> str:
-            raw_clean = (raw_val or "").strip()
-            dossier_clean = (dossier_role_val or "").strip()
-            opposite_clean = (opposite_role_val or "").strip()
+            raw_clean = _clean_non_empty(raw_val)
+            dossier_clean = _clean_non_empty(dossier_role_val)
+            opposite_clean = _clean_non_empty(opposite_role_val)
             if (
                 is_defensive_pleading
                 and has_demandado
@@ -746,6 +805,62 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
                 return dossier_clean
             return _pick(raw_clean, dossier_clean)
 
+        corpus_parts = [instrucciones or "", relato_hechos or ""]
+        for d in docs_rows or []:
+            txt_doc = d.get("texto_extraido") or ""
+            if txt_doc:
+                corpus_parts.append(txt_doc[:12000])
+        raw_corpus = "\n".join(p for p in corpus_parts if p.strip())
+
+        def _corpus_match(pattern: str) -> str:
+            if not raw_corpus:
+                return ""
+            m = re.search(pattern, raw_corpus, re.IGNORECASE | re.MULTILINE)
+            if not m:
+                return ""
+            return _clean_non_empty(m.group(1).strip(" .,:;\t\r\n"))
+
+        contra_cc = _prefer_role_if_stale(
+            raw_datos.cedula_ruc_contraparte,
+            contra_src.get("cedula_o_ruc"),
+            comp_src.get("cedula_o_ruc"),
+        )
+        contra_correo = _pick(contra_src.get("correo_electronico"))
+
+        fallback_satje = _corpus_match(r"(?:Juicio|Proceso|Causa|Nro\.?|SATJE)\s*(?:Nro\.?|N[°ºo.]*)?\s*:?\s*(\d{5}-\d{4}-\d{4,6})")
+        fallback_unidad = _corpus_match(r"(Unidad\s+Judicial[^\n;.-]{6,180}|Fiscal[ií]a[^\n;.-]{6,180}|Tribunal\s+Distrital[^\n;.-]{6,180})")
+        fallback_juez = _corpus_match(r"(?:Atn\.?\s*|Juez(?:/a)?(?:\s+Ponente)?\s*:?\s*)((?:Dr\.|Dra\.|Abg\.|Mgs\.)\s*[A-ZÁÉÍÓÚÑ][^\n;)]{4,70})")
+        fallback_cuantia = _corpus_match(r"(?:Cuant[ií]a|pensi[oó]n(?:\s+alimenticia)?\s+(?:mensual\s+)?de)\s*:?\s*((?:USD|\$)\s*\$?\s*\d+(?:[.,]\d{3})*(?:[.,]\d{1,2})?)")
+        fallback_domicilio = _corpus_match(r"domiciliad[oa]\s+en\s+([^\n.;]{8,150})")
+        fallback_abg = _corpus_match(r"\bAbg\.\s+([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ.\s]{5,65})")
+        fallback_mat = _corpus_match(r"Mat(?:r[ií]cula)?\.?\s*(?:Prof(?:esional)?\.?)?\s*(?:Nro\.?|N[°ºo.]*)?\s*:?\s*(\d{2}-\d{4}-\d{1,5})")
+        fallback_casillero = _corpus_match(r"casillero\s+(?:judicial\s+)?(?:electr[oó]nico\s+)?([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\d{3,8})")
+
+        comp_cc = _pick(
+            _prefer_role_if_stale(
+                raw_datos.cedula_compareciente,
+                comp_src.get("cedula_o_ruc"),
+                contra_src.get("cedula_o_ruc"),
+            ),
+            (verified_entities.get("cedulas_ruc") or [None])[0],
+        )
+        if not comp_cc and raw_corpus:
+            for cand_cc in re.findall(r"\b\d{10}\b", raw_corpus):
+                if cand_cc != contra_cc:
+                    comp_cc = cand_cc
+                    break
+
+        comp_correo = _prefer_role_if_stale(
+            raw_datos.correo_compareciente,
+            comp_src.get("correo_electronico"),
+            contra_src.get("correo_electronico"),
+        )
+        if not comp_correo and raw_corpus:
+            for cand_em in re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", raw_corpus):
+                if cand_em.lower() != contra_correo.lower() and cand_em.lower() != fallback_casillero.lower():
+                    comp_correo = cand_em
+                    break
+
         merged = DatosPartesYAbogado(
             nombre_compareciente=_pick(
                 _prefer_role_if_stale(
@@ -755,14 +870,7 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
                 ),
                 (verified_entities.get("personas") or [None])[0],
             ),
-            cedula_compareciente=_pick(
-                _prefer_role_if_stale(
-                    raw_datos.cedula_compareciente,
-                    comp_src.get("cedula_o_ruc"),
-                    contra_src.get("cedula_o_ruc"),
-                ),
-                (verified_entities.get("cedulas_ruc") or [None])[0],
-            ),
+            cedula_compareciente=comp_cc,
             domicilio_compareciente=_pick(
                 _prefer_role_if_stale(
                     raw_datos.domicilio_compareciente,
@@ -770,23 +878,16 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
                     contra_src.get("direccion_domicilio") or contra_src.get("lugar_citacion_o_notificacion"),
                 ),
                 comp_src.get("lugar_citacion_o_notificacion"),
+                fallback_domicilio,
                 (verified_entities.get("direcciones") or [None])[0],
             ),
-            correo_compareciente=_prefer_role_if_stale(
-                raw_datos.correo_compareciente,
-                comp_src.get("correo_electronico"),
-                contra_src.get("correo_electronico"),
-            ),
+            correo_compareciente=comp_correo,
             nombre_contraparte=_prefer_role_if_stale(
                 raw_datos.nombre_contraparte,
                 contra_src.get("nombres_completos"),
                 comp_src.get("nombres_completos"),
             ),
-            cedula_ruc_contraparte=_prefer_role_if_stale(
-                raw_datos.cedula_ruc_contraparte,
-                contra_src.get("cedula_o_ruc"),
-                comp_src.get("cedula_o_ruc"),
-            ),
+            cedula_ruc_contraparte=contra_cc,
             direccion_citacion_contraparte=_pick(
                 _prefer_role_if_stale(
                     raw_datos.direccion_citacion_contraparte,
@@ -799,6 +900,7 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
                 raw_datos.numero_proceso_satje,
                 proceso.get("numero_proceso_satje"),
                 (verified_entities.get("numeros_juicio_satje") or [None])[0],
+                fallback_satje,
             ),
             numero_ndd=_pick(
                 raw_datos.numero_ndd,
@@ -817,12 +919,13 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
             cuantia=_pick(
                 raw_datos.cuantia,
                 proceso.get("cuantia_estimada"),
+                fallback_cuantia,
                 (verified_entities.get("montos") or [None])[0],
             ),
-            nombre_abogado=_pick(raw_datos.nombre_abogado),
-            matricula_abogado=_pick(raw_datos.matricula_abogado),
-            casillero_judicial=_pick(raw_datos.casillero_judicial),
-            correo_abogado=_pick(raw_datos.correo_abogado),
+            nombre_abogado=_pick(raw_datos.nombre_abogado, fallback_abg),
+            matricula_abogado=_pick(raw_datos.matricula_abogado, fallback_mat),
+            casillero_judicial=_pick(raw_datos.casillero_judicial, fallback_casillero),
+            correo_abogado=_pick(raw_datos.correo_abogado, fallback_casillero if "@" in fallback_casillero else ""),
         )
 
         extra = {
@@ -831,13 +934,13 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
             "profesion_ocupacion": _pick(comp_src.get("profesion_ocupacion")),
             "telefono": _pick(comp_src.get("telefono")),
             "calidad_comparecencia": _pick(comp_src.get("calidad_comparecencia")),
-            "correo_contraparte": _pick(contra_src.get("correo_electronico")),
+            "correo_contraparte": contra_correo,
             "telefono_contraparte": _pick(contra_src.get("telefono")),
             "estado_civil_contraparte": _pick(contra_src.get("estado_civil")),
             "profesion_contraparte": _pick(contra_src.get("profesion_ocupacion")),
             "representante_legal_contraparte": _pick(contra_src.get("representante_legal"), comp_src.get("representante_legal")),
-            "unidad_judicial": _pick(proceso.get("unidad_judicial_o_fiscalia")),
-            "juez_o_fiscal": _pick(proceso.get("juez_o_fiscal")),
+            "unidad_judicial": _pick(proceso.get("unidad_judicial_o_fiscalia"), fallback_unidad),
+            "juez_o_fiscal": _pick(proceso.get("juez_o_fiscal"), fallback_juez),
             "canton": _pick(proceso.get("canton")),
             "provincia": _pick(proceso.get("provincia")),
         }
@@ -879,8 +982,40 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
             return replacement
 
         def _replace_text(txt: str) -> str:
-            if "[COMPLETAR:" not in txt:
-                return txt
+            working = txt
+            if re.search(r"\bN/D\b", working):
+                if datos.cedula_compareciente.strip():
+                    working = re.sub(
+                        r"(c[eé]dula(?:\s+de\s+ciudadan[ií]a)?(?:\s*/\s*RUC)?(?:\s+N\.?°?)?\s*)(?:N/D\b)",
+                        rf"\g<1>{datos.cedula_compareciente.strip()}",
+                        working,
+                        flags=re.IGNORECASE,
+                    )
+                else:
+                    working = re.sub(
+                        r"(c[eé]dula(?:\s+de\s+ciudadan[ií]a)?(?:\s*/\s*RUC)?(?:\s+N\.?°?)?\s*)(?:N/D\b)",
+                        r"\g<1>[COMPLETAR: CÉDULA / RUC DEL COMPARECIENTE]",
+                        working,
+                        flags=re.IGNORECASE,
+                    )
+                if datos.correo_compareciente.strip():
+                    working = re.sub(
+                        r"(correo(?:\s+electr[oó]nico)?\s*)(?:N/D\b)",
+                        rf"\g<1>{datos.correo_compareciente.strip()}",
+                        working,
+                        flags=re.IGNORECASE,
+                    )
+                if datos.domicilio_compareciente.strip():
+                    working = re.sub(
+                        r"(domicili[oa](?:\s+en)?\s*)(?:N/D\b)",
+                        rf"\g<1>{datos.domicilio_compareciente.strip()}",
+                        working,
+                        flags=re.IGNORECASE,
+                    )
+                working = re.sub(r"\bN/D\b", "[COMPLETAR: DATO FALTANTE DEL EXPEDIENTE]", working)
+
+            if "[COMPLETAR:" not in working:
+                return working
 
             def _repl(match: re.Match) -> str:
                 token = match.group(0)
@@ -985,7 +1120,7 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
 
                 return token
 
-            return PLACEHOLDER_REGEX.sub(_repl, txt)
+            return PLACEHOLDER_REGEX.sub(_repl, working)
 
         new_sections = [
             PleadingSection(
@@ -1261,16 +1396,52 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
             if adv_parsed.vulnerabilidades_y_blindaje:
                 vulns = [v.model_dump() for v in adv_parsed.vulnerabilidades_y_blindaje[:4]]
             if adv_parsed.elementos_formales_omitidos and adv_parsed.clausula_subsanacion_sugerida.strip():
-                struct.secciones.append(
-                    PleadingSection(
-                        numero_romano=_next_roman(),
-                        titulo="SUBSANACIÓN DE REQUISITOS FORMALES DE ADMISIBILIDAD",
-                        parrafos=[adv_parsed.clausula_subsanacion_sugerida.strip()],
-                    )
+                clause = adv_parsed.clausula_subsanacion_sugerida.strip()
+                target_sec = next(
+                    (
+                        s
+                        for s in struct.secciones
+                        if any(
+                            w in s.titulo.upper()
+                            for w in ("COMPARECENCIA", "EXCEPCION", "SANEAMIENTO", "FUNDAMENT", "REQUISIT")
+                        )
+                    ),
+                    struct.secciones[0] if struct.secciones else None,
                 )
+                if target_sec is not None:
+                    if clause not in "\n".join(target_sec.parrafos):
+                        target_sec.parrafos.append(clause)
+                else:
+                    struct.bloque_notificaciones = f"{struct.bloque_notificaciones}\n\n{clause}".strip()
                 auto_fixes.extend(
                     f"Abogado del Diablo (LLM): {om}" for om in adv_parsed.elementos_formales_omitidos[:4]
                 )
+
+        # Depurar secciones duplicadas de petición/notificación o párrafos huérfanos terminados en ':'
+        cleaned_sections: List[PleadingSection] = []
+        romans_seq = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII", "XIII"]
+        for sec in struct.secciones:
+            title_up = sec.titulo.upper()
+            non_empty_paras = [p.strip() for p in sec.parrafos if p.strip()]
+            non_empty_items = [it.strip() for it in sec.items_numerados if it.strip()]
+            # Si es una sección residual de "PRETENSIÓN ... NOTIFICACIONES Y FIRMAS" que solo tiene intro terminada en ':' o sin contenido real, omitirla porque ya existen PETICIÓN CONCRETA / ANEXOS / NOTIFICACIONES
+            if (
+                any(k in title_up for k in ("PRETENSIÓN DE LA CONTESTACIÓN", "NOTIFICACIONES Y FIRMA"))
+                and not non_empty_items
+                and (not non_empty_paras or (len(non_empty_paras) == 1 and non_empty_paras[0].endswith(":")))
+            ):
+                continue
+            if non_empty_paras and non_empty_paras[-1].endswith(":") and not non_empty_items and len(non_empty_paras) == 1:
+                # Convertir dos puntos colgantes en punto final limpio si no hay lista adjunta
+                non_empty_paras[-1] = non_empty_paras[-1].rstrip(":") + "."
+            if non_empty_paras or non_empty_items:
+                idx_r = len(cleaned_sections)
+                sec.numero_romano = romans_seq[idx_r] if idx_r < len(romans_seq) else str(idx_r + 1)
+                sec.parrafos = non_empty_paras
+                sec.items_numerados = non_empty_items
+                cleaned_sections.append(sec)
+        if cleaned_sections:
+            struct.secciones = cleaned_sections
 
         if tipo in (
             "DENUNCIA_FISCALIA_COIP",
@@ -1400,6 +1571,7 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
     async def _call_gemini_pleading(
         self,
         *,
+        matter_id: str = "",
         matter_nombre: str,
         regimen_procesal: str,
         prohibiciones: tuple,
@@ -1424,12 +1596,20 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
         telemetry: CaseTelemetry,
     ) -> Tuple[GeneratedPleadingStructure, str]:
         system_instruction = (
-            "Eres un Abogado Litigante Senior de la República del Ecuador, experto en técnica de redacción procesal judicial y fiscal "
-            "(COGEP, COIP, LOGJCC y COA). Redactas escritos formales listos para presentar en ventanilla o firma electrónica. "
-            "REGLA DE INTEGRIDAD Y AUTO-LLENADO (CAPA 11): PROHIBIDO inventar datos ausentes, pero IGUALMENTE PROHIBIDO colocar "
-            "[COMPLETAR: ...] para cualquier dato que SÍ conste en la Ficha Consolidada o en los datos suministrados. "
-            "Solo usa [COMPLETAR: DESCRIPCIÓN] cuando el campo sea null o vacío tras revisar adjuntos y formulario. "
-            f"RÉGIMEN PROCESAL: {regimen_procesal}. {' | '.join(prohibiciones)}"
+            "Eres un Abogado Litigante Senior de Casación en la República del Ecuador, experto en redacción procesal judicial y fiscal "
+            "(COGEP, COIP, LOGJCC, CONA, Código Civil, CT, LOTTTSV y COA). Redactas escritos formales completos, exhaustivos, "
+            "persuasivos y listos para presentación inmediata en ventanilla o firma electrónica judicial.\n"
+            "ESTÁNDAR DE EXCELENCIA Y RIGOR LITIGANTE:\n"
+            "1. PROHIBIDO RESUMIR O SER TELEGRÁFICO: Desarrolla con amplitud jurídica y fáctica cada sección, usando sub-acápites numerados "
+            "(1.1, 1.2, 1.3...), explicando antecedentes, contexto probatorio, refutación técnica punto por punto y subsunción normativa.\n"
+            "2. EXTRACCIÓN TOTAL DE HECHOS DEL EXPEDIENTE: Incorpora LITERALMENTE todo nombre propio (hijos/menores con fecha de nacimiento y edad, "
+            "testigos, cónyuges, peritos, Juez/Fiscal `Atn.`), toda fecha exacta, todo monto o pretensión dineraria (`USD ...`), número de fojas, "
+            "errores materiales de acta de sorteo/carátula, matrículas/tipos de servicio de bienes y domicilios detallados (parroquia/barrio/calles) "
+            "que consten en `DOCUMENTOS ÍNTEGROS DEL EXPEDIENTE`, `relato_hechos`, `DATOS FINALES` o `FICHA CONSOLIDADA`.\n"
+            "3. CERO 'N/D' Y CERO PLACEHOLDERS INNECESARIOS: JAMÁS escribas 'N/D' en el texto del escrito ni uses `[COMPLETAR: ...]` para ningún "
+            "dato que conste en los documentos adjuntos, formulario o relato. Solo usa `[COMPLETAR: DESCRIPCIÓN]` si tras revisar todo el expediente "
+            "el dato no existe en ninguna fuente.\n"
+            f"4. RÉGIMEN PROCESAL ESTRICTO ({regimen_procesal}): {' | '.join(prohibiciones)}. Cero alucinación de sentencias ni distorsión de artículos."
         )
 
         norms_verif = [n.model_dump() for n in bundle.normativa_verificada]
@@ -1438,26 +1618,32 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
             if getattr(bundle, "precedentes_verificados", [])
             else [r.model_dump() for r in (bundle.sentencias_favorables + bundle.sentencias_adversas_criticas)]
         )
+        docs_excerpts = _build_expediente_document_excerpts(docs_rows, total_budget=34000)
 
         anchors_block = format_statute_anchors_for_prompt(
-            f"{matter_nombre} {problema_juridico} {relato_hechos[:800]}"
+            f"{matter_nombre} {tpl.nombre} {problema_juridico} {relato_hechos[:1200]} {docs_excerpts[:2200]}",
+            matter_id,
+            max_anchors=14,
         )
 
         is_defensive = _is_defensive_context(postura, tpl.tipo_escrito)
         rol_compareciente_txt = (
             f"ATENCIÓN ROL PROCESAL ({tpl.tipo_escrito}): Quien comparece y suscribe este escrito es el DEMANDADO/ACCIONADO "
-            f"({datos.nombre_compareciente or 'ver Ficha Consolidada demandado'}, C.C. {datos.cedula_compareciente or 'N/D'}, "
-            f"correo {datos.correo_compareciente or 'N/D'}, domicilio {datos.domicilio_compareciente or 'N/D'}), "
-            f"contestando/impugnando frente al actor/accionante ({datos.nombre_contraparte or 'ver actor'}). NO inviertas los roles."
+            f"({datos.nombre_compareciente or '[verificar en documentos]'}, "
+            f"C.C. {datos.cedula_compareciente or '[verificar en documentos o usar COMPLEMENTAR]'}, "
+            f"correo {datos.correo_compareciente or '[verificar en documentos]'}, "
+            f"domicilio {datos.domicilio_compareciente or '[verificar en documentos]'}), "
+            f"contestando/impugnando frente al actor/accionante ({datos.nombre_contraparte or '[ver actor en documentos]'}). NO inviertas los roles."
             if is_defensive
-            else f"ROL PROCESAL: Quien comparece es el ACCIONANTE/ACTOR ({datos.nombre_compareciente}, C.C. {datos.cedula_compareciente}) frente a {datos.nombre_contraparte}."
+            else f"ROL PROCESAL: Quien comparece es el ACCIONANTE/ACTOR ({datos.nombre_compareciente or '[ver documentos]'}, "
+                 f"C.C. {datos.cedula_compareciente or '[ver documentos]'}) frente a {datos.nombre_contraparte or '[ver contraparte]'}."
         )
 
         prompt = f"""
-Redacta un escrito procesal completo del tipo: {tpl.tipo_escrito} ({tpl.nombre}).
+Redacta un escrito procesal DE MÁXIMA CALIDAD LITIGANTE del tipo: {tpl.tipo_escrito} ({tpl.nombre}).
 Fundamento procesal de plantilla: {tpl.fundamento_procesal}
 Encabezado base: {tpl.encabezado_tipo}
-Secciones obligatorias que DEBES incluir:
+Secciones obligatorias del cuerpo que DEBES desarrollar en profundidad (sin duplicar PETICIÓN CONCRETA, ANEXOS ni NOTIFICACIONES dentro de `secciones`):
 {json.dumps(list(tpl.secciones_obligatorias), ensure_ascii=False)}
 Reglas específicas de esta plantilla:
 {json.dumps(list(tpl.reglas_especificas), ensure_ascii=False)}
@@ -1466,46 +1652,51 @@ DATOS DEL CASO:
 - Materia: {matter_nombre} | Cantón: {canton} | Postura: {postura}
 - {rol_compareciente_txt}
 - Problema jurídico: {problema_juridico}
-- Fechas clave: {fechas_clave or "No especificadas"}
-- Relato fáctico íntegro: {relato_hechos}
-- Diagnóstico: {json.dumps(diagnostico, ensure_ascii=False)[:2200]}
-- Estrategia jurídica (incluyendo afinamientos): {json.dumps(estrategia, ensure_ascii=False)[:3500]}
-- Refinamientos previos: {json.dumps([r.get("elemento_defensa_incorporado") for r in refinamientos], ensure_ascii=False)}
+- Fechas clave: {fechas_clave or "Ver documentos"}
+- Relato fáctico íntegro del cliente: {relato_hechos}
+- Diagnóstico jurídico y auditoría de plazos/trampas: {json.dumps(diagnostico, ensure_ascii=False)[:6000]}
+- Estrategia jurídica integral (Plan A, Plan B, antinomias, audiencia y vulnerabilidades): {json.dumps(estrategia, ensure_ascii=False)[:8500]}
+- Refinamientos estratégicos incorporados: {json.dumps([r.get("elemento_defensa_incorporado") for r in refinamientos], ensure_ascii=False)}
 
-FICHA CONSOLIDADA Y ANÁLISIS TÉCNICO-FORENSE DEL EXPEDIENTE (CAPA 11 — OBLIGATORIO AUTO-LLENAR):
-{json.dumps(dossier_consolidado or {}, ensure_ascii=False)[:6000]}
+FICHA CONSOLIDADA Y ANÁLISIS TÉCNICO-FORENSE (CAPA 11 — OBLIGATORIO AUTO-LLENAR):
+{json.dumps(dossier_consolidado or {}, ensure_ascii=False)[:12000]}
 Datos complementarios resueltos de generales de ley y autoridad:
 {json.dumps(extra_dossier, ensure_ascii=False)}
 
-BÓVEDA DOCUMENTAL (CAPA 8):
-- Entidades reales extraídas: {json.dumps(verified_entities, ensure_ascii=False)}
-- Matriz contradictoria: {json.dumps(cruce_expediente or {}, ensure_ascii=False)[:2200]}
+DOCUMENTOS ÍNTEGROS / EXTRACTOS PRESERVADOS DE LA BÓVEDA DOCUMENTAL (CAPA 8 — LEER DETALLES LITERALES AQUÍ):
+{docs_excerpts}
+
+RESUMEN DE ENTIDADES Y CONTRADICCIONES (CAPA 8):
+- Entidades extraídas: {json.dumps(verified_entities, ensure_ascii=False)}
+- Matriz contradictoria: {json.dumps(cruce_expediente or {}, ensure_ascii=False)[:4000]}
 - Anexos obligatorios enriquecidos: {json.dumps(annexes, ensure_ascii=False)}
 
-DATOS FINALES AUTO-LLENADOS DE PARTES, PROCESO Y ABOGADO (USAR LITERALMENTE; SOLO [COMPLETAR: ...] SI ESTÁ VACÍO):
+DATOS FINALES AUTO-LLENADOS DE PARTES, PROCESO Y ABOGADO (USAR LITERALMENTE; BUSCAR EN DOCUMENTOS ANTES DE USAR [COMPLETAR: ...]):
 {json.dumps(datos.model_dump(), ensure_ascii=False)}
 
-INSTRUCCIONES ADICIONALES DEL ABOGADO:
+INSTRUCCIONES DIRECTAS DEL ABOGADO PARA ESTE ESCRITO:
 {instrucciones or "Ninguna"}
 
 {anchors_block}
 
 FUENTES NORMATIVAS Y JURISPRUDENCIALES VERIFICADAS (ÚNICAS SENTENCIAS CITABLES — CON EXTRACTOS LITERALES):
-- Normativa: {json.dumps(norms_verif, ensure_ascii=False)[:2800]}
-- Jurisprudencia: {json.dumps(rulings_verif, ensure_ascii=False)[:4800]}
+- Normativa: {json.dumps(norms_verif, ensure_ascii=False)[:4500]}
+- Jurisprudencia: {json.dumps(rulings_verif, ensure_ascii=False)[:6500]}
 
-REGLAS DE REDACCIÓN:
-1. Llena automáticamente generales de ley del compareciente y contraparte, número SATJE/NDD/boleta, unidad judicial, domicilio/lugar de citación, correo y cuantía usando LITERALMENTE los valores no vacíos de `DATOS FINALES`, `extra_dossier` y `FICHA CONSOLIDADA`. PROHIBIDO emitir `[COMPLETAR: ...]` para ningún dato ya presente ni para `[COMPLETAR: ADJUNTAR ...]` cuando existan anexos cargados en `annexes`.
-2. En la narración de hechos usa la cronología exacta de `linea_tiempo_eventos` con fechas, montos y referencias cruzadas (`Anexo 1`, `Anexo 2`...).
-3. En la sección de Anuncio de Prueba / Elementos de Convicción vincula cada documento adjunto de `catalogo_pruebas_y_anexos` con el hecho específico que demuestra y su fundamento de admisibilidad.
-4. En los Fundamentos de Derecho, al citar sentencias de CCE/CNJ, reproduce entre comillas su `extracto_literal_verificado`, indicando el identificador oficial y su `ubicacion_extracto` (párrafo o considerando), usando `como_citar_en_escrito` cuando esté disponible.
-5. EXACTITUD NORMATIVA ESTRICTA: JAMÁS cambies la naturaleza de un artículo (ej. Art. 332 COGEP regula el Procedimiento Sumario y NO medidas cautelares; las providencias preventivas/arraigo constan en Arts. 124, 131 y 133 COGEP y la prohibición de salida en alimentos en Art. Innumerado 25 CONA) y PROHIBIDO apelar genéricamente a jurisprudencia no verificada.
+REGLAS OBLIGATORIAS DE TÉCNICA JURÍDICA Y COMPLETITUD:
+1. ENCABEZADO Y COMPARECENCIA EXACTA: Consigna el órgano jurisdiccional/fiscal completo (incluyendo parroquia, sede y `Atn. Dr./Dra. ...` si consta en documentos), `referencia_causa` con el número exacto SATJE / NDD / Boleta, la vía y el término procesal aplicable (ej. término de 10 días del Art. 333 num. 3 COGEP en sumario de niñez/alimentos), y TODAS las generales de ley reales disponibles en documentos/dossier (edad, estado civil, cédula, ocupación, parroquia/barrio/calles exactas, correo).
+2. PRONUNCIAMIENTO FÁCTICO ANALÍTICO POR SUB-TÓPICOS (ej. `1.1`, `1.2`, `1.3`): En lugar de resumir en dos líneas, analiza cada grupo de hechos con precisión cronológica y documental: fechas exactas, nombres completos (menores con fecha de nacimiento/edad, ex cónyuge, etc.), montos precisos pretendidos (`USD ...`), errores de digitación en Acta de Sorteo vs. cédula, fechas de emisión y fojas de certificados (IESS/SRI), régimen patrimonial de bienes (sociedad conyugal vs. liquidación pendiente) y clasificación de vehículos (`servicio PARTICULAR` sin habilitación comercial). Distingue tácticamente los puntos donde existe allanamiento o buena fe procesal (ej. sometimiento a ADN con pedido expreso de gratuidad Art. Innumerado 10 CONA) de los puntos de oposición fundada.
+3. EXCEPCIONES PREVIAS Y SANEAMIENTO INTELIGENTE: Analiza conforme al Art. 153 COGEP (en COGEP). Si no deduces excepciones dilatorias, dilo expresamente por lealtad procesal y solicita en fase de saneamiento (Arts. 294 y 333.4 COGEP) la rectificación de cualquier error material en carátula/acta de sorteo.
+4. FUNDAMENTOS DE DERECHO POR JERARQUÍA NORMATIVA (Art. 425 CRE): Organiza claramente por cuerpos legales (Constitución -> Código/Ley Especial Orgánica aplicable -> Código Sustantivo -> Código Procesal -> Jurisprudencia CCE/CNJ verificada reproduciendo entre comillas su `extracto_literal_verificado` y párrafo exacto), aplicando CADA artículo a los hechos concretos del cliente.
+5. ANUNCIO PROBATORIO CON OBJETO, PERTINENCIA, CONDUCENCIA Y UTILIDAD (Arts. 152, 159 y 160 COGEP / Arts. 454-456 COIP): Enumera por categorías (Documental, Pericial/Oficios y Testimonial/Declaración de Parte). En CADA medio probatorio indica expresamente su **Objeto y Pertinencia** explicando qué hecho exacto acredita (ej. fojas, fecha de emisión, falta de aportaciones desde ..., carácter particular del vehículo, gratuidad de examen pericial).
+6. PRETENSIONES CONCRETAS BIFURCADAS (Plan A y Plan B): En `peticiones_concretas` formula solicitudes completas y ejecutables (admisión + pruebas + escenario principal absolutorio/negativo vs. escenario subsidiario mínimo en Derecho + negativa/levantamiento de medidas cautelares improcedentes).
+7. LIMPIEZA ESTRUCTURAL: Prohibido usar la cadena literal 'N/D'. Prohibido crear secciones finales redundantes terminadas en ':' o repetir `PETICIÓN CONCRETA`, `ANEXOS` y `NOTIFICACIONES` dentro de `secciones`.
 
 Devuelve ÚNICAMENTE JSON válido con esta estructura:
 {{
   "titulo_documento": "...",
   "encabezado_autoridad": "SEÑOR/A ...",
-  "referencia_causa": "CAUSA N.° ... / NDD N.° ... / BOLETA N.° ... (si aplica)",
+  "referencia_causa": "JUICIO N.° ... / CAUSA N.° ... / NDD N.° ... (según corresponda)",
   "compareciente_introduccion": "...",
   "secciones": [
     {{
@@ -1530,6 +1721,8 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
             preferred_model=self.settings.GEMINI_MODEL_REASONING,
             telemetry=telemetry,
             temperature=0.15,
+            timeout_seconds=max(self.settings.GEMINI_TIMEOUT_SECONDS, 55.0),
+            max_output_tokens=16384,
         )
 
     def _deterministic_pleading(
@@ -1869,29 +2062,43 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
             ]
 
         elif tipo == "CONTESTACION_DEMANDA_COGEP":
+            juez_txt = f"\n(Atn. {extra['juez_o_fiscal']})" if extra.get("juez_o_fiscal") else ""
             encabezado = (
-                f"SEÑOR/A JUEZ/A DE LA {unidad_judicial.upper()}"
+                f"SEÑOR/A JUEZ/A DE LA {unidad_judicial.upper()}{juez_txt}"
                 if unidad_judicial
-                else f"SEÑOR/A JUEZ/A DE LA UNIDAD JUDICIAL COMPETENTE DEL CANTÓN {canton.upper()}"
+                else f"SEÑOR/A JUEZ/A DE LA UNIDAD JUDICIAL COMPETENTE DEL CANTÓN {canton.upper()}{juez_txt}"
             )
-            referencia = f"CAUSA N.° {satje} — CONTESTACIÓN A LA DEMANDA"
+            is_sumario_ninez = any(
+                k in f"{matter_nombre} {problema_juridico} {relato_hechos}".lower()
+                for k in ("alimentos", "niñez", "familia", "paternidad", "tenencia", "visitas", "sumario")
+            )
+            via_txt = (
+                "en el procedimiento sumario dentro del término legal previsto en el Art. 333 numeral 3 del COGEP"
+                if is_sumario_ninez
+                else "cumpliendo oportunamente los requisitos previstos en los Arts. 151 y 152 del COGEP"
+            )
+            referencia = f"JUICIO N.° {satje} — CONTESTACIÓN A LA DEMANDA"
             tel_txt = f", teléfono {extra.get('telefono')}" if extra.get("telefono") else ""
+            edad_intro = f" ({edad_nac})" if edad_nac else ""
             ec_txt = f", de estado civil {extra['estado_civil']}" if extra.get("estado_civil") else ""
-            prof_txt = f", profesión/ocupación {extra['profesion_ocupacion']}" if extra.get("profesion_ocupacion") else ""
+            prof_txt = f", ocupación {extra['profesion_ocupacion']}" if extra.get("profesion_ocupacion") else ""
             intro = (
-                f"Yo, {nombre_actor}, portador/a de la cédula de ciudadanía / RUC N.° {cedula_actor}"
+                f"Yo, {nombre_actor}, ecuatoriano/a, mayor de edad{edad_intro}, portador/a de la cédula de ciudadanía / RUC N.° {cedula_actor}"
                 f"{ec_txt}{prof_txt}, domiciliado/a en {domicilio_actor}{tel_txt}, con correo electrónico {correo_actor}, "
-                f"dentro del proceso N.° {satje} seguido en mi contra por {nombre_contraparte} (C.C./RUC {cedula_contraparte}), "
-                "comparezco ante su Autoridad y presento formal CONTESTACIÓN A LA DEMANDA cumpliendo los requisitos de los Arts. 151 y 152 del COGEP:"
+                f"dentro de la causa N.° {satje} instaurada en mi contra por {nombre_contraparte} (C.C./RUC {cedula_contraparte}), "
+                f"comparezco ante su Autoridad, {via_txt}, y presento formal CONTESTACIÓN A LA DEMANDA:"
             )
             excepciones_list = (
                 list(estrategia.get("bloque_accionado", {}).get("excepciones_previas") or [])
-                or ["Inexistencia de vicios formales u objeción a la legitimación o cuantía de la pretensión conforme al Art. 153 COGEP, según mérito procesal."]
+                or ["Con lealtad procesal, no deduzco excepciones previas meramente dilatorias (Art. 153 COGEP), solicitando sin perjuicio de ello el saneamiento procesal oportuno en Audiencia (Art. 294 / Art. 333.4 COGEP) frente a cualquier error material de sorteo o cuantía."]
             )
             defensa_fondo = (
                 (estrategia.get("bloque_accionado") or {}).get("defensa_de_fondo")
-                or f"Niego pura, simple y categóricamente los fundamentos de hecho no acreditados por {nombre_contraparte} y objeto la autenticidad de documentos simples (Art. 151 COGEP)."
+                or f"Niego pura, simple y categóricamente todos los fundamentos de hecho y pretensiones económicas desproporcionadas no acreditadas por {nombre_contraparte}, objetando expresamente la autenticidad y eficacia probatoria de documentos simples (Art. 151 COGEP)."
             )
+            dual_planes = estrategia.get("estrategia_dual_planes") or {}
+            plan_a = dual_planes.get("plan_a_estrategia_principal") or ""
+            plan_b = dual_planes.get("plan_b_estrategia_subsidiaria") or ""
             secciones = [
                 PleadingSection(
                     numero_romano="I",
@@ -1907,32 +2114,34 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
                     titulo="PRONUNCIAMIENTO EXPRESO SOBRE PRETENSIONES, HECHOS Y AUTENTICIDAD DOCUMENTAL (ART. 151 COGEP)",
                     parrafos=[
                         defensa_fondo,
-                        f"Controversia jurídica: {problema_juridico}",
+                        f"Controversia jurídica central: {problema_juridico}",
                     ],
                     items_numerados=hechos_list,
                 ),
                 PleadingSection(
                     numero_romano="III",
-                    titulo="EXCEPCIONES PREVIAS TAXATIVAS (ART. 153 COGEP)",
-                    parrafos=["De conformidad con el Art. 153 del COGEP, planteo las siguientes defensas y excepciones pertinentes:"],
+                    titulo="EXCEPCIONES PREVIAS Y SANEAMIENTO PROCESAL EN AUDIENCIA (ARTS. 153 Y 294 COGEP)",
+                    parrafos=["De conformidad con los Arts. 153, 294 y 333.4 del COGEP, formulo el siguiente pronunciamiento de saneamiento:"],
                     items_numerados=excepciones_list,
                 ),
                 PleadingSection(
                     numero_romano="IV",
-                    titulo="FUNDAMENTOS DE DERECHO, EXCEPCIONES DE FONDO Y JURISPRUDENCIA",
+                    titulo="FUNDAMENTOS DE DERECHO, DEFENSA DE FONDO Y JURISPRUDENCIA",
                     parrafos=[*fortalezas_c11[:3], *norm_lines, *jur_lines, *ref_lines],
                 ),
                 PleadingSection(
                     numero_romano="V",
-                    titulo="ANUNCIO DE LA TOTALIDAD DE MEDIOS PROBATORIOS (ARTS. 152, 159 Y 160 COGEP)",
-                    parrafos=["Al amparo del Art. 152 del COGEP anuncio con pertinencia, utilidad y conducencia los medios de prueba de descargo:"],
+                    titulo="ANUNCIO Y ACOMPAÑAMIENTO DE MEDIOS PROBATORIOS CON OBJETO Y PERTINENCIA (ARTS. 152, 159 Y 160 COGEP)",
+                    parrafos=[
+                        "Al amparo de los Arts. 152, 159, 160, 162 y 164 del COGEP anuncio y acompaño con precisión de objeto, pertinencia, conducencia y utilidad los medios probatorios de descargo:"
+                    ],
                     items_numerados=[*annexes, *hoja_c11[:3]],
                 ),
             ]
             peticiones = [
-                f"Se tenga por contestada oportunamente la demanda dentro del proceso N.° {satje} conforme a los Arts. 151 y 152 del COGEP.",
-                "Se tengan por anunciados y se admitan en audiencia los medios probatorios detallados y documentos adjuntos.",
-                f"En sentencia se rechacen las pretensiones infundadas propuestas por {nombre_contraparte} o se fije la obligación estrictamente acorde a la capacidad económica probada.",
+                f"Tener por contestada oportunamente la demanda dentro del proceso N.° {satje} y admitir íntegramente la prueba documental, pericial y testimonial anunciada (Arts. 151, 152 y 160 COGEP).",
+                plan_a or f"Plan Principal (Plan A): Desechar por improcedentes las pretensiones excesivas o no acreditadas de {nombre_contraparte}.",
+                plan_b or "Plan Subsidiario (Plan B): En el evento de declararse obligación, fijarla estrictamente acorde a la capacidad económica objetivamente acreditada y parámetros legales vigentes.",
                 *(["Instrucción adicional aplicada: " + instrucciones] if instrucciones.strip() else []),
             ]
 
