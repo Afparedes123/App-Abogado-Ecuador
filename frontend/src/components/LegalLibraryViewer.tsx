@@ -362,7 +362,7 @@ export function LegalLibraryViewer({
               Biblioteca Normativa Oficial del Ecuador (PDF Actualizado)
             </h2>
             <p className="mt-0.5 text-xs text-slate-600">
-              Busca cualquier código, ley orgánica o reglamento vigente del Ecuador. El sistema valida PDFs oficiales, detecta reformas del Registro Oficial y permite buscar por artículos o palabras clave por página.
+              Busca cualquier código, ley orgánica o reglamento vigente del Ecuador. El sistema consulta prioritariamente la Biblioteca Digital de la Defensoría Pública y portales oficiales, valida la integridad normativa y permite buscar por artículos o palabras clave.
             </p>
           </div>
         </div>
@@ -479,7 +479,7 @@ export function LegalLibraryViewer({
       {resolving && (
         <div className="flex items-center justify-center gap-3 rounded-2xl border border-blue-200 bg-blue-50/60 p-10 text-sm font-medium text-blue-900">
           <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
-          Verificando PDF oficial ecuatoriano, integridad documental y reformas en el Registro Oficial...
+          Consultando Biblioteca Digital de la Defensoría Pública y validando vigencia normativa...
         </div>
       )}
 

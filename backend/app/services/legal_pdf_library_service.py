@@ -45,6 +45,8 @@ STORAGE_NORMATIVA_DIR = BACKEND_ROOT / "storage" / "normativa_pdfs"
 CACHE_TTL_DAYS = 7
 
 ECUADOR_PDF_DOMAINS: Tuple[str, ...] = (
+    "biblioteca.defensoria.gob.ec",
+    "defensoria.gob.ec",
     "registroficial.gob.ec",
     "asambleanacional.gob.ec",
     "funcionjudicial.gob.ec",
@@ -58,6 +60,244 @@ ECUADOR_PDF_DOMAINS: Tuple[str, ...] = (
     "lexis.com.ec",
     "oas.org",
 )
+
+# Catálogo directo de fuentes verificadas en la Biblioteca Digital de la Defensoría Pública (DSpace)
+# Se consulta el /handle/37000/{id} para obtener siempre el último bitstream PDF subido (con fallback directo).
+DEFENSORIA_OFFICIAL_SOURCES: Dict[str, List[Dict[str, str]]] = {
+    "coip": [
+        {
+            "handle_url": "https://biblioteca.defensoria.gob.ec/handle/37000/3817",
+            "title": "Código Orgánico Integral Penal, COIP — Biblioteca Digital Defensoría Pública (R.O. 382 2-X-2026)",
+        },
+    ],
+    "cogep": [
+        {
+            "handle_url": "https://biblioteca.defensoria.gob.ec/handle/37000/4069",
+            "pdf_url": "https://biblioteca.defensoria.gob.ec/bitstream/37000/4069/10/C%C3%B3digo%20Org%C3%A1nico%20General%20de%20Procesos%2C%20COGEP......pdf",
+            "title": "Código Orgánico General de Procesos, COGEP — Biblioteca Digital Defensoría Pública (R.O. 392 19-X-2026)",
+        },
+    ],
+    "cre": [
+        {
+            "handle_url": "https://biblioteca.defensoria.gob.ec/handle/37000/4083",
+            "pdf_url": "https://biblioteca.defensoria.gob.ec/bitstream/37000/4083/1/Constituci%C3%B3n%20de%20la%20Rep%C3%BAblica%20del%20Ecuador.%20Actualizada.pdf",
+            "title": "Constitución de la República del Ecuador Actualizada — Biblioteca Digital Defensoría Pública",
+        },
+    ],
+    "codigo-civil": [
+        {
+            "handle_url": "https://biblioteca.defensoria.gob.ec/handle/37000/3410",
+            "pdf_url": "https://biblioteca.defensoria.gob.ec/bitstream/37000/3410/1/C%C3%B3digo%20Civil%20%28%C3%9Altima%20reforma%2014-03-2022%29.pdf",
+            "title": "Código Civil del Ecuador — Biblioteca Digital Defensoría Pública",
+        },
+    ],
+    "cona": [
+        {
+            "handle_url": "https://biblioteca.defensoria.gob.ec/handle/37000/3365",
+            "pdf_url": "https://biblioteca.defensoria.gob.ec/bitstream/37000/3365/1/C%C3%B3digo%20de%20la%20Ni%C3%B1ez%20y%20Adolescencia%20%2817-01-2022%29.pdf",
+            "title": "Código de la Niñez y Adolescencia (CONA) — Biblioteca Digital Defensoría Pública",
+        },
+    ],
+    "codigo-trabajo": [
+        {
+            "handle_url": "https://biblioteca.defensoria.gob.ec/handle/37000/3364",
+            "title": "Código del Trabajo — Biblioteca Digital Defensoría Pública",
+        },
+    ],
+    "coa": [
+        {
+            "handle_url": "https://biblioteca.defensoria.gob.ec/handle/37000/4259",
+            "title": "Código Orgánico Administrativo, COA — Biblioteca Digital Defensoría Pública (R.O. 149 13-I-2026)",
+        },
+    ],
+    "lottstv": [
+        {
+            "handle_url": "https://biblioteca.defensoria.gob.ec/handle/37000/3371",
+            "pdf_url": "https://biblioteca.defensoria.gob.ec/bitstream/37000/3371/1/Ley%20Org%C3%A1nica%20de%20Transporte%20%20%2810-08-2021%29.pdf",
+            "title": "Ley Orgánica de Transporte Terrestre, Tránsito y Seguridad Vial (LOTTTSV) — Biblioteca Digital Defensoría Pública",
+        },
+    ],
+    "logjcc": [
+        {
+            "handle_url": "https://biblioteca.defensoria.gob.ec/handle/37000/3823",
+            "pdf_url": "https://biblioteca.defensoria.gob.ec/bitstream/37000/3823/3/Ley%20Org%C3%A1nica%20de%20Garant%C3%ADas%20Jurisdiccionales%20y%20Control%20Constitucional.%20%C3%9Altima%20reforma.pdf",
+            "title": "Ley Orgánica de Garantías Jurisdiccionales y Control Constitucional (LOGJCC) — Biblioteca Digital Defensoría Pública",
+        },
+    ],
+    "losep": [
+        {
+            "handle_url": "https://biblioteca.defensoria.gob.ec/handle/37000/4070",
+            "pdf_url": "https://biblioteca.defensoria.gob.ec/bitstream/37000/4070/10/LEY%20ORG%C3%81NICA%20DEL%20SERVICIO%20P%C3%9ABLICO.pdf",
+            "title": "Ley Orgánica del Servicio Público (LOSEP) — Biblioteca Digital Defensoría Pública",
+        },
+    ],
+    "cootad": [
+        {
+            "handle_url": "https://biblioteca.defensoria.gob.ec/handle/37000/495",
+            "pdf_url": "https://biblioteca.defensoria.gob.ec/bitstream/37000/495/1/C%C3%B3digo%20org%C3%A1nico%20de%20organizaci%C3%B3n%20territorial%2C%20autonom%C3%ADa%20y%20descentralizaci%C3%B3n%20%28COOTAD%29.pdf",
+            "title": "Código Orgánico de Organización Territorial, Autonomía y Descentralización (COOTAD) — Biblioteca Digital Defensoría Pública",
+        },
+    ],
+    "cofj": [
+        {
+            "handle_url": "https://biblioteca.defensoria.gob.ec/handle/37000/3818",
+            "title": "Código Orgánico de la Función Judicial (COFJ) Actualizado — Biblioteca Digital Defensoría Pública (R.O. 189 26-III-2026)",
+        },
+        {
+            "handle_url": "https://biblioteca.defensoria.gob.ec/handle/37000/3363",
+            "title": "Código Orgánico de la Función Judicial (COFJ) — Biblioteca Digital Defensoría Pública (R.O. 382 2-X-2026)",
+        },
+    ],
+    "losncp": [
+        {
+            "handle_url": "https://biblioteca.defensoria.gob.ec/handle/37000/3824",
+            "title": "Ley Orgánica del Sistema Nacional de Contratación Pública (LOSNCP) — Biblioteca Digital Defensoría Pública (R.O. 140 7-X-2025)",
+        },
+    ],
+}
+
+
+def _is_defensoria_url(url: str) -> bool:
+    low = (url or "").lower()
+    return "biblioteca.defensoria.gob.ec" in low or "defensoria.gob.ec/bitstream/" in low
+
+
+def _extract_defensoria_pdf_urls_from_html(
+    html_text: str,
+    base_url: str = "https://biblioteca.defensoria.gob.ec",
+) -> List[str]:
+    """Extrae URLs directas de PDFs bitstream desde una página DSpace de biblioteca.defensoria.gob.ec."""
+    import html as _html
+    import re as _re
+    from urllib.parse import urljoin
+
+    if not html_text:
+        return []
+
+    raw_urls: List[str] = []
+    # 1. Meta tag estándar DSpace (<meta name="citation_pdf_url" content="...">)
+    for m in _re.finditer(
+        r'<meta\b[^>]*name=["\']citation_pdf_url["\'][^>]*content=["\']([^"\']+)["\']',
+        html_text,
+        flags=_re.IGNORECASE,
+    ):
+        raw_urls.append(_html.unescape(m.group(1).strip()))
+    for m in _re.finditer(
+        r'<meta\b[^>]*content=["\']([^"\']+)["\'][^>]*name=["\']citation_pdf_url["\']',
+        html_text,
+        flags=_re.IGNORECASE,
+    ):
+        raw_urls.append(_html.unescape(m.group(1).strip()))
+
+    # 2. Enlaces bitstream (.pdf) dentro del HTML del ítem
+    for m in _re.finditer(
+        r'href=["\']([^"\']*/bitstream/[^"\']+\.pdf(?:\?[^"\']*)?)["\']',
+        html_text,
+        flags=_re.IGNORECASE,
+    ):
+        raw_urls.append(_html.unescape(m.group(1).strip()))
+
+    # 3. Normalizar, deduplicar y priorizar secuencias bitstream más altas (ediciones más recientes)
+    seen = set()
+    normalized: List[Tuple[int, str]] = []
+    for raw in raw_urls:
+        abs_url = urljoin(base_url, raw)
+        if abs_url in seen:
+            continue
+        seen.add(abs_url)
+        seq_match = _re.search(r"/bitstream/\d+/\d+/(\d+)/", abs_url)
+        seq_num = int(seq_match.group(1)) if seq_match else 0
+        normalized.append((seq_num, abs_url))
+
+    normalized.sort(key=lambda item: item[0], reverse=True)
+    return [u for _, u in normalized]
+
+
+def _extract_defensoria_search_handles_from_html(
+    html_text: str,
+    target_title: str,
+    target_sigla: str = "",
+    base_url: str = "https://biblioteca.defensoria.gob.ec",
+) -> List[Dict[str, str]]:
+    """Extrae y rankea enlaces /handle/37000/{id} desde resultados DSpace (/discover o /simple-search)."""
+    import html as _html
+    import re as _re
+    import unicodedata as _ud
+    from urllib.parse import urljoin
+
+    if not html_text:
+        return []
+
+    def _norm(txt: str) -> str:
+        s = _ud.normalize("NFKD", txt or "").encode("ascii", "ignore").decode("ascii").lower()
+        return _re.sub(r"\s+", " ", _re.sub(r"[^a-z0-9\s]", " ", s)).strip()
+
+    stopwords = {
+        "ley", "organica", "codigo", "organico", "reglamento", "general", "del", "de",
+        "la", "el", "los", "las", "para", "por", "en", "ecuador", "vigente", "actualizado",
+    }
+    target_tokens = {w for w in _norm(target_title).split() if len(w) >= 3 and w not in stopwords}
+    sigla_norm = _norm(target_sigla)
+
+    candidates: List[Tuple[int, str, str]] = []
+    seen_handles = set()
+    for m in _re.finditer(
+        r'<a\b[^>]*href=["\']([^"\']*/handle/37000/(\d+)(?:\?[^"\']*)?)["\'][^>]*>(.*?)</a>',
+        html_text,
+        flags=_re.IGNORECASE | _re.DOTALL,
+    ):
+        href_raw = _html.unescape(m.group(1).strip()).split("?")[0]
+        item_id = int(m.group(2))
+        # Ignorar nodos raíz de comunidades/colecciones conocidos (2=Marco legal, 11=Leyes, 12=Reglamentos)
+        if item_id in {1, 2, 3, 4, 5, 10, 11, 12, 13, 14}:
+            continue
+        title_clean = _re.sub(r"<[^>]+>", " ", _html.unescape(m.group(3)))
+        title_clean = _re.sub(r"\s+", " ", title_clean).strip()
+        if len(title_clean) < 4:
+            continue
+        abs_handle = urljoin(base_url, href_raw)
+        if abs_handle in seen_handles:
+            continue
+        seen_handles.add(abs_handle)
+
+        t_norm = _norm(title_clean)
+        if any(
+            bad in t_norm
+            for bad in (
+                "proyecto de ley",
+                "ley organica reformatoria",
+                "ley reformatoria",
+                "reforma al reglamento interno",
+                "resolucion dp",
+                "prision preventiva",
+                "debate ",
+                "diagnostico ",
+                "borrador",
+                "convenio ",
+                "revista ",
+                "tesis ",
+                "see",
+            )
+        ):
+            continue
+
+        score = 0
+        t_words = set(t_norm.split())
+        if target_tokens:
+            overlap = len(target_tokens & t_words)
+            if overlap == 0 and (not sigla_norm or sigla_norm not in t_words):
+                continue
+            score += overlap * 20
+        if sigla_norm and sigla_norm in t_words:
+            score += 25
+        if _norm(target_title) and _norm(target_title) in t_norm:
+            score += 45
+        if "actualizad" in t_norm or "reforma" in t_norm:
+            score += 5
+        candidates.append((score, abs_handle, title_clean))
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    return [{"url": u, "title": t} for score, u, t in candidates[:5] if score > 0]
 
 HIGH_REFORM_SLUGS = {
     "coip",
@@ -88,57 +328,57 @@ MAJOR_CODIFIED_MIN_PAGES: Dict[str, int] = {
     "ley-companias": 25,
 }
 
-# Repositorio de enlaces oficiales verificados (.gob.ec) para cuerpos legales codificados ecuatorianos.
+# Repositorio de enlaces oficiales verificados (Defensoría Pública / .gob.ec) para cuerpos legales codificados ecuatorianos.
 # Solo se inyectan en el torneo en modo producción en vivo (cuando no hay mock de tests) para evitar falsos 502 o revistas.
 OFFICIAL_DIRECT_PDF_URLS: Dict[str, List[Dict[str, str]]] = {
     "coip": [
         {
+            "url": "https://biblioteca.defensoria.gob.ec/handle/37000/3817",
+            "title": "Código Orgánico Integral Penal COIP (Biblioteca Digital Defensoría Pública, R.O. 382 2-X-2026)",
+        },
+        {
             "url": "https://www.defensa.gob.ec/wp-content/uploads/downloads/2024/05/COIP.pdf",
             "title": "Código Orgánico Integral Penal COIP (Ministerio de Defensa Nacional, mod. 2024)",
-        },
-        {
-            "url": "https://www.presidencia.gob.ec/wp-content/uploads/2024/04/CODIGO_ORGANICO_INTEGRAL_PENAL_COIP.pdf",
-            "title": "Código Orgánico Integral Penal COIP (Presidencia de la República, mod. 2024)",
-        },
-        {
-            "url": "https://www.igualdadgenero.gob.ec/wp-content/uploads/2023/03/CODIGO-ORGANICO-INTEGRAL-PENAL-COIP.pdf",
-            "title": "Código Orgánico Integral Penal COIP (Codificado 2023)",
         },
     ],
     "cogep": [
         {
-            "url": "https://www.finanzaspopulares.gob.ec/wp-content/uploads/2021/09/cogep.pdf",
-            "title": "Código Orgánico General de Procesos COGEP (Codificación oficial .gob.ec)",
+            "url": "https://biblioteca.defensoria.gob.ec/handle/37000/4069",
+            "title": "Código Orgánico General de Procesos COGEP (Biblioteca Digital Defensoría Pública, R.O. 392 19-X-2026)",
         },
         {
-            "url": "https://www.defensa.gob.ec/wp-content/uploads/downloads/2021/03/COGEP_act_feb-2021.pdf",
-            "title": "Código Orgánico General de Procesos COGEP (Ministerio de Defensa Nacional)",
+            "url": "https://biblioteca.defensoria.gob.ec/bitstream/37000/4069/10/C%C3%B3digo%20Org%C3%A1nico%20General%20de%20Procesos%2C%20COGEP......pdf",
+            "title": "Código Orgánico General de Procesos COGEP (Bitstream Oficial Defensoría Pública)",
+        },
+        {
+            "url": "https://www.finanzaspopulares.gob.ec/wp-content/uploads/2021/09/cogep.pdf",
+            "title": "Código Orgánico General de Procesos COGEP (Codificación oficial .gob.ec)",
         },
     ],
     "cre": [
         {
-            "url": "https://www.tce.gob.ec/wp-content/uploads/2022/01/Constitucion-de-la-Republica-del-Ecuador.pdf",
-            "title": "Constitución de la República del Ecuador (Tribunal Contencioso Electoral)",
+            "url": "https://biblioteca.defensoria.gob.ec/bitstream/37000/4083/1/Constituci%C3%B3n%20de%20la%20Rep%C3%BAblica%20del%20Ecuador.%20Actualizada.pdf",
+            "title": "Constitución de la República del Ecuador Actualizada (Biblioteca Digital Defensoría Pública)",
         },
         {
-            "url": "https://www.defensa.gob.ec/wp-content/uploads/downloads/2021/02/Constitucion-de-la-Republica-del-Ecuador_act_ene-2021.pdf",
-            "title": "Constitución de la República del Ecuador (Ministerio de Defensa Nacional)",
+            "url": "https://www.tce.gob.ec/wp-content/uploads/2022/01/Constitucion-de-la-Republica-del-Ecuador.pdf",
+            "title": "Constitución de la República del Ecuador (Tribunal Contencioso Electoral)",
         },
     ],
     "codigo-civil": [
         {
-            "url": "https://www.gob.ec/sites/default/files/regulations/2025-11/Documento_C%C3%B3digo-civil.pdf",
-            "title": "Código Civil del Ecuador (Portal Oficial gob.ec)",
+            "url": "https://biblioteca.defensoria.gob.ec/bitstream/37000/3410/1/C%C3%B3digo%20Civil%20%28%C3%9Altima%20reforma%2014-03-2022%29.pdf",
+            "title": "Código Civil del Ecuador (Biblioteca Digital Defensoría Pública)",
         },
         {
-            "url": "https://www.presidencia.gob.ec/wp-content/uploads/2024/07/CODIGO_CIVIL-2024-06-27.pdf",
-            "title": "Código Civil del Ecuador (Presidencia de la República, mod. 2024)",
+            "url": "https://www.gob.ec/sites/default/files/regulations/2025-11/Documento_C%C3%B3digo-civil.pdf",
+            "title": "Código Civil del Ecuador (Portal Oficial gob.ec)",
         },
     ],
     "codigo-trabajo": [
         {
-            "url": "https://www.presidencia.gob.ec/wp-content/uploads/2024/05/CODIGO_DEL_TRABAJO_2024.pdf",
-            "title": "Código del Trabajo (Presidencia de la República, mod. 2024)",
+            "url": "https://biblioteca.defensoria.gob.ec/handle/37000/3364",
+            "title": "Código del Trabajo (Biblioteca Digital Defensoría Pública)",
         },
         {
             "url": "https://www.registrospublicos.gob.ec/wp-content/uploads/downloads/2024/06/CODIGO-DE-TRABAJO.pdf",
@@ -147,28 +387,68 @@ OFFICIAL_DIRECT_PDF_URLS: Dict[str, List[Dict[str, str]]] = {
     ],
     "coa": [
         {
-            "url": "https://gadpabloarenas.gob.ec/wp-content/uploads/2026/08/CODIGO_ORGANICO_ADMINISTRATIVO_COA-34.pdf",
-            "title": "Código Orgánico Administrativo COA (Codificado 2024)",
+            "url": "https://biblioteca.defensoria.gob.ec/handle/37000/4259",
+            "title": "Código Orgánico Administrativo COA (Biblioteca Digital Defensoría Pública, R.O. 149 13-I-2026)",
         },
         {
-            "url": "https://www.pimampiro.gob.ec/images/documents/COA.pdf",
-            "title": "Código Orgánico Administrativo COA (Codificado 2023)",
+            "url": "https://gadpabloarenas.gob.ec/wp-content/uploads/2026/08/CODIGO_ORGANICO_ADMINISTRATIVO_COA-34.pdf",
+            "title": "Código Orgánico Administrativo COA (Codificado 2024)",
         },
     ],
     "cona": [
         {
-            "url": "https://www.gob.ec/sites/default/files/regulations/2018-09/Documento_C%C3%B3digo-Ni%C3%B1ez-Adolescencia.pdf",
-            "title": "Código de la Niñez y Adolescencia CONA (Portal Oficial gob.ec)",
+            "url": "https://biblioteca.defensoria.gob.ec/bitstream/37000/3365/1/C%C3%B3digo%20de%20la%20Ni%C3%B1ez%20y%20Adolescencia%20%2817-01-2022%29.pdf",
+            "title": "Código de la Niñez y Adolescencia CONA (Biblioteca Digital Defensoría Pública)",
         },
         {
-            "url": "https://www.igualdad.gob.ec/wp-content/uploads/downloads/2017/11/codigo_ninezyadolescencia.pdf",
-            "title": "Código de la Niñez y Adolescencia CONA (CNII)",
+            "url": "https://www.gob.ec/sites/default/files/regulations/2018-09/Documento_C%C3%B3digo-Ni%C3%B1ez-Adolescencia.pdf",
+            "title": "Código de la Niñez y Adolescencia CONA (Portal Oficial gob.ec)",
         },
     ],
     "lottstv": [
         {
+            "url": "https://biblioteca.defensoria.gob.ec/bitstream/37000/3371/1/Ley%20Org%C3%A1nica%20de%20Transporte%20%20%2810-08-2021%29.pdf",
+            "title": "Ley Orgánica de Transporte Terrestre, Tránsito y Seguridad Vial LOTTTSV (Biblioteca Digital Defensoría Pública)",
+        },
+        {
             "url": "https://gobiernoabierto.quito.gob.ec/Archivos/Transparencia/2023/08agosto/A2/ANEXOS/PROCU_LOTTTSV.pdf",
             "title": "Ley Orgánica de Transporte Terrestre, Tránsito y Seguridad Vial LOTTTSV (Codificada)",
+        },
+    ],
+    "logjcc": [
+        {
+            "url": "https://biblioteca.defensoria.gob.ec/bitstream/37000/3823/3/Ley%20Org%C3%A1nica%20de%20Garant%C3%ADas%20Jurisdiccionales%20y%20Control%20Constitucional.%20%C3%9Altima%20reforma.pdf",
+            "title": "Ley Orgánica de Garantías Jurisdiccionales y Control Constitucional LOGJCC (Biblioteca Digital Defensoría Pública)",
+        },
+    ],
+    "losep": [
+        {
+            "url": "https://biblioteca.defensoria.gob.ec/bitstream/37000/4070/10/LEY%20ORG%C3%81NICA%20DEL%20SERVICIO%20P%C3%9ABLICO.pdf",
+            "title": "Ley Orgánica del Servicio Público LOSEP (Biblioteca Digital Defensoría Pública)",
+        },
+    ],
+    "cootad": [
+        {
+            "url": "https://biblioteca.defensoria.gob.ec/bitstream/37000/495/1/C%C3%B3digo%20org%C3%A1nico%20de%20organizaci%C3%B3n%20territorial%2C%20autonom%C3%ADa%20y%20descentralizaci%C3%B3n%20%28COOTAD%29.pdf",
+            "title": "Código Orgánico de Organización Territorial COOTAD (Biblioteca Digital Defensoría Pública)",
+        },
+    ],
+    "cofj": [
+        {
+            "url": "https://biblioteca.defensoria.gob.ec/handle/37000/3818",
+            "title": "Código Orgánico de la Función Judicial COFJ Actualizado (Biblioteca Digital Defensoría Pública, R.O. 189 26-III-2026)",
+        },
+    ],
+    "losncp": [
+        {
+            "url": "https://biblioteca.defensoria.gob.ec/handle/37000/3824",
+            "title": "Ley Orgánica del Sistema Nacional de Contratación Pública LOSNCP (Biblioteca Digital Defensoría Pública, R.O. 140 7-X-2025)",
+        },
+    ],
+    "ley-companias": [
+        {
+            "url": "https://epp.gob.ec/ley%20de%20transparencia/transparencia/2026/01/anexos/ley_de_companias.pdf",
+            "title": "Ley de Compañías del Ecuador (Actualizada 2026 .gob.ec)",
         },
     ],
 }
@@ -214,14 +494,47 @@ NON_STATUTE_URL_TITLE_MARKERS = (
     "sentencia",
     "dictamen",
     "resolucion-cnj",
+    "resolucion-dp",
+    "resolucion dp-",
+    "resolucion-no",
+    "borrador",
+    "diagnostico-sobre",
+    "diagnostico sobre",
+    "diagnostico_sobre",
+    "diagnostico-de",
+    "diagnostico de ",
+    "implementacion-de-los-procedimientos",
+    "implementacion de los procedimientos",
+    "proteccionderechos",
+    "juntas-metropolitanas",
+    "juntas metropolitanas",
+    "debate-",
+    "manual-de",
+    "manual de ",
+    "cartilla",
+    "guia-metodologica",
+    "guia metodologica",
+    "informe-de-gestion",
+    "informe de gestion",
+    "convenio",
+    "prision-preventiva",
+    "prision preventiva",
+    "defenderse-desde",
+    "reglamento-interno-de-trabajo",
+    "reglamento interno de trabajo",
 )
 
 
 def _is_non_statute_hit(url: str, title: str, slug: str = "") -> bool:
-    """Detecta rápidamente por URL o título si el candidato es una revista, tesis, sentencia o proyecto de ley."""
+    """Detecta rápidamente por URL o título si el candidato es una revista, tesis, sentencia, borrador o diagnóstico."""
     if slug.startswith("ley-reformatoria"):
         return False
-    blob = _strip_accents(f"{url} {title}").lower()
+    from urllib.parse import unquote
+
+    decoded_url = unquote(url or "")
+    blob = _strip_accents(f"{decoded_url} {title}").lower()
+    if slug == "losep" and "servicio civil y carrera administrativa" in blob:
+        return True
     return any(marker in blob for marker in NON_STATUTE_URL_TITLE_MARKERS)
 
 MONTHS_ES: Dict[str, int] = {
@@ -465,9 +778,23 @@ def validate_real_ecuadorian_pdf(
                     f"PDF rechazado: corresponde a revista jurídica o publicación académica ('{jm}'), no al cuerpo legal."
                 )
 
-        # 2. Rechazo estricto de proyectos de ley, informes legislativos y reformas sueltas
+        # 2. Rechazo estricto de proyectos de ley, borradores, diagnósticos e informes no normativos
         cover_norm = head_norm[:2200]
         draft_markers = (
+            "borrador",
+            "diagnostico sobre",
+            "diagnostico de la",
+            "diagnostico institucional",
+            "implementacion de los procedimientos",
+            "juntas metropolitanas de proteccion",
+            "documento de trabajo",
+            "estudio sociojuridico",
+            "resumen ejecutivo",
+            "metodologia de investigacion",
+            "manual de",
+            "guia metodologica",
+            "cartilla informativa",
+            "prision preventiva en el ecuador",
             "proyecto de ley",
             "proyecto de codigo",
             "proyecto reformatorio",
@@ -479,8 +806,18 @@ def validate_real_ecuadorian_pdf(
         )
         for dm in draft_markers:
             if dm in cover_norm:
+                # Las leyes ya promulgadas en Registro Oficial suelen abrir diciendo
+                # "La Asamblea Nacional discutió y aprobó el proyecto de Código/Ley..."
+                if dm in ("proyecto de ley", "proyecto de codigo", "proyecto reformatorio"):
+                    cleaned_cover = re.sub(
+                        r"(?:discutio\s+y\s+)?aprob[oó]\s+el\s+" + re.escape(dm),
+                        " ",
+                        cover_norm,
+                    )
+                    if dm not in cleaned_cover:
+                        continue
                 raise ValueError(
-                    f"PDF rechazado: corresponde a un proyecto de ley o informe de debate ('{dm}'), no a la norma codificada."
+                    f"PDF rechazado: corresponde a un borrador, diagnóstico o proyecto de ley ('{dm}'), no a la norma codificada."
                 )
 
         if not resolved.slug.startswith("ley-reformatoria"):
@@ -621,16 +958,18 @@ def _build_offline_compendium_pdf(resolved: ResolvedCodeQuery) -> bytes:
 
 
 class LegalPdfLibraryService:
-    """Servicio con Torneo de Candidatos por Fecha y Radar de Reformas Posteriores (Capa 13 Blindada)."""
+    """Servicio con Fast-Path Defensoría Pública, Torneo por Fecha y Radar de Reformas (Capa 13 Blindada)."""
 
     def __init__(
         self,
         tavily_search_fn: Optional[Callable[[str, List[str], int], List[Dict[str, Any]]]] = None,
         download_bytes_fn: Optional[Callable[[str], Tuple[bytes, str]]] = None,
+        fetch_html_fn: Optional[Callable[[str], str]] = None,
     ) -> None:
         self.settings = get_settings()
         self._custom_tavily_fn = tavily_search_fn
         self._custom_download_fn = download_bytes_fn
+        self._custom_html_fn = fetch_html_fn
         STORAGE_NORMATIVA_DIR.mkdir(parents=True, exist_ok=True)
 
     def _tavily_search(self, query: str, domains: Sequence[str], max_results: int = 5) -> List[Dict[str, Any]]:
@@ -649,36 +988,139 @@ class LegalPdfLibraryService:
             logger.warning("Error Tavily Biblioteca PDF '%s': %s", query, sanitize_sensitive_text(str(exc)))
             return []
 
+    def _fetch_html_text(self, url: str) -> str:
+        if self._custom_html_fn is not None:
+            return self._custom_html_fn(url)
+        if not _is_trusted_ecuador_pdf_url(url, allow_expanded=False):
+            return ""
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+            ),
+            "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+        }
+        try:
+            with httpx.Client(
+                timeout=httpx.Timeout(7.5, connect=3.5, read=6.5),
+                follow_redirects=True,
+                headers=headers,
+            ) as client:
+                resp = client.get(url)
+                if resp.status_code >= 400:
+                    return ""
+                ctype = (resp.headers.get("content-type") or "").lower()
+                if "pdf" in ctype:
+                    return ""
+                return resp.text or ""
+        except Exception as exc:
+            logger.debug("Fallo obteniendo HTML %s: %s", url, sanitize_sensitive_text(str(exc)))
+            return ""
+
+    def _collect_defensoria_candidates(self, resolved: ResolvedCodeQuery) -> List[Dict[str, Any]]:
+        """Obtiene bitstreams PDF actualizados desde biblioteca.defensoria.gob.ec (handles curados o búsqueda DSpace)."""
+        from urllib.parse import quote_plus
+
+        hits: List[Dict[str, Any]] = []
+        seen_urls = set()
+
+        def _append_handle_bitstreams(handle_url: str, fallback_title: str) -> None:
+            html_txt = self._fetch_html_text(handle_url)
+            if not html_txt:
+                return
+            for pdf_url in _extract_defensoria_pdf_urls_from_html(html_txt, base_url=handle_url):
+                if pdf_url not in seen_urls and not _is_non_statute_hit(pdf_url, fallback_title, resolved.slug):
+                    seen_urls.add(pdf_url)
+                    hits.append({"url": pdf_url, "title": fallback_title})
+
+        curated = DEFENSORIA_OFFICIAL_SOURCES.get(resolved.slug, [])
+        for entry in curated[:2]:
+            h_url = entry.get("handle_url") or ""
+            title = entry.get("title") or resolved.nombre_oficial
+            if h_url:
+                _append_handle_bitstreams(h_url, title)
+            direct_pdf = entry.get("pdf_url") or ""
+            if direct_pdf and direct_pdf not in seen_urls and not _is_non_statute_hit(direct_pdf, title, resolved.slug):
+                seen_urls.add(direct_pdf)
+                hits.append({"url": direct_pdf, "title": title})
+
+        # Si el código no está en el diccionario curado (o no devolvió bitstreams), descubrir vía DSpace Marco Legal Nacional
+        if not hits:
+            search_term = re.sub(r"\s+del\s+Ecuador$", "", resolved.nombre_oficial, flags=re.IGNORECASE).strip()
+            discover_url = (
+                "https://biblioteca.defensoria.gob.ec/discover"
+                f"?scope=37000%2F2&query={quote_plus(search_term)}&rpp=8"
+            )
+            disc_html = self._fetch_html_text(discover_url)
+            if disc_html:
+                matched_handles = _extract_defensoria_search_handles_from_html(
+                    disc_html, resolved.nombre_oficial, resolved.sigla
+                )
+                for m_item in matched_handles[:2]:
+                    _append_handle_bitstreams(m_item["url"], m_item["title"])
+
+        return hits
+
     def _download_pdf_bytes(self, url: str, allow_expanded: bool = False) -> Tuple[bytes, str]:
         if self._custom_download_fn is not None:
             return self._custom_download_fn(url)
         if not _is_trusted_ecuador_pdf_url(url, allow_expanded=allow_expanded):
             return b"", ""
 
-        attempts = 3
+        # Si recibimos un enlace /handle/ de la Defensoría Pública (no PDF directo), resolver su bitstream PDF primero
+        if (
+            _is_defensoria_url(url)
+            and "/handle/" in url.lower()
+            and not url.lower().split("?")[0].endswith(".pdf")
+        ):
+            html_txt = self._fetch_html_text(url)
+            for bitstream_url in _extract_defensoria_pdf_urls_from_html(html_txt, base_url=url):
+                if not _is_non_statute_hit(bitstream_url, "", ""):
+                    pdf_bytes, final_pdf = self._download_pdf_bytes(bitstream_url, allow_expanded=allow_expanded)
+                    if pdf_bytes:
+                        return pdf_bytes, final_pdf
+            return b"", ""
+
+        attempts = 2
         headers = {
             "User-Agent": (
                 "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                 "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
             ),
-            "Accept": "application/pdf,application/octet-stream,*/*;q=0.8",
+            "Accept": "application/pdf,application/xhtml+xml,*/*;q=0.8",
         }
+        timeout_cfg = httpx.Timeout(12.0, connect=4.0, read=12.0)
         for attempt in range(attempts):
             try:
-                with httpx.Client(timeout=18.0, follow_redirects=True, headers=headers) as client:
+                with httpx.Client(timeout=timeout_cfg, follow_redirects=True, headers=headers) as client:
                     resp = client.get(url)
                     if resp.status_code in (429, 502, 503, 504) and attempt < attempts - 1:
-                        time.sleep(min(3.0, 0.7 * (2 ** attempt)))
+                        time.sleep(0.45)
                         continue
                     if resp.status_code >= 400:
                         return b"", ""
                     final_url = str(resp.url)
                     if not _is_trusted_ecuador_pdf_url(final_url, allow_expanded=allow_expanded):
                         return b"", ""
+                    # Si la URL de Defensoría devolvió página HTML DSpace, extraer enlace bitstream .pdf
+                    ctype = (resp.headers.get("content-type") or "").lower()
+                    if "text/html" in ctype and _is_defensoria_url(final_url) and not resp.content.startswith(b"%PDF"):
+                        for bs_url in _extract_defensoria_pdf_urls_from_html(resp.text or "", base_url=final_url):
+                            if not _is_non_statute_hit(bs_url, "", ""):
+                                bs_resp = client.get(bs_url)
+                                if bs_resp.status_code < 400 and _is_trusted_ecuador_pdf_url(
+                                    str(bs_resp.url), allow_expanded=allow_expanded
+                                ):
+                                    return bs_resp.content, str(bs_resp.url)
+                        return b"", ""
                     return resp.content, final_url
+            except httpx.ConnectTimeout as exc:
+                # Falla rápida ante servidores .gob.ec caídos sin quemar múltiples reintentos largos
+                logger.debug("Timeout de conexión en %s: %s", url, sanitize_sensitive_text(str(exc)))
+                return b"", ""
             except (httpx.TimeoutException, httpx.TransportError, OSError) as exc:
                 if attempt < attempts - 1:
-                    time.sleep(min(3.0, 0.7 * (2 ** attempt)))
+                    time.sleep(0.45)
                     continue
                 logger.debug("Fallo descargando candidato PDF %s: %s", url, sanitize_sensitive_text(str(exc)))
                 return b"", ""
@@ -845,7 +1287,7 @@ class LegalPdfLibraryService:
         obsolete_cutoff = date(current_year - 2, 1, 1)
         is_high_reform = resolved.slug in HIGH_REFORM_SLUGS
 
-        # 1. Revisar caché local dentro del TTL de 7 días (salvo obsoleto en código de alta reforma)
+        # 1. Revisar caché local dentro del TTL de 7 días (validando además que no esté envenenado)
         cached = (
             db.query(NormativaPdfCache)
             .filter(NormativaPdfCache.slug == resolved.slug)
@@ -865,9 +1307,46 @@ class LegalPdfLibraryService:
                 cached.url_pdf_oficial, cached.nombre_oficial, resolved.slug
             )
             min_live_pages = MAJOR_CODIFIED_MIN_PAGES.get(resolved.slug, 3)
-            if "OFFLINE" not in (cached.estado_vigencia or "") and self._custom_download_fn is None:
+            is_offline_compendium = "OFFLINE" in (cached.estado_vigencia or "")
+            if not is_offline_compendium and self._custom_download_fn is None:
                 if cached.total_paginas < min_live_pages:
                     cache_is_statute = False
+
+            # Inspección ultrarrápida (págs 1-2) del PDF cacheado para purgar borradores/diagnósticos viejos en disco
+            if cache_is_statute and not is_offline_compendium and local_path.exists():
+                try:
+                    with pymupdf.open(local_path) as cdoc:
+                        cover_sample = "\n".join(
+                            (cdoc[i].get_text("text") or "") for i in range(min(2, cdoc.page_count))
+                        )
+                    cover_low = _strip_accents(cover_sample[:2200]).lower()
+                    if any(
+                        poison in cover_low
+                        for poison in (
+                            "borrador",
+                            "diagnostico sobre",
+                            "implementacion de los procedimientos",
+                            "juntas metropolitanas de proteccion",
+                            "revista juridica",
+                            "informe para primer debate",
+                        )
+                    ):
+                        cache_is_statute = False
+                except Exception:
+                    cache_is_statute = False
+
+            # En producción en vivo, migrar automáticamente una sola vez cachés previos de otros portales hacia Defensoría Pública
+            if (
+                cache_is_statute
+                and not is_offline_compendium
+                and self._custom_tavily_fn is None
+                and self._custom_download_fn is None
+                and self.settings.use_live_search
+                and resolved.slug in DEFENSORIA_OFFICIAL_SOURCES
+                and "defensoria.gob.ec" not in (cached.dominio_fuente or "").lower()
+            ):
+                cache_is_statute = False
+
             if (
                 local_path.exists()
                 and local_path.stat().st_size > 1024
@@ -911,97 +1390,66 @@ class LegalPdfLibraryService:
                     pdf_descarga_url=f"/api/v1/biblioteca/pdf/{cached.slug}/descargar",
                 )
 
-        # 2. TORNEO DE CANDIDATOS POR FECHA (anclaje dinámico current_year / current_year - 1)
+        # 2. TIER 0 FAST-PATH (Biblioteca Digital de la Defensoría Pública) + TORNEO POR FECHA
         has_live_or_mock = self.settings.use_live_search or self._custom_tavily_fn is not None
+        run_defensoria_fast_path = (
+            (self._custom_tavily_fn is None and self._custom_download_fn is None and self.settings.use_live_search)
+            or (self._custom_html_fn is not None)
+        )
         winner: Optional[ValidatedPdfResult] = None
         reformas_posteriores: List[PosteriorReformItem] = []
         ro_alert: Optional[ReformAlertInfo] = None
         candidatos_evaluados = 0
         obsoletos_descartados = 0
 
-        if has_live_or_mock:
-            search_name = re.sub(
-                r"\s+del\s+Ecuador$", "", resolved.nombre_oficial, flags=re.IGNORECASE
-            ).strip()
-            queries_r1 = [
-                f'"{search_name}" "{resolved.sigla}" Ecuador "Fecha de última modificación" OR "Última modificación" filetype:pdf -proyecto -revista -tesis',
-                f'"{search_name}" site:presidencia.gob.ec OR site:defensa.gob.ec OR site:gob.ec OR site:registroficial.gob.ec filetype:pdf -proyecto -revista',
-                f'"{search_name}" Ecuador texto codificado vigente {current_year} OR {prev_year} OR {current_year - 2} pdf -proyecto -revista',
-            ]
-            r1_results = await asyncio.gather(
-                *[asyncio.to_thread(self._tavily_search, q, ECUADOR_PDF_DOMAINS, 6) for q in queries_r1],
-                return_exceptions=True,
-            )
-
+        if has_live_or_mock or self._custom_html_fn is not None:
             seen_urls = set()
-            r1_hits: List[Dict[str, Any]] = []
-            for res in r1_results:
-                if isinstance(res, Exception) or not isinstance(res, list):
-                    continue
-                for item in res:
-                    u = str(item.get("url") or "").strip()
-                    title_txt = str(item.get("title") or "").strip()
-                    if (
-                        u
-                        and u not in seen_urls
-                        and _is_trusted_ecuador_pdf_url(u, allow_expanded=False)
-                        and not _is_non_statute_hit(u, title_txt, resolved.slug)
-                    ):
-                        seen_urls.add(u)
-                        r1_hits.append(item)
-
-            # En producción en vivo, incorporar enlaces oficiales verificados (.gob.ec) al torneo
-            if self._custom_tavily_fn is None:
-                for seed_item in OFFICIAL_DIRECT_PDF_URLS.get(resolved.slug, []):
-                    su = seed_item["url"]
-                    if su not in seen_urls and not _is_non_statute_hit(su, seed_item["title"], resolved.slug):
-                        seen_urls.add(su)
-                        r1_hits.append(seed_item)
-
-            r1_hits.sort(
-                key=lambda h: (
-                    0 if str(h.get("url", "")).lower().split("?")[0].endswith(".pdf") else 1,
-                    0
-                    if any(
-                        dom in _domain_of(str(h.get("url", "")))
-                        for dom in (
-                            "presidencia.gob.ec",
-                            "defensa.gob.ec",
-                            "gob.ec",
-                            "cortenacional.gob.ec",
-                            "funcionjudicial.gob.ec",
-                            "lexis.com.ec",
-                        )
-                    )
-                    else 1,
-                    0 if ".gob.ec" in _domain_of(str(h.get("url", ""))) else 1,
-                )
-            )
-
-            valids_r1 = await self._evaluate_candidates_batch(r1_hits, resolved, allow_expanded=False, max_candidates=8)
-            candidatos_evaluados += len(valids_r1)
-
             fresh_candidates: List[ValidatedPdfResult] = []
             older_candidates: List[ValidatedPdfResult] = []
-            for val in valids_r1:
-                if val.fecha_pdf is not None and val.fecha_pdf < obsolete_cutoff:
-                    obsoletos_descartados += 1
-                    older_candidates.append(val)
-                else:
-                    fresh_candidates.append(val)
+            defensoria_solved = False
 
-            # Ronda ampliada sin restricción de dominio si todos los de Ronda 1 eran obsoletos o vacíos
-            if not fresh_candidates:
-                queries_r2 = [
-                    f'{search_name} {resolved.sigla} Ecuador pdf "Art. 1" "Última modificación" OR "Ultima modificacion" -proyecto -revista -tesis',
-                    f'"{search_name}" Ecuador codificado "Registro Oficial" filetype:pdf -proyecto -revista',
+            # Tier 0: Biblioteca Digital Defensoría Pública (acceso abierto, rápida y actualizada)
+            if run_defensoria_fast_path:
+                def_hits = await asyncio.to_thread(self._collect_defensoria_candidates, resolved)
+                for h in def_hits:
+                    if h.get("url"):
+                        seen_urls.add(str(h["url"]).strip())
+                if def_hits:
+                    valids_def = await self._evaluate_candidates_batch(
+                        def_hits, resolved, allow_expanded=False, max_candidates=3
+                    )
+                    candidatos_evaluados += len(valids_def)
+                    is_curated_defensoria = resolved.slug in DEFENSORIA_OFFICIAL_SOURCES
+                    for val in valids_def:
+                        if val.cand_url:
+                            seen_urls.add(val.cand_url)
+                        if is_curated_defensoria:
+                            fresh_candidates.append(val)
+                        elif val.fecha_pdf is not None and val.fecha_pdf < obsolete_cutoff:
+                            obsoletos_descartados += 1
+                            older_candidates.append(val)
+                        else:
+                            fresh_candidates.append(val)
+                    if fresh_candidates:
+                        defensoria_solved = True
+
+            # Tier 1 / Ronda 1 (Tavily + Seeds): solo si Tier 0 no resolvió o si hay mock Tavily inyectado
+            if not defensoria_solved and has_live_or_mock:
+                search_name = re.sub(
+                    r"\s+del\s+Ecuador$", "", resolved.nombre_oficial, flags=re.IGNORECASE
+                ).strip()
+                queries_r1 = [
+                    f'"{search_name}" "{resolved.sigla}" Ecuador "Fecha de última modificación" OR "Última modificación" filetype:pdf -proyecto -revista -tesis',
+                    f'"{search_name}" site:biblioteca.defensoria.gob.ec OR site:defensa.gob.ec OR site:gob.ec OR site:registroficial.gob.ec filetype:pdf -proyecto -revista -borrador -diagnostico',
+                    f'"{search_name}" Ecuador texto codificado vigente {current_year} OR {prev_year} OR {current_year - 2} pdf -proyecto -revista',
                 ]
-                r2_results = await asyncio.gather(
-                    *[asyncio.to_thread(self._tavily_search, q, [], 6) for q in queries_r2],
+                r1_results = await asyncio.gather(
+                    *[asyncio.to_thread(self._tavily_search, q, ECUADOR_PDF_DOMAINS, 6) for q in queries_r1],
                     return_exceptions=True,
                 )
-                r2_hits: List[Dict[str, Any]] = []
-                for res in r2_results:
+
+                r1_hits: List[Dict[str, Any]] = []
+                for res in r1_results:
                     if isinstance(res, Exception) or not isinstance(res, list):
                         continue
                     for item in res:
@@ -1010,26 +1458,97 @@ class LegalPdfLibraryService:
                         if (
                             u
                             and u not in seen_urls
-                            and _is_trusted_ecuador_pdf_url(u, allow_expanded=True)
+                            and _is_trusted_ecuador_pdf_url(u, allow_expanded=False)
                             and not _is_non_statute_hit(u, title_txt, resolved.slug)
                         ):
                             seen_urls.add(u)
-                            r2_hits.append(item)
+                            r1_hits.append(item)
 
-                r2_hits.sort(
-                    key=lambda h: 0 if str(h.get("url", "")).lower().split("?")[0].endswith(".pdf") else 1
+                # En producción en vivo, incorporar enlaces oficiales verificados (.gob.ec) al torneo
+                if self._custom_tavily_fn is None:
+                    for seed_item in OFFICIAL_DIRECT_PDF_URLS.get(resolved.slug, []):
+                        su = seed_item["url"]
+                        if su not in seen_urls and not _is_non_statute_hit(su, seed_item["title"], resolved.slug):
+                            seen_urls.add(su)
+                            r1_hits.append(seed_item)
+
+                r1_hits.sort(
+                    key=lambda h: (
+                        0 if _is_defensoria_url(str(h.get("url", ""))) else 1,
+                        0 if str(h.get("url", "")).lower().split("?")[0].endswith(".pdf") else 1,
+                        0
+                        if any(
+                            dom in _domain_of(str(h.get("url", "")))
+                            for dom in (
+                                "biblioteca.defensoria.gob.ec",
+                                "defensoria.gob.ec",
+                                "presidencia.gob.ec",
+                                "defensa.gob.ec",
+                                "epp.gob.ec",
+                                "gob.ec",
+                                "cortenacional.gob.ec",
+                                "funcionjudicial.gob.ec",
+                                "lexis.com.ec",
+                            )
+                        )
+                        else 1,
+                        0 if ".gob.ec" in _domain_of(str(h.get("url", ""))) else 1,
+                    )
                 )
-                valids_r2 = await self._evaluate_candidates_batch(r2_hits, resolved, allow_expanded=True, max_candidates=6)
-                candidatos_evaluados += len(valids_r2)
-                for val in valids_r2:
+
+                valids_r1 = await self._evaluate_candidates_batch(r1_hits, resolved, allow_expanded=False, max_candidates=6)
+                candidatos_evaluados += len(valids_r1)
+
+                for val in valids_r1:
                     if val.fecha_pdf is not None and val.fecha_pdf < obsolete_cutoff:
                         obsoletos_descartados += 1
                         older_candidates.append(val)
                     else:
                         fresh_candidates.append(val)
 
+                # Ronda ampliada sin restricción de dominio si todos los de Ronda 1 eran obsoletos o vacíos
+                if not fresh_candidates:
+                    queries_r2 = [
+                        f'{search_name} {resolved.sigla} Ecuador pdf "Art. 1" "Última modificación" OR "Ultima modificacion" -proyecto -revista -tesis -borrador -diagnostico',
+                        f'"{search_name}" Ecuador codificado "Registro Oficial" filetype:pdf -proyecto -revista -borrador -diagnostico',
+                    ]
+                    r2_results = await asyncio.gather(
+                        *[asyncio.to_thread(self._tavily_search, q, [], 6) for q in queries_r2],
+                        return_exceptions=True,
+                    )
+                    r2_hits: List[Dict[str, Any]] = []
+                    for res in r2_results:
+                        if isinstance(res, Exception) or not isinstance(res, list):
+                            continue
+                        for item in res:
+                            u = str(item.get("url") or "").strip()
+                            title_txt = str(item.get("title") or "").strip()
+                            if (
+                                u
+                                and u not in seen_urls
+                                and _is_trusted_ecuador_pdf_url(u, allow_expanded=True)
+                                and not _is_non_statute_hit(u, title_txt, resolved.slug)
+                            ):
+                                seen_urls.add(u)
+                                r2_hits.append(item)
+
+                    r2_hits.sort(
+                        key=lambda h: (
+                            0 if _is_defensoria_url(str(h.get("url", ""))) else 1,
+                            0 if str(h.get("url", "")).lower().split("?")[0].endswith(".pdf") else 1,
+                        )
+                    )
+                    valids_r2 = await self._evaluate_candidates_batch(r2_hits, resolved, allow_expanded=True, max_candidates=5)
+                    candidatos_evaluados += len(valids_r2)
+                    for val in valids_r2:
+                        if val.fecha_pdf is not None and val.fecha_pdf < obsolete_cutoff:
+                            obsoletos_descartados += 1
+                            older_candidates.append(val)
+                        else:
+                            fresh_candidates.append(val)
+
             # Regla de selección: preferir siempre >= obsolete_cutoff; si solo existen codificaciones anteriores válidas
-            # (p. ej. última edición pública gratuita .gob.ec de COGEP/CRE), servir la más reciente con Radar de Reformas.
+            # (p. ej. última edición pública gratuita .gob.ec / Defensoría de CONA/CRE/LOTTTSV), servir la más reciente con Radar.
             pool = fresh_candidates
             used_older_codified = False
             if not pool and older_candidates:
@@ -1041,16 +1560,29 @@ class LegalPdfLibraryService:
                 pool.sort(
                     key=lambda v: (
                         v.fecha_pdf or date(1900, 1, 1),
+                        1 if _is_defensoria_url(v.cand_url) else 0,
                         v.total_paginas,
                     ),
                     reverse=True,
                 )
                 winner = pool[0]
+                if is_high_reform and winner.fecha_pdf is not None and winner.fecha_pdf < obsolete_cutoff:
+                    used_older_codified = True
 
-                # Radar obligatorio de reformas posteriores al PDF elegido (Registro Oficial + CCE)
-                reformas_posteriores, ro_alert = await self._run_posterior_reforms_radar(
-                    resolved, winner.fecha_pdf
-                )
+                # Radar obligatorio de reformas posteriores al PDF elegido (acotado a 7.5s en vivo para no bloquear descarga)
+                if self._custom_tavily_fn is None:
+                    try:
+                        reformas_posteriores, ro_alert = await asyncio.wait_for(
+                            self._run_posterior_reforms_radar(resolved, winner.fecha_pdf),
+                            timeout=7.5,
+                        )
+                    except (asyncio.TimeoutError, Exception):
+                        reformas_posteriores, ro_alert = [], None
+                else:
+                    reformas_posteriores, ro_alert = await self._run_posterior_reforms_radar(
+                        resolved, winner.fecha_pdf
+                    )
+
                 if used_older_codified and ro_alert is None:
                     yr_label = str(winner.fecha_pdf.year) if winner.fecha_pdf else "anterior"
                     ro_alert = ReformAlertInfo(
@@ -1074,7 +1606,7 @@ class LegalPdfLibraryService:
             else:
                 if self._custom_tavily_fn is not None or self.settings.SEARCH_PROVIDER.lower() != "fallback":
                     raise RuntimeError(
-                        f"No se pudo descargar ni validar un PDF codificado vigente (excluyendo revistas y proyectos de ley) para '{resolved.nombre_oficial}'."
+                        f"No se pudo descargar ni validar un PDF codificado vigente (excluyendo borradores, revistas y proyectos de ley) para '{resolved.nombre_oficial}'."
                     )
 
         # 3. Modo fallback offline explícito (tests sin Tavily live)

@@ -12,6 +12,8 @@ from app.main import app
 from app.services.legal_pdf_library_service import (
     OFFICIAL_DIRECT_PDF_URLS,
     LegalPdfLibraryService,
+    _extract_defensoria_pdf_urls_from_html,
+    _extract_defensoria_search_handles_from_html,
     _is_non_statute_hit,
     _is_trusted_ecuador_pdf_url,
     validate_real_ecuadorian_pdf,
@@ -535,5 +537,203 @@ def test_pdf_keyword_and_phrase_search_across_lines_with_article_context():
         db.close()
 
 
+def test_defensoria_dspace_extraction_and_fast_path_skips_slow_tavily_searches():
+    # 1. Parser de HTML DSpace debe priorizar la secuencia bitstream más reciente (.pdf)
+    sample_item_html = """
+    <html><head>
+      <meta name="citation_pdf_url" content="https://biblioteca.defensoria.gob.ec/bitstream/37000/3817/3/COIP-v3.pdf" />
+    </head><body>
+      <a href="/bitstream/37000/3817/2/COIP-v2.pdf">Anterior</a>
+      <a href="/bitstream/37000/3817/5/C%C3%B3digo%20Org%C3%A1nico%20Integral%20Penal%2C%20COIP.pdf">Actualizado</a>
+    </body></html>
+    """
+    urls = _extract_defensoria_pdf_urls_from_html(sample_item_html)
+    assert len(urls) >= 2
+    assert "/37000/3817/5/" in urls[0]
+
+    # 2. Parser de resultados /discover debe excluir colecciones raíz, resoluciones administrativas y debates
+    sample_discover_html = """
+    <html><body>
+      <a href="/handle/37000/2">2.- Marco legal nacional</a>
+      <a href="/handle/37000/991">Resolución DP-DPG-2025 movilidad interna</a>
+      <a href="/handle/37000/888">Debate sobre la Ley Orgánica de Movilidad Humana</a>
+      <a href="/handle/37000/4501">Ley Orgánica de Movilidad Humana (Última reforma)</a>
+    </body></html>
+    """
+    handles = _extract_defensoria_search_handles_from_html(
+        sample_discover_html, "Ley Orgánica de Movilidad Humana", "LOMH"
+    )
+    assert len(handles) == 1
+    assert handles[0]["url"] == "https://biblioteca.defensoria.gob.ec/handle/37000/4501"
+
+    # 3. Fast-path Tier 0 en servicio: con Defensoría Pública disponible NO llama consultas lentas de Tavily para PDF
+    coip_2026_bytes = _make_custom_dated_pdf(
+        "Código Orgánico Integral Penal (COIP)",
+        "Última reforma: Registro Oficial Suplemento 382 del 02 de octubre de 2026",
+    )
+    lomh_bytes = _make_custom_dated_pdf(
+        "Ley Orgánica de Movilidad Humana",
+        "Última reforma: 05 de febrero de 2025",
+        extra_last_page="Art. 1.- Objeto de la Ley Orgánica de Movilidad Humana en el Ecuador.",
+    )
+
+    def fake_html(url: str) -> str:
+        if "37000/3817" in url:
+            return sample_item_html
+        if "discover" in url:
+            return sample_discover_html
+        if "37000/4501" in url:
+            return '<a href="/bitstream/37000/4501/1/Ley_Movilidad_Humana.pdf">PDF</a>'
+        return ""
+
+    def fake_download(url: str) -> Tuple[bytes, str]:
+        if "3817/5/" in url:
+            return coip_2026_bytes, url
+        if "4501/1/" in url:
+            return lomh_bytes, url
+        return _make_custom_dated_pdf("Código Orgánico Integral Penal (COIP)", "Última reforma: 10-mar-2024"), url
+
+    tavily_calls: List[Tuple[str, List[str]]] = []
+
+    def strict_radar_only_tavily(query: str, domains: List[str], max_results: int) -> List[Dict[str, Any]]:
+        tavily_calls.append((query, list(domains)))
+        if list(domains) in (["registroficial.gob.ec"], ["corteconstitucional.gob.ec"]):
+            return []
+        raise AssertionError(f"No debió ejecutar búsqueda Tavily lenta para PDF cuando Defensoría respondió: {query}")
+
+    init_db()
+    db = SessionLocal()
+    try:
+        db.query(NormativaPdfCache).filter(
+            NormativaPdfCache.slug.in_(["coip", "ley-organica-de-movilidad-humana"])
+        ).delete(synchronize_session=False)
+        db.commit()
+
+        svc = LegalPdfLibraryService(
+            tavily_search_fn=strict_radar_only_tavily,
+            download_bytes_fn=fake_download,
+            fetch_html_fn=fake_html,
+        )
+
+        # Caso A: Código curado (COIP R.O. 382 2-X-2026)
+        res_coip = asyncio.run(svc.resolve_and_fetch_updated_pdf(db, "COIP", force_refresh=True))
+        assert res_coip.dominio_fuente == "biblioteca.defensoria.gob.ec"
+        assert res_coip.fecha_ultima_reforma_pdf == "2026-10-02"
+        assert "/37000/3817/5/" in res_coip.url_pdf_oficial
+
+        # Caso B: Ley libre no curada descubierta vía /discover en Defensoría Pública
+        res_lomh = asyncio.run(
+            svc.resolve_and_fetch_updated_pdf(db, "Ley Orgánica de Movilidad Humana", force_refresh=True)
+        )
+        assert res_lomh.dominio_fuente == "biblioteca.defensoria.gob.ec"
+        assert "/37000/4501/1/" in res_lomh.url_pdf_oficial
+    finally:
+        db.close()
 
 
+def test_rejects_municipal_borrador_diagnostico_and_purges_poisoned_cache():
+    from datetime import timedelta
+    from app.db.models import utc_now
+    from app.services.legal_pdf_library_service import STORAGE_NORMATIVA_DIR
+
+    # 1. PDF trampa idéntico al incidente reportado (proteccionderechosquito.gob.ec con marca BORRADOR + DIAGNÓSTICO)
+    poison_diagnostico_pdf = _make_sample_pdf_bytes(
+        title=(
+            "BORRADOR — DIAGNÓSTICO SOBRE LA IMPLEMENTACIÓN DE LOS PROCEDIMIENTOS ADMINISTRATIVOS "
+            "DE LAS JUNTAS METROPOLITANAS DE PROTECCIÓN DE DERECHOS"
+        ),
+        lines=[
+            "Código de la Niñez y Adolescencia (CONA) aplicado en Quito. Art. 1.",
+            "Art. 2 y Art. 5 sobre juntas metropolitanas en el Distrito Metropolitano de Quito.",
+            "Art. 20 Conclusiones administrativas de protección de derechos.",
+        ],
+        pages_count=5,
+        header="REPÚBLICA DEL ECUADOR — CONSEJO DE PROTECCIÓN DE DERECHOS QUITO",
+    )
+    resolved_cona = resolve_code_query("CONA")
+    assert _is_non_statute_hit(
+        "https://proteccionderechosquito.gob.ec/wp-content/uploads/cona-diagnostico.pdf",
+        "Código de la Niñez y Adolescencia",
+        "cona",
+    )
+    try:
+        validate_real_ecuadorian_pdf(
+            poison_diagnostico_pdf,
+            resolved_cona,
+            cand_url="https://www.quito.gob.ec/archivo-generico.pdf",
+        )
+        assert False, "Debió rechazar el documento BORRADOR / DIAGNÓSTICO SOBRE..."
+    except ValueError as exc:
+        assert "borrador" in str(exc).lower() or "diagn" in str(exc).lower()
+
+    # 2. Verificar que un Código promulgado real cuya carátula dice "discutió y aprobó el proyecto de Código Orgánico Administrativo" NO se rechaza
+    coa_real_pdf = _make_sample_pdf_bytes(
+        title="Código Orgánico Administrativo (COA)",
+        lines=[
+            "Oficio SAN: La Asamblea Nacional del Ecuador discutió y aprobó el proyecto de Código Orgánico Administrativo (COA).",
+            "Art. 1.- Objeto de este Código en la República del Ecuador.",
+            "Art. 2.- Principios rectores de la administración pública.",
+        ],
+        pages_count=4,
+    )
+    resolved_coa = resolve_code_query("COA")
+    val_coa = validate_real_ecuadorian_pdf(coa_real_pdf, resolved_coa)
+    assert val_coa.total_paginas == 4
+
+    # 3. Purga automática de caché envenenado previo guardado en disco aunque force_refresh=False
+    clean_cona_defensoria = _make_custom_dated_pdf(
+        "Código de la Niñez y Adolescencia (CONA)",
+        "Última reforma: 17 de enero de 2022",
+    )
+    STORAGE_NORMATIVA_DIR.mkdir(parents=True, exist_ok=True)
+    poison_path = STORAGE_NORMATIVA_DIR / "cona.pdf"
+    poison_path.write_bytes(poison_diagnostico_pdf)
+
+    init_db()
+    db = SessionLocal()
+    try:
+        db.query(NormativaPdfCache).filter(NormativaPdfCache.slug == "cona").delete()
+        db.commit()
+        now = utc_now()
+        db.add(
+            NormativaPdfCache(
+                slug="cona",
+                nombre_oficial="Código de la Niñez y Adolescencia",
+                sigla="CONA",
+                url_pdf_oficial="https://www.quito.gob.ec/archivo-envenenado.pdf",
+                dominio_fuente="quito.gob.ec",
+                ruta_pdf_local=str(poison_path),
+                tamano_bytes=len(poison_diagnostico_pdf),
+                total_paginas=5,
+                ultima_reforma_detectada="2023-05-01",
+                fecha_ultima_reforma_pdf=None,
+                estado_vigencia="VIGENTE",
+                verificado_en=now,
+                expira_en=now + timedelta(days=5),
+            )
+        )
+        db.commit()
+
+        def fake_html(url: str) -> str:
+            if "37000/3365" in url:
+                return '<a href="/bitstream/37000/3365/1/CONA-Oficial.pdf">CONA</a>'
+            return ""
+
+        def fake_download(url: str) -> Tuple[bytes, str]:
+            return clean_cona_defensoria, url
+
+        def empty_radar(query: str, domains: List[str], max_results: int) -> List[Dict[str, Any]]:
+            return []
+
+        svc = LegalPdfLibraryService(
+            tavily_search_fn=empty_radar,
+            download_bytes_fn=fake_download,
+            fetch_html_fn=fake_html,
+        )
+        # Aunque force_refresh=False, debe detectar el BORRADOR en disco, purgar el caché y reemplazarlo por Defensoría Pública
+        res = asyncio.run(svc.resolve_and_fetch_updated_pdf(db, "CONA", force_refresh=False))
+        assert res.desde_cache is False
+        assert res.dominio_fuente == "biblioteca.defensoria.gob.ec"
+        assert "/37000/3365/1/" in res.url_pdf_oficial
+    finally:
+        db.close()
