@@ -77,6 +77,11 @@ class JurisprudenciaCache(Base):
     clasificacion = Column(String(32), nullable=False, default="FAVORABLE")
     relevancia_score = Column(Float, nullable=False, default=0.0)
     fuente_tipo = Column(String(64), nullable=False, default="PDF_OFICIAL")
+    nivel_busqueda_origen = Column(String(64), nullable=False, default="")
+    nivel_vinculacion = Column(String(64), nullable=False, default="")
+    extracto_literal_verificado = Column(Text, nullable=False, default="")
+    ubicacion_extracto = Column(String(255), nullable=False, default="")
+    como_citar_en_escrito = Column(Text, nullable=False, default="")
     fecha_verificacion = Column(DateTime, nullable=False, default=utc_now)
     expira_en = Column(DateTime, nullable=False)
 

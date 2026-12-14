@@ -575,8 +575,14 @@ export function StrategyViewer({
                 (s) => s.numero_sentencia.trim().toLowerCase() === j.numero_sentencia.trim().toLowerCase()
               );
 
+              const organoFull =
+                j.organo === "CNJ" || j.organo.toUpperCase().includes("NACIONAL")
+                  ? "Corte Nacional de Justicia del Ecuador (CNJ)"
+                  : j.organo === "CCE" || j.organo.toUpperCase().includes("CONSTITUCIONAL")
+                    ? "Corte Constitucional del Ecuador (CCE)"
+                    : j.organo;
               const fechaFallo = matchedPrec?.fecha_o_anio || matchedSent?.fecha_sentencia || "";
-              const ubicacion = j.ubicacion_extracto || matchedPrec?.ubicacion_extracto || "Ratio decidendi";
+              const ubicacion = j.ubicacion_extracto || matchedPrec?.ubicacion_extracto || "Cuerpo del fallo verificado";
               const literalQuote =
                 j.extracto_literal_verificado || matchedPrec?.extracto_literal_verificado || "";
               const porQueSirve =
@@ -584,8 +590,8 @@ export function StrategyViewer({
               const paragraphForPleading =
                 j.como_citar_en_escrito ||
                 matchedPrec?.como_citar_en_escrito ||
-                `Conforme ha establecido la ${j.organo === "CNJ" ? "Corte Nacional de Justicia" : "Corte Constitucional"} del Ecuador en ${j.numero_sentencia} (${ubicacion}): "${literalQuote || j.ratio_decidendi}". ${porQueSirve}`;
-              const literalCopyText = `"${literalQuote || j.ratio_decidendi}" (${j.organo}, ${j.numero_sentencia}, ${ubicacion})`;
+                `Conforme ha establecido la ${j.organo === "CNJ" ? "Corte Nacional de Justicia del Ecuador" : "Corte Constitucional del Ecuador"} en ${j.numero_sentencia} (${ubicacion}): "${literalQuote || j.ratio_decidendi}". ${porQueSirve}`;
+              const literalCopyText = `"${literalQuote || j.ratio_decidendi}" (${organoFull}, ${j.numero_sentencia}, ${ubicacion})`;
 
               const isFav = j.clasificacion === "FAVORABLE";
               const origenLabel =
@@ -609,8 +615,8 @@ export function StrategyViewer({
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Gavel className="h-4 w-4 text-slate-700" />
-                      <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                        {j.organo}
+                      <span className="rounded bg-slate-900 px-2 py-0.5 text-[10px] font-bold text-white">
+                        {organoFull}
                       </span>
                       <h4 className="font-semibold text-slate-900">
                         {j.numero_sentencia}

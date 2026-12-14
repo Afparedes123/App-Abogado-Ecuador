@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.models import JurisprudenciaCache, NormativaCache, utc_now
+from app.domain.ruling_guards import is_blacklisted_ruling
 from app.schemas.strategy import NormativaVerificada, SentenciaVerificada
 
 
@@ -85,6 +86,16 @@ class AutoCacheService:
         )
         results: List[SentenciaVerificada] = []
         for row in rows:
+            extracto = getattr(row, "extracto_literal_verificado", "") or ""
+            blocked, _ = is_blacklisted_ruling(
+                row.numero_sentencia,
+                f"{row.ratio_decidendi} {row.resumen_factico} {extracto}",
+                row.url_oficial,
+            )
+            if blocked:
+                continue
+            if len(extracto.strip()) < 250 and len((row.ratio_decidendi or "").strip()) < 250:
+                continue
             clasif = row.clasificacion if row.clasificacion in ("FAVORABLE", "ADVERSO_CRITICO") else "FAVORABLE"
             results.append(
                 SentenciaVerificada(
@@ -98,6 +109,11 @@ class AutoCacheService:
                     relevancia_score=float(row.relevancia_score),
                     fuente_tipo=row.fuente_tipo or "PDF_OFICIAL",
                     desde_cache=True,
+                    nivel_busqueda_origen=getattr(row, "nivel_busqueda_origen", "") or None,
+                    nivel_vinculacion=getattr(row, "nivel_vinculacion", "") or None,
+                    extracto_literal_verificado=extracto,
+                    ubicacion_extracto=getattr(row, "ubicacion_extracto", "") or "",
+                    como_citar_en_escrito=getattr(row, "como_citar_en_escrito", "") or "",
                 )
             )
         return results
@@ -106,6 +122,13 @@ class AutoCacheService:
         now = utc_now()
         expira_en = now + timedelta(days=self.ttl_days)
         for item in items:
+            blocked, _ = is_blacklisted_ruling(
+                item.numero_sentencia,
+                f"{item.ratio_decidendi} {item.resumen_factico} {item.extracto_literal_verificado}",
+                item.url_oficial,
+            )
+            if blocked:
+                continue
             cache_key = f"{materia_id}::{item.organo}::{item.numero_sentencia}".lower()[:250]
             existing = (
                 self.db.query(JurisprudenciaCache)
@@ -120,6 +143,11 @@ class AutoCacheService:
                 existing.clasificacion = item.clasificacion
                 existing.relevancia_score = item.relevancia_score
                 existing.fuente_tipo = item.fuente_tipo
+                existing.nivel_busqueda_origen = item.nivel_busqueda_origen or ""
+                existing.nivel_vinculacion = item.nivel_vinculacion or ""
+                existing.extracto_literal_verificado = item.extracto_literal_verificado or ""
+                existing.ubicacion_extracto = item.ubicacion_extracto or ""
+                existing.como_citar_en_escrito = item.como_citar_en_escrito or ""
                 existing.fecha_verificacion = now
                 existing.expira_en = expira_en
             else:
@@ -136,6 +164,11 @@ class AutoCacheService:
                         clasificacion=item.clasificacion,
                         relevancia_score=item.relevancia_score,
                         fuente_tipo=item.fuente_tipo,
+                        nivel_busqueda_origen=item.nivel_busqueda_origen or "",
+                        nivel_vinculacion=item.nivel_vinculacion or "",
+                        extracto_literal_verificado=item.extracto_literal_verificado or "",
+                        ubicacion_extracto=item.ubicacion_extracto or "",
+                        como_citar_en_escrito=item.como_citar_en_escrito or "",
                         fecha_verificacion=now,
                         expira_en=expira_en,
                     )

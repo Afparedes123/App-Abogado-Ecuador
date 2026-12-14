@@ -178,7 +178,11 @@ class AlcanceYRealismoJuridico(BaseModel):
 class JurisprudenciaRefinamiento(BaseModel):
     organo: str
     numero_sentencia: str
+    fecha_sentencia: str = ""
     criterio_aplicable: str
+    ubicacion_extracto: str = ""
+    extracto_literal_verificado: str = ""
+    como_citar_en_escrito: str = ""
     url_fuente: Optional[str] = None
 
 

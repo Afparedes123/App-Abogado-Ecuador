@@ -13,6 +13,7 @@ from app.domain.legal_catalog import (
     get_matter_or_default,
 )
 from app.domain.pleading_templates import PleadingTemplate, TEMPLATES_BY_ID
+from app.domain.ruling_guards import format_court_full_name, is_blacklisted_ruling
 from app.schemas.pleadings import (
     DatosPartesYAbogado,
     GeneratedPleadingStructure,
@@ -179,6 +180,12 @@ def _audit_pleading_compliance(
         regime_violations=violaciones_regimen,
         redact_unverified_rulings=False,
     )
+
+    for m_chk in re.finditer(r"(2120-19-(?:ep|jp)(?:/\d{2})?|1617-16-ep(?:/\d{2})?|2006-18-ep(?:/\d{2})?)", markdown_text or "", re.IGNORECASE):
+        tok = m_chk.group(1)
+        blk, _ = is_blacklisted_ruling(tok, markdown_text or "")
+        if blk and tok not in bloqueadas_rulings and "Cita corregida" not in (markdown_text or ""):
+            bloqueadas_rulings.append(tok)
 
     low = (markdown_text or "").lower()
     if is_coip_escrito:
@@ -1705,7 +1712,11 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
             "3. CERO 'N/D' Y CERO PLACEHOLDERS INNECESARIOS: JAMÁS escribas 'N/D' en el texto del escrito ni uses `[COMPLETAR: ...]` para ningún "
             "dato que conste en los documentos adjuntos, formulario o relato. Solo usa `[COMPLETAR: DESCRIPCIÓN]` si tras revisar todo el expediente "
             "el dato no existe en ninguna fuente.\n"
-            f"4. RÉGIMEN PROCESAL ESTRICTO ({regimen_procesal}): {' | '.join(prohibiciones)}. Cero alucinación de sentencias ni distorsión de artículos."
+            f"4. RÉGIMEN PROCESAL ESTRICTO ({regimen_procesal}): {' | '.join(prohibiciones)}. Cero alucinación de sentencias ni distorsión de artículos. "
+            "PROHIBIDO citar 'Sentencia No. 2120-19-EP/21' (no existe) o atribuir la Sentencia No. 2120-19-JP/21 a pensiones alimenticias "
+            "(trata sobre NNA en movilidad humana). Cada vez que invoques jurisprudencia en Fundamentos de Derecho, debes citar ÚNICAMENTE fallos de "
+            "`JURISPRUDENCIA VERIFICADA` indicando explícitamente la Corte (Corte Constitucional del Ecuador o Corte Nacional de Justicia del Ecuador), "
+            "el número exacto de sentencia/resolución, la ubicación exacta (`Párr. ...`, `Artículo 1`, etc.) y el extracto literal verificado."
         )
 
         norms_verif = [n.model_dump() for n in bundle.normativa_verificada]
@@ -1890,24 +1901,27 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
                 if p.como_citar_en_escrito:
                     jur_lines.append(p.como_citar_en_escrito)
                 else:
+                    organo_full = format_court_full_name(p.organo)
+                    fecha_txt = f" ({p.fecha_o_anio})" if getattr(p, "fecha_o_anio", "") else ""
                     jur_lines.append(
-                        f'{p.organo} — {p.identificador} ({p.ubicacion_extracto}) [{p.direccion_estrategica}]: '
+                        f'{organo_full} — {p.identificador}{fecha_txt} ({p.ubicacion_extracto}) [{p.direccion_estrategica}]: '
                         f'"{p.extracto_literal_verificado}". {p.por_que_sirve_en_este_caso}'
                     )
         else:
             for j in (bundle.sentencias_favorables + bundle.sentencias_adversas_criticas):
+                organo_full = format_court_full_name(j.organo)
                 ext = getattr(j, "extracto_literal_verificado", "")
-                ubic = getattr(j, "ubicacion_extracto", "") or "Ratio decidendi"
+                ubic = getattr(j, "ubicacion_extracto", "") or "Cuerpo del fallo verificado"
                 como = getattr(j, "como_citar_en_escrito", "")
                 if como:
                     jur_lines.append(como)
                 elif ext:
                     jur_lines.append(
-                        f'{j.organo} — {j.numero_sentencia} ({ubic}) [{j.clasificacion}]: "{ext}".'
+                        f'{organo_full} — {j.numero_sentencia} ({ubic}) [{j.clasificacion}]: "{ext}".'
                     )
                 else:
                     jur_lines.append(
-                        f"{j.organo} — {j.numero_sentencia} [{j.clasificacion}]: {j.ratio_decidendi[:220]}"
+                        f"{organo_full} — {j.numero_sentencia} ({ubic}) [{j.clasificacion}]: {j.ratio_decidendi[:220]}"
                     )
 
         contradicciones = (cruce_expediente or {}).get("contradicciones_detectadas", [])

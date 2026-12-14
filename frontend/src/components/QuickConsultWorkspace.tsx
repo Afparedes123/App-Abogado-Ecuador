@@ -660,36 +660,66 @@ export function QuickConsultWorkspace({ onEscalateToCase }: QuickConsultWorkspac
                   <div className="space-y-2 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4">
                     <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-indigo-950">
                       <Scale className="h-4 w-4 text-indigo-600" />
-                      Jurisprudencia Verificada Aplicable
+                      Jurisprudencia Verificada (CCE / CNJ)
                     </h4>
-                    <div className="space-y-2">
-                      {activeResult.jurisprudencia_citada.map((j, idx) => (
-                        <div
-                          key={idx}
-                          className="rounded-xl border border-indigo-200 bg-white p-3 text-xs"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-bold text-indigo-950">
-                              {j.numero_sentencia}
-                            </span>
-                            <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
-                              {j.organo}
-                            </span>
+                    <div className="space-y-2.5">
+                      {activeResult.jurisprudencia_citada.map((j, idx) => {
+                        const courtFull =
+                          j.organo === "CCE"
+                            ? "Corte Constitucional del Ecuador"
+                            : j.organo === "CNJ"
+                              ? "Corte Nacional de Justicia del Ecuador"
+                              : j.organo;
+                        return (
+                          <div
+                            key={idx}
+                            className="rounded-xl border border-indigo-200 bg-white p-3.5 text-xs shadow-2xs"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="rounded bg-indigo-950 px-2 py-0.5 text-[10px] font-bold text-white">
+                                  {courtFull}
+                                </span>
+                                <span className="font-bold text-indigo-950">
+                                  {j.numero_sentencia}
+                                </span>
+                                {j.fecha_sentencia && (
+                                  <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                                    {j.fecha_sentencia}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            {j.ubicacion_extracto && (
+                              <div className="mt-2 inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-900">
+                                <BookOpen className="h-3 w-3 shrink-0" />
+                                <span>Ubicación exacta: {j.ubicacion_extracto}</span>
+                              </div>
+                            )}
+
+                            <p className="mt-2 text-slate-800 leading-relaxed">{j.criterio_aplicable}</p>
+
+                            {j.extracto_literal_verificado && (
+                              <blockquote className="mt-2 rounded-lg border-l-4 border-indigo-500 bg-slate-50 px-3 py-2 text-[11px] italic text-slate-700 leading-relaxed">
+                                &ldquo;{j.extracto_literal_verificado}&rdquo;
+                              </blockquote>
+                            )}
+
+                            {j.url_fuente && (
+                              <a
+                                href={j.url_fuente}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 hover:underline"
+                              >
+                                Ver documento oficial (.gob.ec)
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            )}
                           </div>
-                          <p className="mt-1 text-slate-700">{j.criterio_aplicable}</p>
-                          {j.url_fuente && (
-                            <a
-                              href={j.url_fuente}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 hover:underline"
-                            >
-                              Ver fuente oficial
-                              <ExternalLink className="h-3 w-3" />
-                            </a>
-                          )}
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}

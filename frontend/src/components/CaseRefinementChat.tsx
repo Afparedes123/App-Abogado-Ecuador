@@ -4,8 +4,11 @@ import { useState } from "react";
 import {
   AlertCircle,
   ArrowRightCircle,
+  BookOpen,
+  Check,
   CheckCircle2,
   ClipboardList,
+  Copy,
   ExternalLink,
   FileText,
   Loader2,
@@ -81,6 +84,16 @@ export function CaseRefinementChat({
   const [incorporar, setIncorporar] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [copiedCitKey, setCopiedCitKey] = useState<string | null>(null);
+
+  const handleCopyCitation = (key: string, text: string) => {
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(text).then(() => {
+        setCopiedCitKey(key);
+        setTimeout(() => setCopiedCitKey((prev) => (prev === key ? null : prev)), 2000);
+      });
+    }
+  };
 
   const quickPrompts =
     QUICK_PROMPTS_BY_MATTER[materiaId] || QUICK_PROMPTS_BY_MATTER.default;
@@ -259,36 +272,87 @@ export function CaseRefinementChat({
                     <div className="space-y-2 rounded-lg border border-indigo-200 bg-indigo-50/40 p-3">
                       <h5 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-indigo-950">
                         <Scale className="h-4 w-4 text-indigo-600" />
-                        Jurisprudencia Verificada Aplicable
+                        Jurisprudencia Verificada (CCE / CNJ)
                       </h5>
-                      <div className="space-y-2">
-                        {ref.jurisprudencia_verificada_citada.map((jur, idx) => (
-                          <div
-                            key={idx}
-                            className="rounded-lg border border-indigo-200 bg-white p-2.5 text-xs"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="font-bold text-indigo-950">
-                                {jur.numero_sentencia}
-                              </span>
-                              <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
-                                {jur.organo}
-                              </span>
+                      <div className="space-y-2.5">
+                        {ref.jurisprudencia_verificada_citada.map((jur, idx) => {
+                          const courtFull =
+                            jur.organo === "CCE"
+                              ? "Corte Constitucional del Ecuador"
+                              : jur.organo === "CNJ"
+                                ? "Corte Nacional de Justicia del Ecuador"
+                                : jur.organo;
+                          const copyKey = `${ref.id}-jur-${idx}`;
+                          const copyPayload =
+                            jur.como_citar_en_escrito ||
+                            `Conforme a ${courtFull}, ${jur.numero_sentencia}${jur.ubicacion_extracto ? ` (${jur.ubicacion_extracto})` : ""}: "${jur.extracto_literal_verificado || jur.criterio_aplicable}"`;
+                          return (
+                            <div
+                              key={idx}
+                              className="rounded-lg border border-indigo-200 bg-white p-3 text-xs shadow-2xs"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="rounded bg-indigo-950 px-2 py-0.5 text-[10px] font-bold text-white">
+                                    {courtFull}
+                                  </span>
+                                  <span className="font-bold text-indigo-950">
+                                    {jur.numero_sentencia}
+                                  </span>
+                                  {jur.fecha_sentencia && (
+                                    <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                                      {jur.fecha_sentencia}
+                                    </span>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyCitation(copyKey, copyPayload)}
+                                  className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50/60 px-2 py-0.5 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100"
+                                >
+                                  {copiedCitKey === copyKey ? (
+                                    <>
+                                      <Check className="h-3 w-3 text-emerald-600" />
+                                      Cita copiada
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="h-3 w-3" />
+                                      Copiar cita para escrito
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+
+                              {jur.ubicacion_extracto && (
+                                <div className="mt-2 inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-900">
+                                  <BookOpen className="h-3 w-3 shrink-0" />
+                                  <span>Ubicación exacta: {jur.ubicacion_extracto}</span>
+                                </div>
+                              )}
+
+                              <p className="mt-2 text-slate-800 leading-relaxed">{jur.criterio_aplicable}</p>
+
+                              {jur.extracto_literal_verificado && (
+                                <blockquote className="mt-2 rounded-lg border-l-4 border-indigo-500 bg-slate-50 px-3 py-2 text-[11px] italic text-slate-700 leading-relaxed">
+                                  &ldquo;{jur.extracto_literal_verificado}&rdquo;
+                                </blockquote>
+                              )}
+
+                              {jur.url_fuente && (
+                                <a
+                                  href={jur.url_fuente}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 hover:underline"
+                                >
+                                  Ver documento oficial (.gob.ec)
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
+                              )}
                             </div>
-                            <p className="mt-1 text-slate-700">{jur.criterio_aplicable}</p>
-                            {jur.url_fuente && (
-                              <a
-                                href={jur.url_fuente}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 hover:underline"
-                              >
-                                Consultar fuente oficial
-                                <ExternalLink className="h-3 w-3" />
-                              </a>
-                            )}
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   )}

@@ -6,6 +6,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import RGBColor
 
 from app.domain.legal_catalog import get_matter_or_default
+from app.domain.ruling_guards import format_court_full_name
 from app.schemas.strategy import StrategyResponse
 from app.services.pleading_docx_exporter import (
     add_judicial_blockquote,
@@ -120,15 +121,24 @@ def build_strategy_docx(strategy_resp: StrategyResponse) -> bytes:
             "No se incorporaron precedentes adicionales al no existir fallos con analogía fáctica verificada (score >= 40).",
         )
     for idx, j in enumerate(strategy_resp.estrategia.jurisprudencia_citable, start=1):
+        organo_full = format_court_full_name(j.organo)
         add_judicial_paragraph(
             doc,
-            f"{idx}. {j.organo} — {j.numero_sentencia} [{j.clasificacion}]",
+            f"{idx}. {organo_full} ({j.organo}) — {j.numero_sentencia} [{j.clasificacion}]",
             bold=True,
             align=WD_ALIGN_PARAGRAPH.LEFT,
             space_before=6,
             space_after=2,
             keep_with_next=True,
         )
+        if j.ubicacion_extracto:
+            add_judicial_paragraph(
+                doc,
+                f"**Ubicación exacta en el fallo:** {j.ubicacion_extracto}",
+                align=WD_ALIGN_PARAGRAPH.LEFT,
+                space_after=2,
+                size_pt=11,
+            )
         if j.extracto_literal_verificado:
             lbl = "Extracto literal verificado"
             if j.ubicacion_extracto:
@@ -303,6 +313,41 @@ def build_strategy_docx(strategy_resp: StrategyResponse) -> bytes:
                     f"**Derivación a otra materia ({ref.derivacion_materia.materia_destino_nombre}):** "
                     f"{ref.derivacion_materia.motivo} | Vía sugerida: {ref.derivacion_materia.via_y_proceso_sugerido}",
                 )
+            if ref.jurisprudencia_verificada_citada:
+                _add_section_heading(doc, "Jurisprudencia Verificada Citada (CCE / CNJ)", level=3)
+                for jr in ref.jurisprudencia_verificada_citada:
+                    court_label = format_court_full_name(jr.organo)
+                    fecha_txt = f" ({jr.fecha_sentencia})" if getattr(jr, "fecha_sentencia", "") else ""
+                    add_judicial_paragraph(
+                        doc,
+                        f"**{court_label} — {jr.numero_sentencia}{fecha_txt}**",
+                        align=WD_ALIGN_PARAGRAPH.LEFT,
+                        space_after=2,
+                    )
+                    if getattr(jr, "ubicacion_extracto", ""):
+                        add_judicial_paragraph(
+                            doc,
+                            f"**Ubicación exacta:** {jr.ubicacion_extracto}",
+                            align=WD_ALIGN_PARAGRAPH.LEFT,
+                            space_after=2,
+                            size_pt=11,
+                        )
+                    if getattr(jr, "extracto_literal_verificado", ""):
+                        add_judicial_blockquote(
+                            doc,
+                            jr.extracto_literal_verificado,
+                            citation_label=jr.ubicacion_extracto or "Extracto literal verificado",
+                        )
+                    add_judicial_paragraph(doc, f"**Criterio aplicable:** {jr.criterio_aplicable}", space_after=3)
+                    if jr.url_fuente:
+                        add_judicial_paragraph(
+                            doc,
+                            f"**Fuente oficial:** {jr.url_fuente}",
+                            align=WD_ALIGN_PARAGRAPH.LEFT,
+                            space_after=4,
+                            size_pt=10.5,
+                            color=RGBColor(0x33, 0x41, 0x55),
+                        )
             if ref.elemento_defensa_incorporado:
                 add_judicial_paragraph(
                     doc,

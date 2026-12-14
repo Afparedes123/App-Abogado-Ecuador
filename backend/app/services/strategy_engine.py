@@ -13,6 +13,7 @@ from app.domain.legal_catalog import (
     LegalMatter,
     get_matter_or_default,
 )
+from app.domain.ruling_guards import is_blacklisted_ruling
 from app.schemas.strategy import (
     AlcanceYRealismoJuridico,
     AntinomiaYColisionAnalisis,
@@ -205,9 +206,11 @@ class ComplianceGuard:
             r.numero_sentencia.strip().lower(): r
             for r in (bundle.sentencias_favorables + bundle.sentencias_adversas_criticas)
         }
-        allowed_ruling_numbers = set(ruling_index.keys())
-        for prec in getattr(bundle, "precedentes_verificados", []) or []:
-            allowed_ruling_numbers.add(prec.identificador.strip().lower())
+        prec_index = {
+            p.identificador.strip().lower(): p
+            for p in (getattr(bundle, "precedentes_verificados", []) or [])
+        }
+        allowed_ruling_numbers = set(ruling_index.keys()) | set(prec_index.keys())
         allowed_codes = _allowed_ruling_code_set(bundle)
 
         blocked_derogated: List[str] = []
@@ -234,9 +237,20 @@ class ComplianceGuard:
                 continue
             clean_norms.append(norma)
 
-        # 2. Bloquear cualquier sentencia en `jurisprudencia_citable` que no provenga del bundle
+        # 2. Bloquear cualquier sentencia en `jurisprudencia_citable` que no provenga del bundle o esté en lista negra temática
         clean_rulings: List[JurisprudenciaCitable] = []
         for jur in strategy.jurisprudencia_citable:
+            blocked_item, block_reason = is_blacklisted_ruling(
+                jur.numero_sentencia,
+                f"{jur.ratio_decidendi} {jur.aplicacion_estrategica} {jur.extracto_literal_verificado}",
+                jur.url_oficial,
+            )
+            if blocked_item:
+                if jur.numero_sentencia not in blocked_rulings:
+                    blocked_rulings.append(jur.numero_sentencia)
+                if block_reason not in alertas_coherencia:
+                    alertas_coherencia.append(block_reason)
+                continue
             key = jur.numero_sentencia.strip().lower()
             core_m = _CORE_RULING_CODE_RE.search(key)
             core_key = core_m.group(0) if core_m else key
@@ -246,18 +260,26 @@ class ComplianceGuard:
                 continue
             if jur.numero_sentencia not in verified_rulings_used:
                 verified_rulings_used.append(jur.numero_sentencia)
-            matched = ruling_index.get(key)
-            if matched is not None:
-                if not jur.extracto_literal_verificado and getattr(matched, "extracto_literal_verificado", ""):
-                    jur.extracto_literal_verificado = matched.extracto_literal_verificado
-                if not jur.ubicacion_extracto and getattr(matched, "ubicacion_extracto", ""):
-                    jur.ubicacion_extracto = matched.ubicacion_extracto
-                if not jur.nivel_busqueda_origen and getattr(matched, "nivel_busqueda_origen", None):
-                    jur.nivel_busqueda_origen = matched.nivel_busqueda_origen or ""
-                if not jur.nivel_vinculacion and getattr(matched, "nivel_vinculacion", None):
-                    jur.nivel_vinculacion = matched.nivel_vinculacion or ""
-                if not jur.como_citar_en_escrito and getattr(matched, "como_citar_en_escrito", ""):
-                    jur.como_citar_en_escrito = matched.como_citar_en_escrito
+            matched = ruling_index.get(key) or next(
+                (v for k, v in ruling_index.items() if core_key and core_key in k), None
+            )
+            matched_prec = prec_index.get(key) or next(
+                (v for k, v in prec_index.items() if core_key and core_key in k), None
+            )
+            src = matched or matched_prec
+            if src is not None:
+                if not jur.url_oficial:
+                    jur.url_oficial = getattr(src, "url_oficial", "") or getattr(src, "url_fuente", "") or ""
+                if not jur.extracto_literal_verificado and getattr(src, "extracto_literal_verificado", ""):
+                    jur.extracto_literal_verificado = src.extracto_literal_verificado
+                if not jur.ubicacion_extracto and getattr(src, "ubicacion_extracto", ""):
+                    jur.ubicacion_extracto = src.ubicacion_extracto
+                if not jur.nivel_busqueda_origen and getattr(src, "nivel_busqueda_origen", None):
+                    jur.nivel_busqueda_origen = src.nivel_busqueda_origen or ""
+                if not jur.nivel_vinculacion and getattr(src, "nivel_vinculacion", None):
+                    jur.nivel_vinculacion = src.nivel_vinculacion or ""
+                if not jur.como_citar_en_escrito and getattr(src, "como_citar_en_escrito", ""):
+                    jur.como_citar_en_escrito = src.como_citar_en_escrito
             clean_rulings.append(jur)
 
         # 3. Escanear y depurar TODOS los campos narrativos de StrategyPayload por sentencias no verificadas, errores de atribución normativa y mezcla de régimen
@@ -814,7 +836,7 @@ REQUISITOS ADICIONALES PARA CASOS DIFÍCILES (OBLIGATORIO LLENAR):
 2. `estrategia_dual_planes`: define `plan_a_estrategia_principal` (ataque o defensa primaria), `plan_b_estrategia_subsidiaria` (salida de respaldo si el juez rechaza el Plan A, ej. exclusión probatoria, prescripción, indemnización subsidiaria o atenuantes), y `supuesto_de_activacion_plan_b`.
 3. `estrategia_audiencia`: define `tipo_audiencia`, `puntos_alegato_apertura`, al menos **3 `preguntas_clave_contrainterrogatorio`** quirúrgicas basadas en los documentos adjuntos/hechos, y `puntos_alegato_cierre`.
 4. `evaluacion_realismo_y_alternativas`: evalúa con honestidad anti-complacencia si la ley o la jurisprudencia verificada garantizan el resultado total (`solucion_total_disponible_en_ley_o_jurisprudencia`: true/false, `nivel_expectativa_real`: `"COMPLETO"` | `"PARCIAL"` | `"LIMITADO_O_INVIABLE_DIRECTO"`). Si la norma no brinda la solución ideal, susténtala en sentencias reales del paquete; si ni la norma ni la jurisprudencia la otorgan, dilo con franqueza y propón `soluciones_alternativas` concretas aunque logren un resultado parcial o por etapas.
-5. EXACTITUD ESTRICTA DE ARTÍCULOS Y PRECEDENTES: JAMÁS cambies la naturaleza de un artículo (ej. Art. 332 COGEP regula el Procedimiento Sumario y NO medidas cautelares), ni apeles en abstracto a "la jurisprudencia constitucional admite..." sin citar un número de sentencia incluido en el paquete verificado. Copia `extracto_literal_verificado` y `ubicacion_extracto` intactos cuando los incluyas.
+5. EXACTITUD ESTRICTA DE ARTÍCULOS Y PRECEDENTES: JAMÁS cambies la naturaleza de un artículo (ej. Art. 332 COGEP regula el Procedimiento Sumario y NO medidas cautelares), ni apeles en abstracto a "la jurisprudencia constitucional admite..." sin citar un número de sentencia incluido en el paquete verificado. PROHIBIDO citar 'Sentencia No. 2120-19-EP/21' (no existe) o atribuir la Sentencia No. 2120-19-JP/21 a pensiones alimenticias (trata sobre movilidad humana de NNA). En cada elemento de `jurisprudencia_citable`, indica el órgano exacto (CCE o CNJ), número exacto de sentencia, `ubicacion_extracto` exacta (párrafo/artículo/considerando) y copia `extracto_literal_verificado` intacto del paquete verificado.
 6. Si postura == "ACCIONANTE", llena `bloque_accionante` y deja `bloque_accionado`: null (y viceversa).
 
 Devuelve ÚNICAMENTE JSON válido conforme al esquema `StrategyPayload`.
@@ -1274,7 +1296,7 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `StrategyPayload`.
                     ),
                 ],
             )
-        elif matter.id == "civil_inquilinato" and any(k in low_all for k in ("heredero", "poder falsificado", "escritura")):
+        elif matter.id == "civil_sucesiones" and any(k in low_all for k in ("heredero", "poder falsificado", "escritura")):
             realismo = AlcanceYRealismoJuridico(
                 solucion_total_disponible_en_ley_o_jurisprudencia=False,
                 nivel_expectativa_real="PARCIAL",

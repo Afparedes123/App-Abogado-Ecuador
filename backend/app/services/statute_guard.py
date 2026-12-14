@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
+from app.domain.ruling_guards import is_blacklisted_ruling
+
 logger = logging.getLogger(__name__)
 
 _STORAGE_PDF_DIR = Path(__file__).resolve().parents[2] / "storage" / "normativa_pdfs"
@@ -948,6 +950,31 @@ def detect_statute_misattributions_and_vague_rulings(
                         }
                     )
 
+        # 5. Bloqueo de sentencias erróneas/inexistentes o citadas con materia equivocada (ej. 2120-19-EP/21)
+        is_ruling_rectification = bool(
+            re.search(r"(?:cita\s+corregida|rectificaci[oó]n\s+jurisprudencial|movilidad\s+humana|es\s+err[oó]nea/inexistente)", s_low)
+        )
+        if not is_ruling_rectification:
+            for m_bad in re.finditer(r"(2120-19-(?:ep|jp)(?:/\d{2})?|1617-16-ep(?:/\d{2})?|2006-18-ep(?:/\d{2})?)", sent, re.IGNORECASE):
+                ruling_tok = m_bad.group(1)
+                blocked, reason = is_blacklisted_ruling(ruling_tok, sent)
+                if blocked:
+                    code_key = "MISATTRIBUTED_RULING_2120_19" if "2120-19" in ruling_tok.lower() else "MISATTRIBUTED_TOPIC_RULING"
+                    if code_key not in seen_codes:
+                        seen_codes.add(code_key)
+                        findings.append(
+                            {
+                                "code": code_key,
+                                "severity": "ALTA",
+                                "summary": reason,
+                                "correction": (
+                                    "Sustituya cualquier mención errónea a 2120-19-EP/21 o 2120-19-JP/21 en alimentos por "
+                                    "precedentes auténticos de CCE/CNJ en niñez (Sentencia No. 1357-23-EP/26 Párrs. 52-54, "
+                                    "Resolución CNJ No. 12-2025 y Sentencia No. 012-17-SIN-CC)."
+                                ),
+                            }
+                        )
+
     return findings
 
 
@@ -1025,6 +1052,31 @@ def sanitize_or_annotate_misattributions(
             "[Afirmación genérica sin sentencia verificada removida — solo invoques criterios con número de sentencia real verificado]",
             cleaned,
             flags=re.IGNORECASE,
+        )
+
+    if "MISATTRIBUTED_RULING_2120_19" in codes:
+        cleaned = re.sub(
+            r"(?:la\s+)?[Ss]entencia\s+(?:[Nn](?:[úu]mero|ro\.?|o\.?)\s*)?2120-19-(?:EP|JP)(?:/\d{2})?",
+            "[Cita corregida — NO usar 2120-19-EP/21: la Sentencia No. 2120-19-JP/21 de la Corte Constitucional del Ecuador "
+            "trata sobre NNA en situación de movilidad humana; en alimentos rige la Sentencia No. 1357-23-EP/26 (Párrs. 52-54), "
+            "la Resolución CNJ No. 12-2025 y la Sentencia No. 012-17-SIN-CC]",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        if re.search(r"2120-19-(?:ep|jp)", cleaned, re.IGNORECASE) and "[Cita corregida" not in cleaned:
+            cleaned = re.sub(
+                r"\b2120-19-(?:EP|JP)(?:/\d{2})?\b",
+                "[Cita corregida — 2120-19-JP/21 trata sobre movilidad humana, no alimentos]",
+                cleaned,
+                flags=re.IGNORECASE,
+            )
+
+    if "MISATTRIBUTED_TOPIC_RULING" in codes:
+        cleaned = (
+            cleaned.rstrip()
+            + "\n\n[Rectificación jurisprudencial automática: Verifique la correspondencia temática exacta del precedente CCE "
+            "(1617-16-EP/21 versa sobre desvinculación laboral/finiquito en EP Petroecuador; 2006-18-EP/24 versa sobre servidora "
+            "pública embarazada con nombramiento provisional en el IEPS).]"
         )
 
     return cleaned, warnings

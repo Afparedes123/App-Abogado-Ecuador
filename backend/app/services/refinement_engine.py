@@ -4,7 +4,7 @@ import logging
 import re
 import uuid
 from datetime import datetime, timezone
-from typing import Dict, List, Literal, Set, Tuple
+from typing import Dict, List, Literal, Optional, Set, Tuple
 from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
@@ -15,6 +15,7 @@ from app.domain.legal_catalog import (
     get_matter_or_default,
     resolve_matter_id,
 )
+from app.domain.ruling_guards import format_court_full_name, is_blacklisted_ruling
 from app.schemas.strategy import (
     AlcanceYRealismoJuridico,
     DerivacionMateria,
@@ -129,6 +130,7 @@ class RefinementEngine:
                 allowed_ruling_codes=allowed_ruling_codes,
                 anchors_block=anchors_block,
                 telemetry=telemetry,
+                verified_rulings_map=verified_rulings_map,
             )
             telemetry.provider_mode = "gemini_live"
             telemetry.model_used = model_used
@@ -144,6 +146,7 @@ class RefinementEngine:
                 parsed=parsed,
                 matter=matter,
                 allowed_ruling_codes=allowed_ruling_codes,
+                verified_rulings_map=verified_rulings_map,
             )
             model_used = "deterministic_fallback"
             telemetry.provider_mode = "deterministic_fallback"
@@ -184,47 +187,99 @@ class RefinementEngine:
     ) -> Dict[str, Dict[str, str]]:
         rulings: Dict[str, Dict[str, str]] = {}
         for s in bundle.sentencias_favorables + bundle.sentencias_adversas_criticas:
-            if s.numero_sentencia:
-                rulings[s.numero_sentencia.strip()] = {
-                    "organo": s.organo or "Corte Constitucional / Nacional",
-                    "numero_sentencia": s.numero_sentencia.strip(),
-                    "criterio": s.ratio_decidendi or s.extracto_literal_verificado or "",
-                    "url_fuente": s.url_oficial or "",
-                }
+            num = (s.numero_sentencia or "").strip()
+            if not num:
+                continue
+            blocked, _ = is_blacklisted_ruling(
+                num, f"{s.ratio_decidendi} {s.extracto_literal_verificado}", s.url_oficial
+            )
+            if blocked:
+                continue
+            rulings[num] = {
+                "organo": format_court_full_name(s.organo),
+                "numero_sentencia": num,
+                "fecha_sentencia": s.fecha_sentencia or "",
+                "ubicacion_extracto": s.ubicacion_extracto or "Cuerpo del fallo verificado",
+                "extracto_literal_verificado": s.extracto_literal_verificado or s.ratio_decidendi or "",
+                "criterio": s.ratio_decidendi or s.extracto_literal_verificado or "",
+                "como_citar_en_escrito": getattr(s, "como_citar_en_escrito", "") or "",
+                "url_fuente": s.url_oficial or "",
+            }
         for s in FALLBACK_RULINGS_BY_MATTER.get(matter.id, []):
             num = (s.get("numero_sentencia") or "").strip()
-            if num and num not in rulings:
-                rulings[num] = {
-                    "organo": s.get("organo") or "CCE / CNJ",
-                    "numero_sentencia": num,
-                    "criterio": s.get("texto_fuente") or s.get("ratio_decidendi") or "",
-                    "url_fuente": s.get("url_oficial") or s.get("url_fuente") or "",
-                }
+            if not num or num in rulings:
+                continue
+            texto_s = s.get("texto_fuente") or s.get("ratio_decidendi") or ""
+            url_s = s.get("url_oficial") or s.get("url_fuente") or ""
+            blocked, _ = is_blacklisted_ruling(num, texto_s, url_s)
+            if blocked:
+                continue
+            rulings[num] = {
+                "organo": format_court_full_name(s.get("organo") or "CCE / CNJ"),
+                "numero_sentencia": num,
+                "fecha_sentencia": s.get("fecha_sentencia") or "",
+                "ubicacion_extracto": s.get("ubicacion_sugerida") or "Cuerpo del fallo verificado",
+                "extracto_literal_verificado": texto_s,
+                "criterio": texto_s,
+                "como_citar_en_escrito": "",
+                "url_fuente": url_s,
+            }
         # Referencias oficiales verificadas transversales frecuentes en medidas cautelares/alimentos
         if matter.id == "familia_ninez":
             rulings.setdefault(
-                "Absolución de Consulta Presidencia CNJ (24-04-2018)",
+                "Absolución de Consulta Presidencia CNJ — Oficio Circular No. 00603-SP-CNJ-2018 (24-04-2018)",
                 {
-                    "organo": "Presidencia de la Corte Nacional de Justicia",
-                    "numero_sentencia": "Absolución de Consulta Presidencia CNJ (24-04-2018)",
-                    "criterio": (
-                        "Al encontrarse vigente el Art. Innumerado 25 del CONA, la prohibición de salida del país "
-                        "en alimentos constituye medida cautelar que puede ordenarse desde la calificación de la demanda "
-                        "hasta antes de la audiencia única."
+                    "organo": "Corte Nacional de Justicia del Ecuador",
+                    "numero_sentencia": "Absolución de Consulta Presidencia CNJ — Oficio Circular No. 00603-SP-CNJ-2018 (24-04-2018)",
+                    "fecha_sentencia": "2018-04-24",
+                    "ubicacion_extracto": "Respuesta a Consulta y Conclusión (Págs. 1-2)",
+                    "extracto_literal_verificado": (
+                        "La interpretación que manda la Corte Constitucional que se haga del Art. 25 de la Ley Reformatoria "
+                        "al Título V, Libro II del Código de la Niñez y Adolescencia, es en cuanto a los obligados de alimentos, "
+                        "más no en cuanto al momento que se puede ordenar la prohibición de ausentarse del territorio nacional "
+                        "como medida cautelar (primera providencia). Conclusión.- Al encontrarse vigente el art. 25 de la Ley "
+                        "Reformatoria al Código de la Niñez y Adolescencia y conforme a la Resolución de la Corte Constitucional, "
+                        "la prohibición de la salida del país constituye una medida cautelar que puede ordenarse desde la "
+                        "calificación de la demanda hasta antes de la audiencia única."
                     ),
-                    "url_fuente": "https://www.cortenacional.gob.ec",
+                    "criterio": (
+                        "La prohibición de salida del país del Art. Innumerado 25 CONA constituye una medida cautelar "
+                        "que puede ordenarse desde la calificación de la demanda hasta antes de la audiencia única."
+                    ),
+                    "como_citar_en_escrito": (
+                        "Conforme a la Absolución de Consulta de la Presidencia de la Corte Nacional de Justicia (Oficio Circular "
+                        "No. 00603-SP-CNJ-2018 de 24-04-2018, Respuesta a Consulta y Conclusión, Págs. 1-2), la prohibición de "
+                        "salida del país del Art. Innumerado 25 CONA puede ordenarse desde la calificación de la demanda."
+                    ),
+                    "url_fuente": "https://www.cortenacional.gob.ec/resources/consultas_absueltas/No_Penales/Familia/15.pdf",
                 },
             )
             rulings.setdefault(
-                "012-17-SIN-CC",
+                "Sentencia No. 012-17-SIN-CC",
                 {
                     "organo": "Corte Constitucional del Ecuador",
-                    "numero_sentencia": "012-17-SIN-CC",
-                    "criterio": (
-                        "Modulación constitucional de apremios personales y medidas de aseguramiento en materia de alimentos "
-                        "bajo criterios de proporcionalidad y debido proceso."
+                    "numero_sentencia": "Sentencia No. 012-17-SIN-CC",
+                    "fecha_sentencia": "2017-05-10",
+                    "ubicacion_extracto": "Regla de constitucionalidad condicionada Art. 25 CONA y Art. 137-138 COGEP",
+                    "extracto_literal_verificado": (
+                        "La Corte Constitucional en Resolución No. 12-2017-CC (Sentencia No. 012-17-SIN-CC), de fecha 10 de mayo "
+                        "de 2017, declara la constitucionalidad condicionada de este artículo, por lo que se entenderá constitucional "
+                        "solo con la siguiente interpretación: “La prohibición de la salida del país, como medida de apremio personal "
+                        "se dispondrá únicamente respecto de los obligados principales a satisfacer el derecho a alimentos”. Asimismo, "
+                        "respecto del Art. 137 COGEP señaló: “No cabe apremio personal en contra de las o los obligados subsidiarios "
+                        "ni garantes; o, en contra de personas discapacitadas o que padezcan una enfermedad catastrófica o de alta "
+                        "complejidad que le impidan el ejercicio de actividades laborales.”"
                     ),
-                    "url_fuente": "https://www.corteconstitucional.gob.ec",
+                    "criterio": (
+                        "Constitucionalidad condicionada de la prohibición de salida del país (solo obligados principales) y de los "
+                        "límites de apremio personal en alimentos (Arts. 25 CONA y 137 COGEP)."
+                    ),
+                    "como_citar_en_escrito": (
+                        "Conforme ha establecido la Corte Constitucional del Ecuador en Sentencia No. 012-17-SIN-CC (10 de mayo "
+                        "de 2017, Regla de constitucionalidad condicionada sobre Art. 25 CONA y Art. 137 COGEP), la prohibición de "
+                        "salida del país procede únicamente respecto de los obligados principales."
+                    ),
+                    "url_fuente": "https://www.cortenacional.gob.ec/resources/consultas_absueltas/No_Penales/Civil/14.pdf",
                 },
             )
         return rulings
@@ -278,21 +333,46 @@ class RefinementEngine:
             title = str(h.get("title") or "")
             content = str(h.get("content") or "")
             url = str(h.get("url") or "")
+            if len(content.strip()) < 120:
+                continue
             found_ids = _RULING_EXTRACT_RE.findall(f"{title} {content} {url}")
+            valid_ids: List[str] = []
             for rid in found_ids:
                 rid_clean = rid.strip()
-                if rid_clean and rid_clean not in verified_rulings_map:
+                if not rid_clean:
+                    continue
+                blocked, _ = is_blacklisted_ruling(rid_clean, f"{title} {content} {question}", url)
+                if blocked:
+                    continue
+                valid_ids.append(rid_clean)
+                if rid_clean not in verified_rulings_map:
+                    organo_live = (
+                        "Corte Nacional de Justicia del Ecuador"
+                        if ("cortenacional" in url.lower() or "resolución" in rid_clean.lower())
+                        else "Corte Constitucional del Ecuador"
+                    )
+                    m_loc = re.search(
+                        r"(P[áa]rrs?\.?\s*\d+(?:\.\d+)?(?:\s*[-y,]\s*\d+(?:\.\d+)?)*|Art(?:[íi]culo|\.)\s*\d+|Considerando\s+[A-Za-zÁÉÍÓÚÑáéíóúñ0-9]+|Decisi[oó]n(?:\s+numeral\s+\d+)?)",
+                        content,
+                        re.IGNORECASE,
+                    )
+                    ubic_live = m_loc.group(1) if m_loc else "Fragmento recuperado de ficha oficial en vivo"
                     verified_rulings_map[rid_clean] = {
-                        "organo": "Corte Constitucional / Nacional (en vivo)",
+                        "organo": organo_live,
                         "numero_sentencia": rid_clean,
+                        "fecha_sentencia": "",
+                        "ubicacion_extracto": ubic_live,
+                        "extracto_literal_verificado": content[:550],
                         "criterio": content[:260],
                         "url_fuente": url,
                     }
+            if not valid_ids and found_ids:
+                continue
             juris_out.append(
                 {
                     "title": title[:120],
                     "url": url,
-                    "ruling_ids": ", ".join(found_ids[:3]) if found_ids else "Sin número explícito",
+                    "ruling_ids": ", ".join(valid_ids[:3]) if valid_ids else "Sin número explícito",
                     "snippet": content[:420],
                 }
             )
@@ -338,7 +418,10 @@ class RefinementEngine:
             "NUNCA es regla general de medidas cautelares; las providencias preventivas constan en Arts. 124-133 COGEP y la prohibición "
             "de salida en alimentos en Art. Innumerado 25 CONA desde la primera providencia judicial; un mediador Art. 47 LAM NO dicta medidas coercitivas). "
             "2) PROHIBIDO invocar jurisprudencia en abstracto ('la jurisprudencia constitucional admite...'); SOLO puedes citar sentencias con "
-            "número exacto que consten en las sentencias verificadas entregadas en el contexto. "
+            "número exacto que consten en las sentencias verificadas entregadas en el contexto. PROHIBIDO citar 'Sentencia No. 2120-19-EP/21' (no existe) "
+            "o atribuir la Sentencia No. 2120-19-JP/21 a pensiones alimenticias (trata sobre movilidad humana de NNA). En cada fallo citado en "
+            "`jurisprudencia_verificada_citada`, DEBES incluir el órgano exacto (Corte Constitucional del Ecuador o Corte Nacional de Justicia del Ecuador), "
+            "el número exacto, `ubicacion_extracto` (párrafo/artículo/considerando) y `extracto_literal_verificado` copiado del contexto verificado. "
             "3) PRINCIPIO DE REALISMO ANTI-COMPLACENCIA: Si ni la norma ni la jurisprudencia verificada garantizan la pretensión ideal del cliente, "
             "diló con honestidad frontal, evalúa `solucion_total_disponible_en_ley_o_jurisprudencia=false` y propón soluciones alternativas concretas y viables, "
             "aunque consigan solo un resultado parcial o gradual. "
@@ -360,8 +443,8 @@ CONTEXTO DEL CASO EN LITIGIO:
 
 {anchors_block}
 
-SENTENCIAS VERIFICADAS DISPONIBLES PARA CITAR (PROHIBIDO INVENTAR OTRAS):
-{json.dumps(list(verified_rulings_map.values()), ensure_ascii=False)[:3000]}
+SENTENCIAS VERIFICADAS DISPONIBLES PARA CITAR (PROHIBIDO INVENTAR OTRAS — COPIAR UBICACIÓN Y EXTRACTO LITERAL):
+{json.dumps(list(verified_rulings_map.values()), ensure_ascii=False)[:4200]}
 
 EVIDENCIA NORMATIVA EN VIVO (.gob.ec):
 {json.dumps(live_norm_snippets, ensure_ascii=False)[:2200]}
@@ -374,7 +457,7 @@ PREGUNTA DEL ABOGADO (enfoque sugerido: {request.tipo_consulta}):
 
 INSTRUCCIONES OBLIGATORIAS:
 1. Responde con rigor técnico ecuatoriano vigente y exacto al artículo real que regula la materia consultada. Si mencionas el Art. 332 del COGEP, precisa expresamente que trata sobre el Procedimiento Sumario (ej. num. 3 alimentos) y nunca sobre medidas cautelares.
-2. Si la ley literal no otorga la defensa ideal o el alcance esperado, busca y cita únicamente entre las SENTENCIAS VERIFICADAS DISPONIBLES aquella que respalde o delimite la salida jurídica real y colócala en `jurisprudencia_verificada_citada`.
+2. Si la ley literal no otorga la defensa ideal o el alcance esperado, busca y cita únicamente entre las SENTENCIAS VERIFICADAS DISPONIBLES aquella que respalde o delimite la salida jurídica real y colócala en `jurisprudencia_verificada_citada` CON `organo` completo, `numero_sentencia`, `fecha_sentencia`, `ubicacion_extracto` y `extracto_literal_verificado` fiel al texto oficial.
 3. Evalúa honestamente en `alcance_y_realismo`:
    - Si no existe ni norma ni jurisprudencia que asegure el resultado total deseado, fija `"solucion_total_disponible_en_ley_o_jurisprudencia": false`, `"nivel_expectativa_real": "PARCIAL"` o `"LIMITADO_O_INVIABLE_DIRECTO"`, explica por qué en `"diagnostico_realista"` y llena `"soluciones_alternativas"` con 2 a 3 rutas concretas viables aunque el resultado sea parcial o por etapas.
    - Si sí existe cobertura legal/jurisprudencial directa y total, fija `"solucion_total_disponible_en_ley_o_jurisprudencia": true`, `"nivel_expectativa_real": "COMPLETO"`, y opcionalmente agrega una ruta alternativa prudencial.
@@ -398,6 +481,7 @@ INSTRUCCIONES OBLIGATORIAS:
         parsed: _GeminiRefinementOutput,
         matter: LegalMatter,
         allowed_ruling_codes: Set[str],
+        verified_rulings_map: Optional[Dict[str, Dict[str, str]]] = None,
     ) -> Tuple[_GeminiRefinementOutput, List[str]]:
         all_warnings: List[str] = []
         blocked_derogated: List[str] = []
@@ -452,22 +536,39 @@ INSTRUCCIONES OBLIGATORIAS:
             alt.resultado_esperado = _clean(alt.resultado_esperado)
             alt.riesgos_o_condiciones = _clean(alt.riesgos_o_condiciones)
 
-        # Valida jurisprudencia_verificada_citada contra códigos realmente verificados
+        # Valida jurisprudencia_verificada_citada contra códigos realmente verificados y lista negra
         filtered_juris: List[JurisprudenciaRefinamiento] = []
         allowed_low = {c.lower() for c in allowed_ruling_codes if c}
+        rmap_low = {k.strip().lower(): v for k, v in (verified_rulings_map or {}).items()}
         for j in cleaned.jurisprudencia_verificada_citada:
+            blocked_j, block_msg = is_blacklisted_ruling(
+                j.numero_sentencia,
+                f"{j.criterio_aplicable} {j.extracto_literal_verificado}",
+                j.url_fuente or "",
+            )
+            if blocked_j:
+                all_warnings.append(f"JURISPRUDENCIA_BLOQUEADA: {block_msg}")
+                continue
             num_low = j.numero_sentencia.strip().lower()
             is_verified = (
                 num_low in allowed_low
                 or any(num_low in a or a in num_low for a in allowed_low)
             )
             if is_verified:
+                src_meta = rmap_low.get(num_low) or next(
+                    (v for k, v in rmap_low.items() if num_low and (num_low in k or k in num_low)),
+                    {},
+                )
                 filtered_juris.append(
                     JurisprudenciaRefinamiento(
-                        organo=j.organo,
+                        organo=format_court_full_name(j.organo or src_meta.get("organo", "")),
                         numero_sentencia=j.numero_sentencia,
+                        fecha_sentencia=j.fecha_sentencia or src_meta.get("fecha_sentencia", ""),
                         criterio_aplicable=_clean(j.criterio_aplicable),
-                        url_fuente=j.url_fuente,
+                        ubicacion_extracto=(j.ubicacion_extracto or src_meta.get("ubicacion_extracto", "") or "Cuerpo del fallo verificado"),
+                        extracto_literal_verificado=(j.extracto_literal_verificado or src_meta.get("extracto_literal_verificado", "")),
+                        como_citar_en_escrito=(j.como_citar_en_escrito or src_meta.get("como_citar_en_escrito", "")),
+                        url_fuente=j.url_fuente or src_meta.get("url_fuente") or None,
                     )
                 )
             else:
@@ -495,6 +596,7 @@ INSTRUCCIONES OBLIGATORIAS:
         allowed_ruling_codes: Set[str],
         anchors_block: str,
         telemetry: CaseTelemetry,
+        verified_rulings_map: Optional[Dict[str, Dict[str, str]]] = None,
     ) -> Tuple[_GeminiRefinementOutput, List[str]]:
         combined_text = "\n".join(
             [
@@ -526,7 +628,7 @@ JSON ORIGINAL A CORREGIR:
 
 Reglas de corrección:
 - Corrige cualquier referencia equivocada (p. ej. Art. 332 COGEP regula el Procedimiento Sumario y NO medidas cautelares).
-- Elimina afirmaciones genéricas sobre jurisprudencia no verificada; si no hay sentencia verificada, indícalo con franqueza y sé realista en `alcance_y_realismo`.
+- Elimina afirmaciones genéricas sobre jurisprudencia no verificada ni sentencias prohibidas (jamás cites 2120-19-EP/21); si no hay sentencia verificada, indícalo con franqueza y sé realista en `alcance_y_realismo`.
 - Mantén el mismo esquema JSON exacto.
 """
             try:
@@ -550,6 +652,7 @@ Reglas de corrección:
             parsed=candidate,
             matter=matter,
             allowed_ruling_codes=allowed_ruling_codes,
+            verified_rulings_map=verified_rulings_map,
         )
 
     def _deterministic_refinement(
@@ -676,21 +779,51 @@ Reglas de corrección:
                 ],
                 jurisprudencia_verificada_citada=[
                     JurisprudenciaRefinamiento(
-                        organo="Presidencia de la Corte Nacional de Justicia",
-                        numero_sentencia="Absolución de Consulta Presidencia CNJ (24-04-2018)",
+                        organo="Corte Nacional de Justicia del Ecuador",
+                        numero_sentencia="Absolución de Consulta Presidencia CNJ — Oficio Circular No. 00603-SP-CNJ-2018 (24-04-2018)",
+                        fecha_sentencia="2018-04-24",
                         criterio_aplicable=(
                             "La prohibición de salida del país del Art. Innumerado 25 CONA es medida cautelar ordenable desde la "
                             "calificación de la demanda de alimentos hasta antes de la audiencia única."
                         ),
-                        url_fuente="https://www.cortenacional.gob.ec",
+                        ubicacion_extracto="Respuesta a Consulta y Conclusión (Págs. 1-2)",
+                        extracto_literal_verificado=(
+                            "La interpretación que manda la Corte Constitucional que se haga del Art. 25 de la Ley Reformatoria "
+                            "al Título V, Libro II del Código de la Niñez y Adolescencia, es en cuanto a los obligados de alimentos, "
+                            "más no en cuanto al momento que se puede ordenar la prohibición de ausentarse del territorio nacional "
+                            "como medida cautelar (primera providencia). Conclusión.- Al encontrarse vigente el art. 25 de la Ley "
+                            "Reformatoria al Código de la Niñez y Adolescencia y conforme a la Resolución de la Corte Constitucional, "
+                            "la prohibición de la salida del país constituye una medida cautelar que puede ordenarse desde la "
+                            "calificación de la demanda hasta antes de la audiencia única."
+                        ),
+                        como_citar_en_escrito=(
+                            "Conforme a la Absolución de Consulta de la Presidencia de la Corte Nacional de Justicia del Ecuador "
+                            "(Oficio Circular No. 00603-SP-CNJ-2018 de 24-04-2018, Respuesta a Consulta y Conclusión, Págs. 1-2), "
+                            "la prohibición de salida del país prevista en el Art. Innumerado 25 del CONA procede desde la calificación de la demanda."
+                        ),
+                        url_fuente="https://www.cortenacional.gob.ec/resources/consultas_absueltas/No_Penales/Familia/15.pdf",
                     ),
                     JurisprudenciaRefinamiento(
                         organo="Corte Constitucional del Ecuador",
-                        numero_sentencia="012-17-SIN-CC",
+                        numero_sentencia="Sentencia No. 012-17-SIN-CC",
+                        fecha_sentencia="2017-05-10",
                         criterio_aplicable=(
                             "Regula los límites constitucionales y la proporcionalidad de los apremios y medidas coercitivas en materia de alimentos."
                         ),
-                        url_fuente="https://www.corteconstitucional.gob.ec",
+                        ubicacion_extracto="Regla de constitucionalidad condicionada Art. 25 CONA y Art. 137-138 COGEP",
+                        extracto_literal_verificado=(
+                            "La Corte Constitucional en Resolución No. 12-2017-CC (Sentencia No. 012-17-SIN-CC), de fecha 10 de mayo de 2017, "
+                            "declara la constitucionalidad condicionada de este artículo, por lo que se entenderá constitucional solo con la siguiente "
+                            "interpretación: “La prohibición de la salida del país, como medida de apremio personal se dispondrá únicamente respecto de "
+                            "los obligados principales a satisfacer el derecho a alimentos”. Asimismo, respecto del Art. 137 COGEP señaló: “No cabe "
+                            "apremio personal en contra de las o los obligados subsidiarios ni garantes; o, en contra de personas discapacitadas o que "
+                            "padezcan una enfermedad catastrófica o de alta complejidad que le impidan el ejercicio de actividades laborales.”"
+                        ),
+                        como_citar_en_escrito=(
+                            "Según la Corte Constitucional del Ecuador en Sentencia No. 012-17-SIN-CC (10 de mayo de 2017, constitucionalidad "
+                            "condicionada del Art. 25 CONA y Art. 137 COGEP), la prohibición de salida del país procede respecto de los obligados principales."
+                        ),
+                        url_fuente="https://www.cortenacional.gob.ec/resources/consultas_absueltas/No_Penales/Civil/14.pdf",
                     ),
                 ],
                 alcance_y_realismo=AlcanceYRealismoJuridico(
@@ -842,9 +975,25 @@ Reglas de corrección:
                 jurisprudencia_verificada_citada=[
                     JurisprudenciaRefinamiento(
                         organo="Corte Constitucional del Ecuador",
-                        numero_sentencia="106-20-IN/24",
-                        criterio_aplicable="Parámetros constitucionales de proporcionalidad y retención vehicular bajo el Art. 386 COIP.",
-                        url_fuente="https://www.corteconstitucional.gob.ec",
+                        numero_sentencia="Sentencia No. 106-20-IN/24",
+                        fecha_sentencia="2024-08-22",
+                        criterio_aplicable="Modulación de constitucionalidad condicionada del Art. 386 párrafo tercero num. 1 del COIP (transporte sin autorización y retención vehicular máxima de siete días).",
+                        ubicacion_extracto="Resumen (Pág. 1) y Párrs. 42-43 (Pág. 13)",
+                        extracto_literal_verificado=(
+                            "La Corte Constitucional acepta parcialmente la acción pública de inconstitucionalidad presentada en contra del "
+                            "artículo 386 párrafo tercero numeral 1 del COIP. En su análisis, determina que: (i) el extracto de la norma "
+                            "impugnada que prescribe “que realice un servicio diferente para el que fue autorizado”, será constitucional siempre "
+                            "que se entienda que el servicio de transporte de pasajeros o bienes que realice el conductor cuente con una "
+                            "regulación que prevea la posibilidad de obtener la respectiva autorización; y, (ii) el extracto que reza "
+                            "“y retención del vehículo por el plazo mínimo de siete días”, es inconstitucional (...) por lo tanto, se lo "
+                            "sustituye por el siguiente texto “y retención del vehículo por el plazo máximo de siete días”."
+                        ),
+                        como_citar_en_escrito=(
+                            "Conforme ha resuelto la Corte Constitucional del Ecuador en Sentencia No. 106-20-IN/24 (22 de agosto de 2024, "
+                            "Resumen Pág. 1 y Párrs. 42-43 Pág. 13), la retención del vehículo prevista en el Art. 386 COIP tiene un plazo "
+                            "máximo —no mínimo— de siete días y exige verificar el régimen habilitante de la LOTTTSV."
+                        ),
+                        url_fuente="https://esacc.corteconstitucional.gob.ec/storage/api/v1/10_DWL_FL/e2NhcnBldGE6J3RyYW1pdGUnLCB1dWlkOicxOThiNjMxMy0yYzZkLTQ3OTctOTM0My1mYTg0OGQxNGRkYzcucGRmJ30=",
                     )
                 ],
                 alcance_y_realismo=AlcanceYRealismoJuridico(
@@ -931,9 +1080,25 @@ Reglas de corrección:
                 jurisprudencia_verificada_citada=[
                     JurisprudenciaRefinamiento(
                         organo="Corte Constitucional del Ecuador",
-                        numero_sentencia="106-20-IN/24",
-                        criterio_aplicable="Modulación de retención vehicular y control de proporcionalidad bajo Art. 386 COIP.",
-                        url_fuente="https://www.corteconstitucional.gob.ec",
+                        numero_sentencia="Sentencia No. 106-20-IN/24",
+                        fecha_sentencia="2024-08-22",
+                        criterio_aplicable="Modulación de constitucionalidad condicionada del Art. 386 párrafo tercero num. 1 del COIP (transporte sin autorización y retención vehicular máxima de siete días).",
+                        ubicacion_extracto="Resumen (Pág. 1) y Párrs. 42-43 (Pág. 13)",
+                        extracto_literal_verificado=(
+                            "La Corte Constitucional acepta parcialmente la acción pública de inconstitucionalidad presentada en contra del "
+                            "artículo 386 párrafo tercero numeral 1 del COIP. En su análisis, determina que: (i) el extracto de la norma "
+                            "impugnada que prescribe “que realice un servicio diferente para el que fue autorizado”, será constitucional siempre "
+                            "que se entienda que el servicio de transporte de pasajeros o bienes que realice el conductor cuente con una "
+                            "regulación que prevea la posibilidad de obtener la respectiva autorización; y, (ii) el extracto que reza "
+                            "“y retención del vehículo por el plazo mínimo de siete días”, es inconstitucional (...) por lo tanto, se lo "
+                            "sustituye por el siguiente texto “y retención del vehículo por el plazo máximo de siete días”."
+                        ),
+                        como_citar_en_escrito=(
+                            "Conforme ha resuelto la Corte Constitucional del Ecuador en Sentencia No. 106-20-IN/24 (22 de agosto de 2024, "
+                            "Resumen Pág. 1 y Párrs. 42-43 Pág. 13), la retención del vehículo prevista en el Art. 386 COIP tiene un plazo "
+                            "máximo —no mínimo— de siete días y exige verificar el régimen habilitante de la LOTTTSV."
+                        ),
+                        url_fuente="https://esacc.corteconstitucional.gob.ec/storage/api/v1/10_DWL_FL/e2NhcnBldGE6J3RyYW1pdGUnLCB1dWlkOicxOThiNjMxMy0yYzZkLTQ3OTctOTM0My1mYTg0OGQxNGRkYzcucGRmJ30=",
                     )
                 ],
             )

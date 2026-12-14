@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
 from app.core.telemetry import CaseTelemetry
+from app.domain.ruling_guards import format_court_full_name, is_blacklisted_ruling
 from app.schemas.research import (
     NivelBusquedaOrigen,
     NivelVinculacion,
@@ -27,20 +28,41 @@ def _normalize_ws(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
 
 
-def _detect_ubicacion_from_text(excerpt: str, default_ubicacion: str = "Ratio decidendi") -> str:
-    m_parr = re.search(r"(P[áa]rr\.?\s*\d+(?:\.\d+)?(?:\s*[-y]\s*\d+(?:\.\d+)?)?)", excerpt, re.IGNORECASE)
+def _detect_ubicacion_from_text(excerpt: str, default_ubicacion: str = "Cuerpo del fallo verificado") -> str:
+    parts: List[str] = []
+    m_parr = re.search(
+        r"(P[áa]rrs?\.?\s*\d+(?:\.\d+)?(?:\s*(?:[-y,]|al)\s*\d+(?:\.\d+)?)*)",
+        excerpt,
+        re.IGNORECASE,
+    )
     if m_parr:
-        return m_parr.group(1)
-    m_cons = re.search(r"(Considerando\s+[A-Za-zÁÉÍÓÚÑáéíóúñ]+)", excerpt, re.IGNORECASE)
-    if m_cons:
-        return m_cons.group(1)
-    m_reg = re.search(r"(Regla\s+Jurisprudencial(?:\s+N[úu]m\.?\s*\d+)?)", excerpt, re.IGNORECASE)
-    if m_reg:
-        return m_reg.group(1)
+        parts.append(m_parr.group(1).strip())
+    elif (m_art := re.search(r"(Art(?:[íi]culo|\.)\s*\d+(?:\s*(?:y|al|-|,)\s*(?:Art(?:[íi]culo|\.)?\s*)?\d+)*)", excerpt, re.IGNORECASE)):
+        parts.append(m_art.group(1).strip())
+    elif (m_cons := re.search(r"(Considerando\s+[A-Za-zÁÉÍÓÚÑáéíóúñ0-9]+)", excerpt, re.IGNORECASE)):
+        parts.append(m_cons.group(1).strip())
+    elif (m_reg := re.search(r"(Regla\s+Jurisprudencial(?:\s+N[úu]m\.?\s*\d+)?)", excerpt, re.IGNORECASE)):
+        parts.append(m_reg.group(1).strip())
+    elif (m_pts := re.search(r"((?:Puntos?\s*)?P\d+(?:\s*(?:y|,|-)\s*P\d+)*)", excerpt)):
+        parts.append(m_pts.group(1).strip())
+    elif (m_dec := re.search(r"(Decisi[oó]n(?:\s+numeral\s+\d+)?|Conclusi[oó]n|Resumen)", excerpt, re.IGNORECASE)):
+        parts.append(m_dec.group(1).strip())
+
     m_pag = re.search(r"\[(P[áa]g\.?\s*\d+)\]", excerpt, re.IGNORECASE)
     if m_pag:
-        return m_pag.group(1)
-    return default_ubicacion or "Ratio decidendi"
+        pag_str = m_pag.group(1).strip()
+        if parts:
+            return f"{parts[0]} ({pag_str})"
+        if default_ubicacion and "pág" not in default_ubicacion.lower() and default_ubicacion.lower() not in ("ratio decidendi", "texto oficial verificado", "cuerpo del fallo verificado"):
+            return f"{default_ubicacion} ({pag_str})"
+        return pag_str
+
+    if parts:
+        # Si default_ubicacion es más específico (ej. contiene rango múltiple como "Párrs. 52, 53 y 54 (Págs. 12-13)"), conservarlo si coincide el número inicial
+        if default_ubicacion and any(tok in default_ubicacion for tok in parts[0].split()[:2]):
+            return default_ubicacion
+        return parts[0]
+    return default_ubicacion or "Cuerpo del fallo verificado"
 
 
 def verify_literal_excerpt(
@@ -218,13 +240,12 @@ class GeminiRulingEvaluatorClient:
         extracto: str,
         por_que: str,
     ) -> str:
-        organo_full = (
-            "Corte Constitucional del Ecuador" if organo == "CCE" else "Corte Nacional de Justicia del Ecuador"
-        )
-        fecha_str = f" ({fecha})" if fecha else ""
+        organo_full = format_court_full_name(organo)
+        fecha_str = f" (de fecha {fecha})" if fecha else ""
+        ubic_str = ubicacion.strip() if ubicacion and ubicacion.strip() else "Cuerpo del fallo verificado"
         return (
-            f"Conforme ha establecido la {organo_full} en {identificador}{fecha_str}, {ubicacion}: "
-            f"\"{extracto}\". Dicho criterio resulta directamente aplicable al presente caso por cuanto {por_que}."
+            f"Conforme ha establecido la {organo_full} en {identificador}{fecha_str}, "
+            f"en {ubic_str}: \"{extracto}\". Dicho criterio resulta directamente aplicable al presente caso por cuanto {por_que}."
         )
 
     def _to_outputs(
@@ -308,6 +329,16 @@ class GeminiRulingEvaluatorClient:
         ][:10]
 
         for idx, cand in enumerate(candidates):
+            blocked, reason = is_blacklisted_ruling(
+                cand.numero_sentencia,
+                f"{cand.texto_fuente[:2000]} {problema_juridico} {relato_hechos[:400]}",
+                cand.url_oficial,
+            )
+            if blocked:
+                logger.info("Juez determinista rechazó %s: %s", cand.numero_sentencia, reason)
+                descartados += 1
+                continue
+
             span = extract_grounded_span(cand.texto_fuente, focus_kw, min_len=250, max_len=620)
             ok, verified_span, _ = verify_literal_excerpt(span, cand.texto_fuente, min_ratio=0.85)
             if not ok:
@@ -321,9 +352,10 @@ class GeminiRulingEvaluatorClient:
                 if dossier_summary.strip()
                 else ""
             )
+            organo_full = format_court_full_name(cand.organo)
             por_que = (
-                f"Desde la postura de {postura}, {cand.numero_sentencia} fija el estándar vinculante de "
-                f"{cand.organo} aplicable a la controversia ({problema_juridico[:130]}){doc_note}."
+                f"Desde la postura de {postura}, {cand.numero_sentencia} ({organo_full}, {ubicacion}) fija el estándar "
+                f"vinculante aplicable a la controversia ({problema_juridico[:130]}){doc_note}."
             )
             ratio = verified_span[:240].rsplit(" ", 1)[0] + "."
             como_citar = self._build_citation_text(
@@ -374,21 +406,24 @@ class GeminiRulingEvaluatorClient:
         telemetry: CaseTelemetry,
     ) -> Optional[_BatchJudgeSchema]:
         system_prompt = (
-            "Eres un Investigador Senior de la Corte Constitucional y Corte Nacional de Justicia del Ecuador. "
+            "Eres un Investigador Senior de la Corte Constitucional del Ecuador (CCE) y Corte Nacional de Justicia del Ecuador (CNJ). "
             "Evalúa cada sentencia candidata considerando TODO el contexto: problema jurídico, relato de hechos, "
             "postura procesal y hallazgos de documentos adjuntos.\n"
-            "REGLA ESTRICTA ANTIALUCINACIÓN:\n"
+            "REGLA ESTRICTA ANTIALUCINACIÓN Y ANTI-TERGIVERSACIÓN:\n"
+            "- PROHIBIDO citar 'Sentencia No. 2120-19-EP/21' (no existe) o atribuir la Sentencia No. 2120-19-JP/21 a pensiones alimenticias "
+            "(dicha 2120-19-JP/21 trata sobre NNA en movilidad humana).\n"
+            "- NUNCA adaptes ni deformes la materia de un fallo: si el fallo trata un tema distinto al caso, marca es_aplicable=false.\n"
             "- En 'extracto_literal_verificado' DEBES COPIAR PALABRA POR PALABRA (250 a 900 caracteres exactos) un fragmento "
             "directamente tomado del TEXTO_FUENTE provisto. NO parafrasees, NO resumas ni cambies palabras en ese campo.\n"
-            "- Indica en 'ubicacion_extracto' el párrafo, considerando, página o artículo visible junto al fragmento.\n"
+            "- Indica en 'ubicacion_extracto' la guía estructural exacta (ej. 'Párrs. 52-54 (Págs. 12-13)', 'Artículo 1', 'Considerando Cuarto', 'Decisión numeral 5').\n"
             "- Explica en 'por_que_sirve_en_este_caso' la conexión concreta con los hechos, postura y pruebas/documentos.\n"
-            "- Redacta en 'como_citar_en_escrito' un párrafo procesal listo para insertar en Fundamentos de Derecho."
+            "- Redacta en 'como_citar_en_escrito' un párrafo procesal indicando explícitamente la Corte (CCE o CNJ), el número exacto de sentencia y la ubicación del texto citado."
         )
         bloques: List[str] = []
         for idx, c in enumerate(candidates):
             bloques.append(
                 f"[CANDIDATO {idx}]\n"
-                f"Órgano: {c.organo} | Identificador: {c.numero_sentencia} | Nivel: {c.nivel_busqueda_origen}\n"
+                f"Órgano: {c.organo} ({format_court_full_name(c.organo)}) | Identificador: {c.numero_sentencia} | Nivel: {c.nivel_busqueda_origen}\n"
                 f"URL: {c.url_oficial}\n"
                 f"TEXTO_FUENTE:\n{c.texto_fuente[:4500]}"
             )
@@ -458,6 +493,16 @@ class GeminiRulingEvaluatorClient:
             seen_idx.add(idx)
             cand = candidates[idx]
 
+            blocked, reason = is_blacklisted_ruling(
+                cand.numero_sentencia,
+                f"{cand.texto_fuente[:2000]} {item.por_que_sirve_en_este_caso} {item.ratio_decidendi}",
+                cand.url_oficial,
+            )
+            if blocked:
+                logger.info("Descartado candidato %s por guardia temática/existencia: %s", cand.numero_sentencia, reason)
+                descartados += 1
+                continue
+
             if not item.es_aplicable:
                 descartados += 1
                 continue
@@ -484,9 +529,9 @@ class GeminiRulingEvaluatorClient:
                 literal_failures += 1
                 continue
 
-            ubicacion = item.ubicacion_extracto or _detect_ubicacion_from_text(
-                verified_span, cand.ubicacion_sugerida
-            )
+            ubicacion = _detect_ubicacion_from_text(verified_span, cand.ubicacion_sugerida)
+            if item.ubicacion_extracto and item.ubicacion_extracto.strip() and item.ubicacion_extracto.strip().lower() not in ("ratio decidendi", "texto oficial verificado", "cuerpo del fallo verificado"):
+                ubicacion = item.ubicacion_extracto.strip()
             como_citar = item.como_citar_en_escrito or self._build_citation_text(
                 cand.organo,
                 cand.numero_sentencia,

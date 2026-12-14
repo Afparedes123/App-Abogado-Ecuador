@@ -5,6 +5,7 @@ from typing import Dict, Tuple
 from sqlalchemy import inspect, text
 
 from app.db.models import Base, engine
+from app.domain.ruling_guards import LEGACY_POISONED_URLS
 
 logger = logging.getLogger("app.db.init_db")
 
@@ -54,6 +55,13 @@ _ADDITIVE_MIGRATIONS: Dict[str, Tuple[Tuple[str, str, str], ...]] = {
         ("verificado_en_vivo", "BOOLEAN NOT NULL DEFAULT 0", "BOOLEAN NOT NULL DEFAULT FALSE"),
         ("latencia_ms", "INTEGER NOT NULL DEFAULT 0", "INTEGER NOT NULL DEFAULT 0"),
     ),
+    "jurisprudencia_cache": (
+        ("nivel_busqueda_origen", "TEXT NOT NULL DEFAULT ''", "VARCHAR(64) NOT NULL DEFAULT ''"),
+        ("nivel_vinculacion", "TEXT NOT NULL DEFAULT ''", "VARCHAR(64) NOT NULL DEFAULT ''"),
+        ("extracto_literal_verificado", "TEXT NOT NULL DEFAULT ''", "TEXT NOT NULL DEFAULT ''"),
+        ("ubicacion_extracto", "TEXT NOT NULL DEFAULT ''", "VARCHAR(255) NOT NULL DEFAULT ''"),
+        ("como_citar_en_escrito", "TEXT NOT NULL DEFAULT ''", "TEXT NOT NULL DEFAULT ''"),
+    ),
 }
 
 
@@ -96,6 +104,24 @@ def init_db() -> None:
     except Exception as exc:
         logger.exception("Error ejecutando migración aditiva de esquema en init_db: %s", exc)
         raise
+
+    # Purga automática de caché jurisprudencial con sentencias erróneas/heredadas o sin extracto literal
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "DELETE FROM jurisprudencia_cache "
+                    "WHERE LOWER(numero_sentencia) LIKE '%2120-19-ep%' "
+                    "OR (COALESCE(extracto_literal_verificado, '') = '' AND LENGTH(COALESCE(ratio_decidendi, '')) < 250)"
+                )
+            )
+            for poisoned in LEGACY_POISONED_URLS:
+                conn.execute(
+                    text("DELETE FROM jurisprudencia_cache WHERE LOWER(url_oficial) LIKE :pat"),
+                    {"pat": f"%{poisoned.lower()}%"},
+                )
+    except Exception as exc:
+        logger.warning("No se pudo ejecutar purga de caché jurisprudencial obsoleta: %s", exc)
 
 
 if __name__ == "__main__":

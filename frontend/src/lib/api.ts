@@ -295,7 +295,11 @@ export interface AlcanceYRealismoJuridico {
 export interface JurisprudenciaRefinamiento {
   organo: string;
   numero_sentencia: string;
+  fecha_sentencia?: string;
   criterio_aplicable: string;
+  ubicacion_extracto?: string;
+  extracto_literal_verificado?: string;
+  como_citar_en_escrito?: string;
   url_fuente?: string | null;
 }
 

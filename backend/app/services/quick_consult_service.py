@@ -16,6 +16,7 @@ from app.core.telemetry import CaseTelemetry
 from app.db.models import ConsultaRapida, NormativaCache, utc_now
 from app.domain.legal_catalog import DEROGATED_LAWS_BLACKLIST, FOREIGN_LAW_PATTERNS
 from app.domain.legal_codes_catalog import resolve_code_query
+from app.domain.ruling_guards import format_court_full_name, is_blacklisted_ruling
 from app.schemas.quick_consult import (
     BaseLegalExacta,
     PasoProcedimiento,
@@ -74,8 +75,34 @@ class _StructuredQuickAnswerSchema(BaseModel):
 
 
 def _sanitize_ecuador_compliance(ans: _StructuredQuickAnswerSchema) -> _StructuredQuickAnswerSchema:
-    """Pasa la respuesta rápida por filtro anti-ley-extranjera, anti-leyes-derogadas y StatuteGuard."""
+    """Pasa la respuesta rápida por filtro anti-ley-extranjera, anti-leyes-derogadas, anti-sentencias-erróneas y StatuteGuard."""
     statute_warnings: List[str] = []
+
+    clean_juris: List[JurisprudenciaRefinamiento] = []
+    for j in ans.jurisprudencia_citada:
+        blocked_j, block_msg = is_blacklisted_ruling(
+            j.numero_sentencia,
+            f"{j.criterio_aplicable} {j.extracto_literal_verificado} {ans.respuesta_directa[:300]}",
+            j.url_fuente or "",
+        )
+        if blocked_j:
+            if block_msg not in statute_warnings:
+                statute_warnings.append(f"JURISPRUDENCIA_BLOQUEADA: {block_msg}")
+            continue
+        clean_juris.append(
+            JurisprudenciaRefinamiento(
+                organo=format_court_full_name(j.organo),
+                numero_sentencia=j.numero_sentencia.strip(),
+                fecha_sentencia=(j.fecha_sentencia or "").strip(),
+                criterio_aplicable=j.criterio_aplicable,
+                ubicacion_extracto=(j.ubicacion_extracto or "").strip() or "Cuerpo del fallo verificado",
+                extracto_literal_verificado=(j.extracto_literal_verificado or "").strip(),
+                como_citar_en_escrito=(j.como_citar_en_escrito or "").strip(),
+                url_fuente=j.url_fuente,
+            )
+        )
+    ans.jurisprudencia_citada = clean_juris
+
     allowed_ruling_codes = {j.numero_sentencia.strip() for j in ans.jurisprudencia_citada if j.numero_sentencia.strip()}
 
     def _clean_text(t: str) -> str:
@@ -95,6 +122,8 @@ def _sanitize_ecuador_compliance(ans: _StructuredQuickAnswerSchema) -> _Structur
     ans.regimenes_o_supuestos = [_clean_text(x) for x in ans.regimenes_o_supuestos]
     ans.requisitos_y_plazos_clave = [_clean_text(x) for x in ans.requisitos_y_plazos_clave]
     ans.alertas_practicas = [_clean_text(x) for x in ans.alertas_practicas]
+    for j in ans.jurisprudencia_citada:
+        j.criterio_aplicable = _clean_text(j.criterio_aplicable)
     if ans.evaluacion_realismo_y_alternativas:
         ans.evaluacion_realismo_y_alternativas.diagnostico_realista = _clean_text(
             ans.evaluacion_realismo_y_alternativas.diagnostico_realista
@@ -601,16 +630,46 @@ class QuickConsultService:
                 ],
                 jurisprudencia_citada=[
                     JurisprudenciaRefinamiento(
-                        organo="Presidencia de la Corte Nacional de Justicia",
-                        numero_sentencia="Absolución de Consulta Presidencia CNJ (24-04-2018)",
+                        organo="Corte Nacional de Justicia del Ecuador",
+                        numero_sentencia="Absolución de Consulta Presidencia CNJ — Oficio Circular No. 00603-SP-CNJ-2018 (24-04-2018)",
+                        fecha_sentencia="2018-04-24",
                         criterio_aplicable="La prohibición de salida del país del Art. Innumerado 25 CONA puede decretarse desde la calificación de la demanda hasta antes de la audiencia única.",
-                        url_fuente="https://www.cortenacional.gob.ec",
+                        ubicacion_extracto="Respuesta a Consulta y Conclusión (Págs. 1-2)",
+                        extracto_literal_verificado=(
+                            "La interpretación que manda la Corte Constitucional que se haga del Art. 25 de la Ley Reformatoria "
+                            "al Título V, Libro II del Código de la Niñez y Adolescencia, es en cuanto a los obligados de alimentos, "
+                            "más no en cuanto al momento que se puede ordenar la prohibición de ausentarse del territorio nacional "
+                            "como medida cautelar (primera providencia). Conclusión.- Al encontrarse vigente el art. 25 de la Ley "
+                            "Reformatoria al Código de la Niñez y Adolescencia y conforme a la Resolución de la Corte Constitucional, "
+                            "la prohibición de la salida del país constituye una medida cautelar que puede ordenarse desde la "
+                            "calificación de la demanda hasta antes de la audiencia única."
+                        ),
+                        como_citar_en_escrito=(
+                            "Conforme a la Absolución de Consulta de la Presidencia de la Corte Nacional de Justicia del Ecuador "
+                            "(Oficio Circular No. 00603-SP-CNJ-2018 de 24-04-2018, Respuesta a Consulta y Conclusión, Págs. 1-2), "
+                            "la prohibición de salida del país prevista en el Art. Innumerado 25 del CONA procede desde la calificación de la demanda."
+                        ),
+                        url_fuente="https://www.cortenacional.gob.ec/resources/consultas_absueltas/No_Penales/Familia/15.pdf",
                     ),
                     JurisprudenciaRefinamiento(
                         organo="Corte Constitucional del Ecuador",
-                        numero_sentencia="012-17-SIN-CC",
-                        criterio_aplicable="Modulación constitucional sobre proporcionalidad y alcances de las medidas coercitivas en alimentos.",
-                        url_fuente="https://www.corteconstitucional.gob.ec",
+                        numero_sentencia="Sentencia No. 012-17-SIN-CC",
+                        fecha_sentencia="2017-05-10",
+                        criterio_aplicable="Modulación constitucional sobre proporcionalidad y alcances de las medidas coercitivas en alimentos (solo obligados principales).",
+                        ubicacion_extracto="Regla de constitucionalidad condicionada Art. 25 CONA y Art. 137-138 COGEP",
+                        extracto_literal_verificado=(
+                            "La Corte Constitucional en Resolución No. 12-2017-CC (Sentencia No. 012-17-SIN-CC), de fecha 10 de mayo de 2017, "
+                            "declara la constitucionalidad condicionada de este artículo, por lo que se entenderá constitucional solo con la siguiente "
+                            "interpretación: “La prohibición de la salida del país, como medida de apremio personal se dispondrá únicamente respecto de "
+                            "los obligados principales a satisfacer el derecho a alimentos”. Asimismo, respecto del Art. 137 COGEP señaló: “No cabe "
+                            "apremio personal en contra de las o los obligados subsidiarios ni garantes; o, en contra de personas discapacitadas o que "
+                            "padezcan una enfermedad catastrófica o de alta complejidad que le impidan el ejercicio de actividades laborales.”"
+                        ),
+                        como_citar_en_escrito=(
+                            "Según la Corte Constitucional del Ecuador en Sentencia No. 012-17-SIN-CC (10 de mayo de 2017, constitucionalidad "
+                            "condicionada del Art. 25 CONA y Art. 137 COGEP), la prohibición de salida del país procede respecto de los obligados principales."
+                        ),
+                        url_fuente="https://www.cortenacional.gob.ec/resources/consultas_absueltas/No_Penales/Civil/14.pdf",
                     ),
                 ],
                 evaluacion_realismo_y_alternativas=AlcanceYRealismoJuridico(
@@ -773,7 +832,11 @@ class QuickConsultService:
                 "4. Si existen dos o más regímenes posibles (ej. servidor público LOEI/LOSEP vs trabajador privado Código del Trabajo, "
                 "o vehículo particular vs transporte público/comercial, o delito vs contravención), DEBES distinguirlos y compararlos.\n"
                 "5. JURISPRUDENCIA Y REALISMO ANTI-COMPLACENCIA: Si la norma literal no otorga la solución ideal, apoya la salida en sentencias "
-                "verificadas en la evidencia en `jurisprudencia_citada` (PROHIBIDO invocar jurisprudencia en abstracto sin número de fallo). "
+                "verificadas en la evidencia en `jurisprudencia_citada` (PROHIBIDO invocar jurisprudencia en abstracto sin número de fallo; "
+                "PROHIBIDO citar 'Sentencia No. 2120-19-EP/21' —no existe— o atribuir 2120-19-JP/21 a pensiones alimenticias, pues versa sobre "
+                "movilidad humana de NNA). En cada elemento de `jurisprudencia_citada`, DEBES precisar: `organo` completo (Corte Constitucional del Ecuador "
+                "o Corte Nacional de Justicia del Ecuador), `numero_sentencia`, `fecha_sentencia`, `ubicacion_extracto` (párrafo, considerando o artículo "
+                "donde consta el texto), `extracto_literal_verificado` y `url_fuente` oficial (.gob.ec). "
                 "Si ni la ley ni la jurisprudencia aseguran el resultado esperado, dilo frontalmente en `evaluacion_realismo_y_alternativas` "
                 "(`solucion_total_disponible_en_ley_o_jurisprudencia=false`, `nivel_expectativa_real='PARCIAL'` o `'LIMITADO_O_INVIABLE_DIRECTO'`) "
                 "y propón `soluciones_alternativas` viables aunque impliquen resultado parcial.\n"
