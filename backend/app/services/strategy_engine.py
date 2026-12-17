@@ -10,6 +10,7 @@ from app.domain.legal_catalog import (
     COIP_FORBIDDEN_COGEP_PATTERNS,
     DEROGATED_LAWS_BLACKLIST,
     FOREIGN_LAW_PATTERNS,
+    NON_EXISTENT_ECUADOR_PROCEDURAL_TERMS,
     LegalMatter,
     get_matter_or_default,
 )
@@ -30,6 +31,10 @@ from app.schemas.strategy import (
     TeoriaDelCaso,
     VerifiedLegalResearchBundle,
     VulnerabilidadYBlindaje,
+)
+from app.services.article_verifier import (
+    audit_and_clean_ecuador_procedural_text,
+    verify_and_audit_articles,
 )
 from app.services.gemini_client import generate_structured_with_gemini
 from app.services.statute_guard import (
@@ -186,6 +191,14 @@ def audit_and_redact_text_block(
                     raw_cite,
                     "[CITA JURISPRUDENCIAL REMOVIDA POR NO CONSTAR EN VERIFIED_LEGAL_RESEARCH_BUNDLE]",
                 )
+    for bad_term, replacement in NON_EXISTENT_ECUADOR_PROCEDURAL_TERMS:
+        if bad_term.lower() in updated.lower():
+            if not re.search(rf"(?:no\s+existe|inexistente|prohibido).{{0,30}}{re.escape(bad_term)}", updated, re.IGNORECASE):
+                updated = re.sub(re.escape(bad_term), replacement, updated, flags=re.IGNORECASE)
+                tag = f"Término procesal inexistente en Ecuador bloqueado: '{bad_term}'"
+                if tag not in regime_violations:
+                    regime_violations.append(tag)
+
     return updated
 
 
@@ -478,6 +491,35 @@ class GeminiStrategicOpinionGenerator:
             telemetry.provider_mode = "deterministic_fallback"
             telemetry.model_used = "deterministic_fallback"
 
+        # Aduana de verificación determinista + LLM de artículos citados en normativa_citable
+        if raw_strategy.normativa_citable:
+            claims = [
+                {
+                    "cuerpo_legal": n.cuerpo_normativo,
+                    "numero_articulo": n.articulo,
+                    "afirmacion": n.aplicacion_al_caso,
+                }
+                for n in raw_strategy.normativa_citable
+            ]
+            audits, _ = await verify_and_audit_articles(
+                None,
+                claims,
+                context_text=f"{problema_juridico}\n{relato_hechos[:600]}",
+                telemetry=telemetry,
+                use_live_llm=self.settings.use_live_llm,
+                allow_live_tavily=False,
+            )
+            verified_norms: List[NormaCitable] = []
+            for norm_item, aud in zip(raw_strategy.normativa_citable, audits):
+                if aud.accion == "EXPULSAR":
+                    continue
+                if aud.accion == "REEMPLAZAR":
+                    norm_item.cuerpo_normativo = aud.cuerpo_legal_corregido or norm_item.cuerpo_normativo
+                    norm_item.articulo = aud.articulo_corregido or norm_item.articulo
+                    norm_item.aplicacion_al_caso = aud.aplicacion_corregida or norm_item.aplicacion_al_caso
+                verified_norms.append(norm_item)
+            raw_strategy.normativa_citable = verified_norms
+
         # Pase crítico obligatorio del módulo "Abogado del Diablo"
         vulns = await self.devils_advocate_audit(
             strategy=raw_strategy,
@@ -545,10 +587,11 @@ Devuelve JSON con `vulnerabilidades_y_blindaje` (3 ítems con `ataque_probable_c
                 system_instruction=sys_prompt,
                 prompt=usr_prompt,
                 schema_cls=_DevilsAdvocateOutput,
-                preferred_model=self.settings.GEMINI_MODEL_FAST,
+                preferred_model=self.settings.GEMINI_FAST_HIGH_MODEL,
                 telemetry=telemetry,
-                temperature=0.15,
+                thinking_level="high",
                 use_flash_semaphore=True,
+                max_output_tokens=16384,
             )
             return parsed.vulnerabilidades_y_blindaje
 
@@ -836,8 +879,12 @@ REQUISITOS ADICIONALES PARA CASOS DIFÍCILES (OBLIGATORIO LLENAR):
 2. `estrategia_dual_planes`: define `plan_a_estrategia_principal` (ataque o defensa primaria), `plan_b_estrategia_subsidiaria` (salida de respaldo si el juez rechaza el Plan A, ej. exclusión probatoria, prescripción, indemnización subsidiaria o atenuantes), y `supuesto_de_activacion_plan_b`.
 3. `estrategia_audiencia`: define `tipo_audiencia`, `puntos_alegato_apertura`, al menos **3 `preguntas_clave_contrainterrogatorio`** quirúrgicas basadas en los documentos adjuntos/hechos, y `puntos_alegato_cierre`.
 4. `evaluacion_realismo_y_alternativas`: evalúa con honestidad anti-complacencia si la ley o la jurisprudencia verificada garantizan el resultado total (`solucion_total_disponible_en_ley_o_jurisprudencia`: true/false, `nivel_expectativa_real`: `"COMPLETO"` | `"PARCIAL"` | `"LIMITADO_O_INVIABLE_DIRECTO"`). Si la norma no brinda la solución ideal, susténtala en sentencias reales del paquete; si ni la norma ni la jurisprudencia la otorgan, dilo con franqueza y propón `soluciones_alternativas` concretas aunque logren un resultado parcial o por etapas.
-5. EXACTITUD ESTRICTA DE ARTÍCULOS Y PRECEDENTES: JAMÁS cambies la naturaleza de un artículo (ej. Art. 332 COGEP regula el Procedimiento Sumario y NO medidas cautelares), ni apeles en abstracto a "la jurisprudencia constitucional admite..." sin citar un número de sentencia incluido en el paquete verificado. PROHIBIDO citar 'Sentencia No. 2120-19-EP/21' (no existe) o atribuir la Sentencia No. 2120-19-JP/21 a pensiones alimenticias (trata sobre movilidad humana de NNA). En cada elemento de `jurisprudencia_citable`, indica el órgano exacto (CCE o CNJ), número exacto de sentencia, `ubicacion_extracto` exacta (párrafo/artículo/considerando) y copia `extracto_literal_verificado` intacto del paquete verificado.
-6. Si postura == "ACCIONANTE", llena `bloque_accionante` y deja `bloque_accionado`: null (y viceversa).
+5. EXACTITUD ESTRICTA DE ARTÍCULOS Y PRECEDENTES: JAMÁS cambies la naturaleza de un artículo (ej. Art. 14 COGEP es Conflicto de Competencia y NO preclusión; términos/preclusión son Arts. 73, 75, 76, 77, 99, 151 inc. 4, 160, 164, 166, 169, 353 y 354 COGEP; celeridad es Art. 20 COFJ y NO Arts. 18-19 COFJ; Art. 332 COGEP regula el Procedimiento Sumario y NO medidas cautelares). PROHIBIDO emplear figuras inexistentes en Ecuador ('junta previa', 'juicio de amparo', 'acción de tutela', 'recurso de súplica' inaplicable). PROHIBIDO apelar en abstracto a "la jurisprudencia constitucional admite..." sin citar un número de sentencia incluido en el paquete verificado. PROHIBIDO citar 'Sentencia No. 2120-19-EP/21' (no existe) o atribuir la Sentencia No. 2120-19-JP/21 a pensiones alimenticias. En cada elemento de `jurisprudencia_citable`, indica el órgano exacto (CCE o CNJ), número exacto de sentencia, `ubicacion_extracto` exacta (párrafo/artículo/considerando) y copia `extracto_literal_verificado` intacto del paquete verificado.
+6. RIGOR PROCESAL DE ALTO NIVEL (OBLIGATORIO):
+   - Precisa SIEMPRE **incisos y numerales exactos** de cada artículo citado y su consecuencia procesal operativa (prohibido frases vacías sin regla concreta).
+   - Distingue expresamente en `resumen_estrategico` y `teoria_del_caso`: (i) **qué efectos SÍ se ganan o consolidan** vs. (ii) **qué NO concede automáticamente la norma y qué riesgos/confusiones frecuentes en juzgados ecuatorianos** deben evitarse en audiencia.
+   - Delimita la **viabilidad exacta de recursos** según la vía procesal (apelación con efecto suspensivo o no suspensivo, recurso de hecho, y si procede o NO procede recurso de casación conforme al Art. 266 COGEP o COIP).
+7. Si postura == "ACCIONANTE", llena `bloque_accionante` y deja `bloque_accionado`: null (y viceversa).
 
 Devuelve ÚNICAMENTE JSON válido conforme al esquema `StrategyPayload`.
 """
@@ -846,9 +893,11 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `StrategyPayload`.
             system_instruction=system_instruction,
             prompt=prompt,
             schema_cls=StrategyPayload,
-            preferred_model=self.settings.GEMINI_MODEL_REASONING,
+            preferred_model=self.settings.GEMINI_PRIMARY_MODEL,
             telemetry=telemetry,
-            temperature=0.2,
+            thinking_level=self.settings.GEMINI_THINKING_LEVEL,
+            deep_reasoning=True,
+            max_output_tokens=self.settings.GEMINI_MAX_OUTPUT_TOKENS,
         )
 
     def _deterministic_strategy(

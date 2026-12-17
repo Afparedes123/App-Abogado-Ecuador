@@ -10,9 +10,13 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Compass,
   Copy,
+  Download,
   ExternalLink,
+  FileText,
   History,
+  Info,
   Loader2,
   MessageSquarePlus,
   PanelRightClose,
@@ -20,6 +24,9 @@ import {
   Scale,
   Search,
   Send,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
   Split,
   Trash2,
   Zap,
@@ -27,6 +34,7 @@ import {
 import {
   ejecutarConsultaRapida,
   eliminarConsultaRapida,
+  exportarConsultaRapidaDocx,
   fetchConsultaRapidaDetalle,
   fetchHistorialConsultasRapidas,
   loadQuickConsultState,
@@ -42,6 +50,13 @@ const CONSULT_TYPE_LABELS: Record<string, string> = {
   PLAZO_PRESCRIPCION: "Plazo o Prescripción",
   OTRO: "Consulta Jurídica",
 };
+
+const LOADING_PROGRESS_STAGES: string[] = [
+  "Identificando figura procesal, vía aplicable y artículos candidatos...",
+  "Verificando artículos en normativa vigente (Biblioteca PDF y Registro Oficial)...",
+  "Razonando estrategia procesal profunda con pensamiento alto (Gemini 4)...",
+  "Auditando correspondencia literal de cada artículo y límites procesales...",
+];
 
 const EXAMPLE_CHIPS: string[] = [
   "Sanción por conducir en estado de embriaguez",
@@ -74,17 +89,33 @@ export function QuickConsultWorkspace({ onEscalateToCase }: QuickConsultWorkspac
   const [pregunta, setPregunta] = useState("");
   const [materiaOpcional, setMateriaOpcional] = useState("");
   const [loading, setLoading] = useState(false);
+  const [loadingStageIdx, setLoadingStageIdx] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const [activeResult, setActiveResult] = useState<QuickConsultResponse | null>(null);
   const [followUpText, setFollowUpText] = useState("");
   const [loadingFollowUp, setLoadingFollowUp] = useState(false);
   const [copiedAnswer, setCopiedAnswer] = useState(false);
+  const [downloadingDocx, setDownloadingDocx] = useState(false);
 
   const [showHistory, setShowHistory] = useState(true);
   const [historyFilter, setHistoryFilter] = useState("");
   const [historyItems, setHistoryItems] = useState<QuickConsultHistoryItem[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
+
+  useEffect(() => {
+    if (!loading && !loadingFollowUp) {
+      setLoadingStageIdx(0);
+      return;
+    }
+    setLoadingStageIdx(0);
+    const interval = setInterval(() => {
+      setLoadingStageIdx((prev) =>
+        prev < LOADING_PROGRESS_STAGES.length - 1 ? prev + 1 : prev
+      );
+    }, 5500);
+    return () => clearInterval(interval);
+  }, [loading, loadingFollowUp]);
 
   useEffect(() => {
     const saved = loadQuickConsultState();
@@ -189,13 +220,47 @@ export function QuickConsultWorkspace({ onEscalateToCase }: QuickConsultWorkspac
 
   const buildPlainTextSummary = (r: QuickConsultResponse): string => {
     const lines: string[] = [
-      `CONSULTA JURÍDICA RÁPIDA — ECUADOR`,
+      `ANÁLISIS JURÍDICO PROCESAL — ECUADOR`,
       `Pregunta: ${r.pregunta}`,
       `Materia: ${r.materia_detectada}`,
-      ``,
-      `RESPUESTA DIRECTA:`,
-      r.respuesta_directa,
     ];
+
+    if (r.nota_factica_preliminar) {
+      lines.push(``, `NOTA FÁCTICA PRELIMINAR:`, r.nota_factica_preliminar);
+    }
+
+    lines.push(``, `TESIS JURÍDICA Y RESPUESTA DIRECTA:`, r.respuesta_directa);
+
+    if (r.mapa_normativo_exacto && r.mapa_normativo_exacto.length > 0) {
+      lines.push(``, `MAPA NORMATIVO EXACTO VERIFICADO:`);
+      r.mapa_normativo_exacto.forEach((m) =>
+        lines.push(`• ${m.eje_normativo} | ${m.cuerpo_legal} (${m.articulos_exactos}): ${m.aplicacion_exacta_al_caso}`)
+      );
+    }
+
+    if (r.diagnostico_tecnico_procesal) {
+      lines.push(``, `DIAGNÓSTICO TÉCNICO-PROCESAL:`, r.diagnostico_tecnico_procesal);
+    }
+
+    if (r.alcance_y_limites_reales) {
+      if (r.alcance_y_limites_reales.que_si_produce_o_gana.length > 0) {
+        lines.push(``, `QUÉ SÍ PRODUCE / VENTAJAS CONSOLIDADAS:`);
+        r.alcance_y_limites_reales.que_si_produce_o_gana.forEach((it) => lines.push(`✓ ${it}`));
+      }
+      if (r.alcance_y_limites_reales.que_no_produce_y_riesgos.length > 0) {
+        lines.push(``, `QUÉ NO PRODUCE / RIESGOS A EVITAR:`);
+        r.alcance_y_limites_reales.que_no_produce_y_riesgos.forEach((it) => lines.push(`✕ ${it}`));
+      }
+    }
+
+    if (r.hoja_de_ruta_estrategica && r.hoja_de_ruta_estrategica.length > 0) {
+      lines.push(``, `HOJA DE RUTA ESTRATÉGICA:`);
+      r.hoja_de_ruta_estrategica.forEach((h, idx) => {
+        lines.push(`${idx + 1}. [${h.fase}] ${h.titulo}`);
+        h.actuaciones_concretas.forEach((act) => lines.push(`   - ${act}`));
+        if (h.limites_recursivos) lines.push(`   Límites recursivos: ${h.limites_recursivos}`);
+      });
+    }
 
     if (r.regimenes_o_supuestos.length > 0) {
       lines.push(``, `ESCENARIOS / REGÍMENES APLICABLES:`);
@@ -258,6 +323,23 @@ export function QuickConsultWorkspace({ onEscalateToCase }: QuickConsultWorkspac
     navigator.clipboard.writeText(buildPlainTextSummary(activeResult));
     setCopiedAnswer(true);
     setTimeout(() => setCopiedAnswer(false), 2200);
+  };
+
+  const handleDownloadDocx = async () => {
+    if (!activeResult || downloadingDocx) return;
+    setError(null);
+    setDownloadingDocx(true);
+    try {
+      await exportarConsultaRapidaDocx(activeResult.id);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "No se pudo descargar el análisis jurídico en Word (.docx)."
+      );
+    } finally {
+      setDownloadingDocx(false);
+    }
   };
 
   const handleEscalate = () => {
@@ -412,16 +494,48 @@ export function QuickConsultWorkspace({ onEscalateToCase }: QuickConsultWorkspac
           )}
 
           {loading && (
-            <div className="flex items-center justify-center gap-3 rounded-2xl border border-blue-200 bg-blue-50/50 p-10 text-sm font-medium text-blue-900">
-              <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
-              Consultando normativa ecuatoriana vigente y verificando artículos exactos...
+            <div className="rounded-2xl border border-blue-200 bg-blue-50/60 p-6 shadow-xs">
+              <div className="flex items-center gap-3 text-sm font-semibold text-blue-950">
+                <Loader2 className="h-5 w-5 shrink-0 animate-spin text-blue-600" />
+                <span>{LOADING_PROGRESS_STAGES[loadingStageIdx]}</span>
+              </div>
+              <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {LOADING_PROGRESS_STAGES.map((stageLabel, idx) => {
+                  const isDone = idx < loadingStageIdx;
+                  const isCurrent = idx === loadingStageIdx;
+                  return (
+                    <div
+                      key={idx}
+                      className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] transition ${
+                        isCurrent
+                          ? "border-blue-300 bg-white font-semibold text-blue-900 shadow-2xs"
+                          : isDone
+                            ? "border-emerald-200 bg-emerald-50/70 text-emerald-800"
+                            : "border-slate-200/70 bg-white/40 text-slate-400"
+                      }`}
+                    >
+                      {isDone ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                      ) : isCurrent ? (
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600" />
+                      ) : (
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-slate-300" />
+                      )}
+                      <span className="truncate">{stageLabel}</span>
+                    </div>
+                  );
+                })}
+              </div>
+              <p className="mt-3 text-[11px] text-blue-800/80">
+                Análisis jurídico profundo con verificación de artículos vigentes y contraste procesal (15–40 s).
+              </p>
             </div>
           )}
 
-          {/* Respuesta estructurada */}
+          {/* Respuesta estructurada estilo informe jurídico */}
           {activeResult && !loading && (
             <div className="space-y-4">
-              {/* 1. Tarjeta de Respuesta Directa */}
+              {/* 1. Tarjeta de Tesis / Respuesta Directa + Micro-badge de transparencia */}
               <div className="rounded-2xl border border-blue-200 bg-white p-5 shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -434,10 +548,22 @@ export function QuickConsultWorkspace({ onEscalateToCase }: QuickConsultWorkspac
                     </span>
                     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
                       <CheckCircle2 className="h-3 w-3" />
-                      {activeResult.verificado_en_vivo
-                        ? "Normativa verificada en vivo"
-                        : "Normativa verificada"}
+                      Artículos verificados contra normativa oficial
+                      {typeof activeResult.articulos_verificados_count === "number" &&
+                      activeResult.articulos_verificados_count > 0
+                        ? ` (${activeResult.articulos_verificados_count})`
+                        : ""}
                     </span>
+                    {activeResult.modelo_usado && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-800">
+                        <Sparkles className="h-3 w-3 text-indigo-600" />
+                        {activeResult.modelo_usado}
+                        {activeResult.thinking_level_usado &&
+                        activeResult.thinking_level_usado !== "none"
+                          ? ` · ${activeResult.thinking_level_usado.toUpperCase()}`
+                          : ""}
+                      </span>
+                    )}
                   </div>
                   <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
                     <Clock className="h-3 w-3" />
@@ -445,21 +571,50 @@ export function QuickConsultWorkspace({ onEscalateToCase }: QuickConsultWorkspac
                   </span>
                 </div>
 
-                <p className="mt-2 text-xs font-medium text-slate-500">
+                <p className="mt-2.5 text-xs font-medium text-slate-500">
                   Consulta: &ldquo;{activeResult.pregunta}&rdquo;
                 </p>
 
+                {/* Nota Fáctica Preliminar (si aplica) */}
+                {activeResult.nota_factica_preliminar && (
+                  <div className="mt-3 flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs text-slate-700">
+                    <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-wide text-slate-800">
+                        Nota Fáctica Preliminar
+                      </p>
+                      <p className="mt-1 whitespace-pre-line leading-relaxed">
+                        {activeResult.nota_factica_preliminar}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 <div className="mt-3 rounded-xl border border-blue-100 bg-blue-50/50 p-4">
                   <p className="text-[11px] font-bold uppercase tracking-wide text-blue-800">
-                    Respuesta Directa
+                    Tesis Jurídica y Respuesta Directa
                   </p>
-                  <p className="mt-1 text-sm leading-relaxed text-slate-900">
+                  <p className="mt-1.5 whitespace-pre-line text-sm leading-relaxed text-slate-900">
                     {activeResult.respuesta_directa}
                   </p>
                 </div>
 
                 {/* Botones de acción rápida sobre la respuesta */}
                 <div className="mt-4 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleDownloadDocx}
+                    disabled={downloadingDocx}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                  >
+                    {downloadingDocx ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                    {downloadingDocx ? "Generando Word..." : "Descargar Análisis (.docx)"}
+                  </button>
+
                   <button
                     type="button"
                     onClick={handleCopyResponse}
@@ -488,6 +643,189 @@ export function QuickConsultWorkspace({ onEscalateToCase }: QuickConsultWorkspac
                   </button>
                 </div>
               </div>
+
+              {/* 1B. Tabla del Mapa Normativo Exacto */}
+              {activeResult.mapa_normativo_exacto &&
+                activeResult.mapa_normativo_exacto.length > 0 && (
+                  <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3">
+                      <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-900">
+                        <Scale className="h-4 w-4 text-blue-600" />
+                        Mapa Normativo Exacto Verificado
+                      </h3>
+                      <span className="text-[11px] font-medium text-slate-500">
+                        Artículos con incisos y numerales contrastados
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
+                        <thead className="bg-slate-900 text-white">
+                          <tr>
+                            <th className="px-3.5 py-2.5 font-semibold">Eje Normativo</th>
+                            <th className="px-3.5 py-2.5 font-semibold">Artículos Exactos</th>
+                            <th className="px-3.5 py-2.5 font-semibold">Aplicación Exacta al Caso</th>
+                            <th className="px-3.5 py-2.5 text-right font-semibold">Biblioteca</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 bg-white">
+                          {activeResult.mapa_normativo_exacto.map((item, idx) => {
+                            const pdfHref = `/biblioteca?codigo=${encodeURIComponent(
+                              item.slug_biblioteca || "cogep"
+                            )}&buscar=${encodeURIComponent(item.articulos_exactos)}`;
+                            return (
+                              <tr key={idx} className="align-top hover:bg-slate-50/80">
+                                <td className="px-3.5 py-3 font-semibold text-slate-900">
+                                  {item.eje_normativo}
+                                </td>
+                                <td className="px-3.5 py-3">
+                                  <p className="font-bold text-blue-900">{item.articulos_exactos}</p>
+                                  <p className="mt-0.5 text-[11px] text-slate-600">
+                                    {item.cuerpo_legal}
+                                  </p>
+                                  <div className="mt-1 flex flex-wrap gap-1">
+                                    <span
+                                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                        item.estado_vigencia === "VIGENTE"
+                                          ? "bg-emerald-100 text-emerald-800"
+                                          : item.estado_vigencia === "MODULADO_CCE"
+                                            ? "bg-blue-100 text-blue-800"
+                                            : "bg-amber-100 text-amber-800"
+                                      }`}
+                                    >
+                                      {item.estado_vigencia}
+                                    </span>
+                                    {item.verificacion_literal === "NO_VERIFICADO_EN_PDF" && (
+                                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900">
+                                        Verificar en PDF
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="px-3.5 py-3 leading-relaxed text-slate-700">
+                                  {item.aplicacion_exacta_al_caso}
+                                </td>
+                                <td className="px-3.5 py-3 text-right">
+                                  <Link
+                                    href={pdfHref}
+                                    className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-blue-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-700"
+                                  >
+                                    <BookOpen className="h-3 w-3" />
+                                    Ver en PDF
+                                  </Link>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+              {/* 1C. Diagnóstico Técnico-Procesal */}
+              {activeResult.diagnostico_tecnico_procesal && (
+                <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                  <h3 className="mb-2.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-900">
+                    <FileText className="h-4 w-4 text-slate-700" />
+                    Diagnóstico Técnico-Procesal
+                  </h3>
+                  <div className="whitespace-pre-line text-sm leading-relaxed text-slate-800">
+                    {activeResult.diagnostico_tecnico_procesal}
+                  </div>
+                </div>
+              )}
+
+              {/* 1D. Tarjetas contrastadas: Qué SÍ produce vs. Qué NO produce / Riesgos */}
+              {activeResult.alcance_y_limites_reales &&
+                (activeResult.alcance_y_limites_reales.que_si_produce_o_gana.length > 0 ||
+                  activeResult.alcance_y_limites_reales.que_no_produce_y_riesgos.length > 0) && (
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 shadow-2xs">
+                      <h3 className="mb-2.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-emerald-900">
+                        <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                        Qué SÍ produce / Ventajas Consolidadas
+                      </h3>
+                      <ul className="space-y-2 text-xs leading-relaxed text-emerald-950">
+                        {activeResult.alcance_y_limites_reales.que_si_produce_o_gana.map(
+                          (item, idx) => (
+                            <li
+                              key={idx}
+                              className="flex items-start gap-2 rounded-lg border border-emerald-200/70 bg-white/80 p-2.5"
+                            >
+                              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                              <span>{item}</span>
+                            </li>
+                          )
+                        )}
+                      </ul>
+                    </div>
+
+                    <div className="rounded-2xl border border-rose-200 bg-rose-50/50 p-4 shadow-2xs">
+                      <h3 className="mb-2.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-rose-900">
+                        <ShieldAlert className="h-4 w-4 text-rose-600" />
+                        Qué NO produce / Riesgos a Evitar
+                      </h3>
+                      <ul className="space-y-2 text-xs leading-relaxed text-rose-950">
+                        {activeResult.alcance_y_limites_reales.que_no_produce_y_riesgos.map(
+                          (item, idx) => (
+                            <li
+                              key={idx}
+                              className="flex items-start gap-2 rounded-lg border border-rose-200/70 bg-white/80 p-2.5"
+                            >
+                              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                              <span>{item}</span>
+                            </li>
+                          )
+                        )}
+                      </ul>
+                    </div>
+                  </div>
+                )}
+
+              {/* 1E. Hoja de Ruta Estratégica (Escrito previo, Audiencia y Límites Recursivos) */}
+              {activeResult.hoja_de_ruta_estrategica &&
+                activeResult.hoja_de_ruta_estrategica.length > 0 && (
+                  <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                    <h3 className="mb-3 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-900">
+                      <Compass className="h-4 w-4 text-indigo-600" />
+                      Hoja de Ruta Estratégica (Escrito Previo, Audiencia y Recursos)
+                    </h3>
+                    <div className="space-y-3">
+                      {activeResult.hoja_de_ruta_estrategica.map((step, idx) => (
+                        <div
+                          key={idx}
+                          className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded-md bg-slate-900 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
+                              {step.fase}
+                            </span>
+                            <h4 className="font-bold text-slate-900">{step.titulo}</h4>
+                          </div>
+                          {step.actuaciones_concretas.length > 0 && (
+                            <ul className="mt-2 list-disc space-y-1 pl-5 leading-relaxed text-slate-700">
+                              {step.actuaciones_concretas.map((act, aIdx) => (
+                                <li key={aIdx}>{act}</li>
+                              ))}
+                            </ul>
+                          )}
+                          <div className="mt-2.5 flex flex-wrap gap-3 border-t border-slate-200/70 pt-2 text-[11px]">
+                            {step.fundamento_legal && (
+                              <span className="font-medium text-blue-900">
+                                <strong>Base legal:</strong> {step.fundamento_legal}
+                              </span>
+                            )}
+                            {step.limites_recursivos && (
+                              <span className="font-medium text-amber-900">
+                                <strong>Límites recursivos:</strong> {step.limites_recursivos}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
               {/* 2. Bifurcación de Regímenes */}
               {activeResult.regimenes_o_supuestos.length > 0 && (

@@ -490,11 +490,12 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
                 system_instruction=sys_edit,
                 prompt=prompt_edit,
                 schema_cls=GeneratedPleadingStructure,
-                preferred_model=self.settings.GEMINI_MODEL_REASONING,
+                preferred_model=getattr(self.settings, "GEMINI_PRIMARY_MODEL", None) or self.settings.GEMINI_MODEL_REASONING,
                 telemetry=telemetry,
-                temperature=0.1,
-                timeout_seconds=max(self.settings.GEMINI_TIMEOUT_SECONDS, 55.0),
-                max_output_tokens=16384,
+                thinking_level=getattr(self.settings, "GEMINI_THINKING_LEVEL", "high"),
+                deep_reasoning=True,
+                timeout_seconds=max(getattr(self.settings, "GEMINI_TIMEOUT_SECONDS", 90.0), 90.0),
+                max_output_tokens=getattr(self.settings, "GEMINI_MAX_OUTPUT_TOKENS", 65536),
             )
             telemetry.provider_mode = "gemini_live"
             telemetry.model_used = model_used
@@ -1491,10 +1492,11 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
                 system_instruction=sys_adv,
                 prompt=usr_adv,
                 schema_cls=_PleadingDevilsAdvocateOutput,
-                preferred_model=self.settings.GEMINI_MODEL_FAST,
+                preferred_model=getattr(self.settings, "GEMINI_FAST_HIGH_MODEL", None) or self.settings.GEMINI_MODEL_FAST,
                 telemetry=telemetry,
-                temperature=0.1,
+                thinking_level="high",
                 use_flash_semaphore=True,
+                max_output_tokens=16384,
             )
             if adv_parsed.vulnerabilidades_y_blindaje:
                 vulns = [v.model_dump() for v in adv_parsed.vulnerabilidades_y_blindaje[:4]]
@@ -1610,6 +1612,8 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
         regime_violations: List[str] = []
 
         def _audit_txt(val: str) -> str:
+            from app.services.article_verifier import audit_and_clean_ecuador_procedural_text
+
             step1 = audit_and_redact_text_block(
                 val,
                 allowed_codes=allowed_codes,
@@ -1621,7 +1625,7 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
                 regime_violations=regime_violations,
                 redact_unverified_rulings=True,
             )
-            step2, _statute_warnings = sanitize_or_annotate_misattributions(
+            step2, _statute_warnings = audit_and_clean_ecuador_procedural_text(
                 step1, allowed_ruling_codes=allowed_codes
             )
             return step2
@@ -1825,11 +1829,12 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
             system_instruction=system_instruction,
             prompt=prompt,
             schema_cls=GeneratedPleadingStructure,
-            preferred_model=self.settings.GEMINI_MODEL_REASONING,
+            preferred_model=getattr(self.settings, "GEMINI_PRIMARY_MODEL", None) or self.settings.GEMINI_MODEL_REASONING,
             telemetry=telemetry,
-            temperature=0.15,
-            timeout_seconds=max(self.settings.GEMINI_TIMEOUT_SECONDS, 55.0),
-            max_output_tokens=16384,
+            thinking_level=getattr(self.settings, "GEMINI_THINKING_LEVEL", "high"),
+            deep_reasoning=True,
+            timeout_seconds=max(getattr(self.settings, "GEMINI_TIMEOUT_SECONDS", 90.0), 90.0),
+            max_output_tokens=getattr(self.settings, "GEMINI_MAX_OUTPUT_TOKENS", 65536),
         )
 
     def _deterministic_pleading(

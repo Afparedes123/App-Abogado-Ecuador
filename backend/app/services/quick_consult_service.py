@@ -18,7 +18,10 @@ from app.domain.legal_catalog import DEROGATED_LAWS_BLACKLIST, FOREIGN_LAW_PATTE
 from app.domain.legal_codes_catalog import resolve_code_query
 from app.domain.ruling_guards import format_court_full_name, is_blacklisted_ruling
 from app.schemas.quick_consult import (
+    AlcanceYLimitesReales,
     BaseLegalExacta,
+    HojaRutaEstrategicaItem,
+    MapaNormativoItem,
     PasoProcedimiento,
     QuickConsultRequest,
     QuickConsultResponse,
@@ -30,12 +33,14 @@ from app.schemas.strategy import (
     JurisprudenciaRefinamiento,
     SolucionAlternativaRealista,
 )
+from app.services.article_verifier import (
+    audit_and_clean_ecuador_procedural_text,
+    lookup_article_literal_text,
+    verify_and_audit_articles,
+)
 from app.services.gemini_client import generate_structured_with_gemini
 from app.services.search_client import ExternalSearchError, tavily_search_with_retry
-from app.services.statute_guard import (
-    format_statute_anchors_for_prompt,
-    sanitize_or_annotate_misattributions,
-)
+from app.services.statute_guard import format_statute_anchors_for_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -48,11 +53,22 @@ QUICK_OFFICIAL_DOMAINS: Tuple[str, ...] = (
 )
 
 
+class _CandidateArticleRef(BaseModel):
+    cuerpo_legal: str = Field(description="Nombre o sigla del cuerpo legal ecuatoriano, ej. 'COGEP', 'COFJ', 'COIP'")
+    numero_articulo: str = Field(description="Número exacto, ej. 'Art. 73', 'Art. 151 inc. 4', 'Art. 354 inc. 1'")
+
+
 class _NormDetectionSchema(BaseModel):
     materia_detectada: str
+    procedimiento_aplicable: str = Field(default="")
+    figura_juridica_exacta: str = Field(default="")
     tipo_consulta: TipoConsultaRapida = "OTRO"
     regimenes_paralelos: List[str] = Field(default_factory=list)
     articulos_y_leyes: List[str] = Field(default_factory=list)
+    articulos_candidatos: List[_CandidateArticleRef] = Field(
+        default_factory=list,
+        description="Hasta 10 artículos específicos (cuerpo_legal + numero_articulo) a verificar en texto literal antes de responder",
+    )
     queries_tavily: List[str] = Field(
         default_factory=list,
         description="Máximo 2 consultas cortas para verificar reformas o sentencias oficiales en Ecuador",
@@ -62,7 +78,12 @@ class _NormDetectionSchema(BaseModel):
 class _StructuredQuickAnswerSchema(BaseModel):
     materia_detectada: str
     tipo_consulta: TipoConsultaRapida
+    nota_factica_preliminar: str = Field(default="")
     respuesta_directa: str
+    mapa_normativo_exacto: List[MapaNormativoItem] = Field(default_factory=list)
+    diagnostico_tecnico_procesal: str = Field(default="")
+    alcance_y_limites_reales: Optional[AlcanceYLimitesReales] = None
+    hoja_de_ruta_estrategica: List[HojaRutaEstrategicaItem] = Field(default_factory=list)
     regimenes_o_supuestos: List[str] = Field(default_factory=list)
     tabla_escalas_o_comparativa: Optional[TablaEscalasComparativa] = None
     procedimiento_paso_a_paso: List[PasoProcedimiento] = Field(default_factory=list)
@@ -75,7 +96,7 @@ class _StructuredQuickAnswerSchema(BaseModel):
 
 
 def _sanitize_ecuador_compliance(ans: _StructuredQuickAnswerSchema) -> _StructuredQuickAnswerSchema:
-    """Pasa la respuesta rápida por filtro anti-ley-extranjera, anti-leyes-derogadas, anti-sentencias-erróneas y StatuteGuard."""
+    """Filtro estricto anti-ley-extranjera, anti-leyes-derogadas, anti-términos-inexistentes, anti-sentencias-erróneas y StatuteGuard."""
     statute_warnings: List[str] = []
 
     clean_juris: List[JurisprudenciaRefinamiento] = []
@@ -106,11 +127,11 @@ def _sanitize_ecuador_compliance(ans: _StructuredQuickAnswerSchema) -> _Structur
     allowed_ruling_codes = {j.numero_sentencia.strip() for j in ans.jurisprudencia_citada if j.numero_sentencia.strip()}
 
     def _clean_text(t: str) -> str:
-        out = t
+        out = t or ""
         for bad in FOREIGN_LAW_PATTERNS:
             if bad.lower() in out.lower():
                 out = out.replace(bad, "[referencia extranjera removida]")
-        out, warns = sanitize_or_annotate_misattributions(
+        out, warns = audit_and_clean_ecuador_procedural_text(
             out, allowed_ruling_codes=allowed_ruling_codes or None
         )
         for w in warns:
@@ -118,12 +139,31 @@ def _sanitize_ecuador_compliance(ans: _StructuredQuickAnswerSchema) -> _Structur
                 statute_warnings.append(w)
         return out
 
+    ans.nota_factica_preliminar = _clean_text(ans.nota_factica_preliminar)
     ans.respuesta_directa = _clean_text(ans.respuesta_directa)
+    ans.diagnostico_tecnico_procesal = _clean_text(ans.diagnostico_tecnico_procesal)
     ans.regimenes_o_supuestos = [_clean_text(x) for x in ans.regimenes_o_supuestos]
     ans.requisitos_y_plazos_clave = [_clean_text(x) for x in ans.requisitos_y_plazos_clave]
     ans.alertas_practicas = [_clean_text(x) for x in ans.alertas_practicas]
+
+    if ans.alcance_y_limites_reales:
+        ans.alcance_y_limites_reales.que_si_produce_o_gana = [
+            _clean_text(x) for x in ans.alcance_y_limites_reales.que_si_produce_o_gana
+        ]
+        ans.alcance_y_limites_reales.que_no_produce_y_riesgos = [
+            _clean_text(x) for x in ans.alcance_y_limites_reales.que_no_produce_y_riesgos
+        ]
+
+    for step in ans.hoja_de_ruta_estrategica:
+        step.fase = _clean_text(step.fase)
+        step.titulo = _clean_text(step.titulo)
+        step.actuaciones_concretas = [_clean_text(x) for x in step.actuaciones_concretas]
+        step.fundamento_legal = _clean_text(step.fundamento_legal)
+        step.limites_recursivos = _clean_text(step.limites_recursivos)
+
     for j in ans.jurisprudencia_citada:
         j.criterio_aplicable = _clean_text(j.criterio_aplicable)
+
     if ans.evaluacion_realismo_y_alternativas:
         ans.evaluacion_realismo_y_alternativas.diagnostico_realista = _clean_text(
             ans.evaluacion_realismo_y_alternativas.diagnostico_realista
@@ -133,6 +173,20 @@ def _sanitize_ecuador_compliance(ans: _StructuredQuickAnswerSchema) -> _Structur
             alt.via_y_base_legal = _clean_text(alt.via_y_base_legal)
             alt.resultado_esperado = _clean_text(alt.resultado_esperado)
             alt.riesgos_o_condiciones = _clean_text(alt.riesgos_o_condiciones)
+
+    clean_mapa: List[MapaNormativoItem] = []
+    for m in ans.mapa_normativo_exacto:
+        low_law = f"{m.cuerpo_legal} {m.articulos_exactos}".lower()
+        if any(d.lower() in low_law for d in DEROGATED_LAWS_BLACKLIST):
+            continue
+        if any(f.lower() in low_law for f in FOREIGN_LAW_PATTERNS):
+            continue
+        m.eje_normativo = _clean_text(m.eje_normativo)
+        m.aplicacion_exacta_al_caso = _clean_text(m.aplicacion_exacta_al_caso)
+        resolved = resolve_code_query(m.slug_biblioteca or m.cuerpo_legal)
+        m.slug_biblioteca = resolved.slug
+        clean_mapa.append(m)
+    ans.mapa_normativo_exacto = clean_mapa
 
     clean_base: List[BaseLegalExacta] = []
     for item in ans.base_legal_exacta:
@@ -146,6 +200,7 @@ def _sanitize_ecuador_compliance(ans: _StructuredQuickAnswerSchema) -> _Structur
         item.slug_biblioteca = resolved.slug
         clean_base.append(item)
     ans.base_legal_exacta = clean_base
+
     for w in statute_warnings:
         if w not in ans.alertas_exactitud_normativa:
             ans.alertas_exactitud_normativa.append(w)
@@ -727,12 +782,151 @@ class QuickConsultService:
             ],
         )
 
+    async def _audit_and_sync_articles(
+        self,
+        db: Session,
+        structured: _StructuredQuickAnswerSchema,
+        context_text: str,
+        telemetry: CaseTelemetry,
+        *,
+        use_live_llm: bool,
+        allow_live_tavily: bool,
+    ) -> int:
+        """
+        Pasa todos los artículos citados en `mapa_normativo_exacto` y `base_legal_exacta` por
+        `article_verifier.verify_and_audit_articles`, expulsa/reemplaza errores y sincroniza ambos bloques.
+        """
+        claims: List[Dict[str, str]] = []
+        source_refs: List[Tuple[str, int]] = []
+
+        for idx, item in enumerate(structured.mapa_normativo_exacto):
+            claims.append(
+                {
+                    "cuerpo_legal": item.cuerpo_legal,
+                    "slug_biblioteca": item.slug_biblioteca,
+                    "numero_articulo": item.articulos_exactos,
+                    "afirmacion": f"{item.eje_normativo}: {item.aplicacion_exacta_al_caso}",
+                }
+            )
+            source_refs.append(("mapa", idx))
+
+        for idx, item in enumerate(structured.base_legal_exacta):
+            claims.append(
+                {
+                    "cuerpo_legal": item.cuerpo_legal,
+                    "slug_biblioteca": item.slug_biblioteca,
+                    "numero_articulo": item.numero_articulo,
+                    "afirmacion": item.resumen_norma,
+                }
+            )
+            source_refs.append(("base", idx))
+
+        if not claims:
+            return 0
+
+        audits, audit_warnings = await verify_and_audit_articles(
+            db,
+            claims,
+            context_text=context_text,
+            telemetry=telemetry,
+            use_live_llm=use_live_llm,
+            allow_live_tavily=allow_live_tavily,
+            tavily_fn=self._custom_tavily_fn,
+            max_tavily_lookups=3,
+        )
+
+        new_mapa: List[MapaNormativoItem] = []
+        new_base: List[BaseLegalExacta] = []
+        verified_count = 0
+
+        for (kind, idx), audit in zip(source_refs, audits):
+            if audit.accion == "EXPULSAR":
+                continue
+
+            is_verified = audit.verificacion_literal != "NO_VERIFICADO_EN_PDF"
+            if is_verified:
+                verified_count += 1
+
+            if kind == "mapa":
+                orig = structured.mapa_normativo_exacto[idx]
+                if audit.accion == "REEMPLAZAR":
+                    orig.cuerpo_legal = audit.cuerpo_legal_corregido or orig.cuerpo_legal
+                    orig.slug_biblioteca = audit.slug_corregido or orig.slug_biblioteca
+                    orig.articulos_exactos = audit.articulo_corregido or orig.articulos_exactos
+                    orig.aplicacion_exacta_al_caso = audit.aplicacion_corregida or orig.aplicacion_exacta_al_caso
+                orig.verificacion_literal = audit.verificacion_literal
+                if audit.texto_literal_real and not orig.extracto_verificado:
+                    orig.extracto_verificado = audit.texto_literal_real[:420]
+                if audit.url_fuente and not orig.url_fuente:
+                    orig.url_fuente = audit.url_fuente
+                new_mapa.append(orig)
+            else:
+                orig_b = structured.base_legal_exacta[idx]
+                if audit.accion == "REEMPLAZAR":
+                    orig_b.cuerpo_legal = audit.cuerpo_legal_corregido or orig_b.cuerpo_legal
+                    orig_b.slug_biblioteca = audit.slug_corregido or orig_b.slug_biblioteca
+                    orig_b.numero_articulo = audit.articulo_corregido or orig_b.numero_articulo
+                    orig_b.resumen_norma = audit.aplicacion_corregida or orig_b.resumen_norma
+                orig_b.verificacion_literal = audit.verificacion_literal
+                if audit.texto_literal_real and not orig_b.extracto_verificado:
+                    orig_b.extracto_verificado = audit.texto_literal_real[:420]
+                if audit.url_fuente and not orig_b.url_fuente:
+                    orig_b.url_fuente = audit.url_fuente
+                new_base.append(orig_b)
+
+        # Sincronizar `base_legal_exacta` con los ejes verificados de `mapa_normativo_exacto` sin duplicados
+        seen_base_keys = {
+            f"{b.slug_biblioteca.lower()}::{b.numero_articulo.lower().strip()}" for b in new_base
+        }
+        for m in new_mapa:
+            key = f"{m.slug_biblioteca.lower()}::{m.articulos_exactos.lower().strip()}"
+            if key not in seen_base_keys:
+                seen_base_keys.add(key)
+                new_base.append(
+                    BaseLegalExacta(
+                        cuerpo_legal=m.cuerpo_legal,
+                        slug_biblioteca=m.slug_biblioteca,
+                        numero_articulo=m.articulos_exactos,
+                        resumen_norma=f"{m.eje_normativo}: {m.aplicacion_exacta_al_caso}",
+                        estado_vigencia=m.estado_vigencia,
+                        verificacion_literal=m.verificacion_literal,
+                        extracto_verificado=m.extracto_verificado,
+                        url_fuente=m.url_fuente,
+                    )
+                )
+
+        # Y si `mapa_normativo_exacto` vino vacío (ej. modo offline determinista), poblarlo desde `base_legal_exacta`
+        if not new_mapa and new_base:
+            for b in new_base:
+                new_mapa.append(
+                    MapaNormativoItem(
+                        eje_normativo=b.cuerpo_legal,
+                        cuerpo_legal=b.cuerpo_legal,
+                        slug_biblioteca=b.slug_biblioteca,
+                        articulos_exactos=b.numero_articulo,
+                        aplicacion_exacta_al_caso=b.resumen_norma,
+                        extracto_verificado=b.extracto_verificado,
+                        estado_vigencia=b.estado_vigencia,
+                        verificacion_literal=b.verificacion_literal,
+                        url_fuente=b.url_fuente,
+                    )
+                )
+
+        structured.mapa_normativo_exacto = new_mapa
+        structured.base_legal_exacta = new_base
+        for w in audit_warnings:
+            if w not in structured.alertas_exactitud_normativa:
+                structured.alertas_exactitud_normativa.append(w)
+
+        return verified_count
+
     async def ask(
         self,
         db: Session,
         payload: QuickConsultRequest,
     ) -> QuickConsultResponse:
         t0 = time.perf_counter()
+        self.settings = get_settings()
         telemetry = CaseTelemetry()
 
         parent_context = ""
@@ -757,6 +951,8 @@ class QuickConsultService:
         prev_year = current_year - 1
         today_str = datetime.now().strftime("%Y-%m-%d")
         use_live_llm = self.settings.use_live_llm
+        primary_model_used = ""
+        primary_thinking_used = ""
 
         if not use_live_llm:
             # Modo determinístico offline (tests) con soporte opcional de Tavily si se inyectó
@@ -769,38 +965,57 @@ class QuickConsultService:
                 parent_context=parent_context,
                 live_evidence=live_evidence,
             )
+            primary_model_used = "deterministic-fallback"
+            primary_thinking_used = "none"
         else:
-            # --- PASO 1: Detección rápida de normas clave y revisión de caché local ---
-            detect_sys = (
-                f"FECHA ACTUAL DEL SISTEMA: {today_str} (Año {current_year}). "
-                "Eres un clasificador jurídico rápido de derecho ecuatoriano vigente. "
-                "Identifica los códigos/leyes aplicables (incluyendo posibles regímenes paralelos como público vs privado), "
-                "el tipo de consulta y genera máximo 2 queries cortas incluyendo el año actual o anterior "
-                f"({current_year} o {prev_year}) para verificar reformas recientes en el Registro Oficial y sentencias CCE."
+            # --- FASE 1: Planificación determinista rápida + Recuperación Literal Real (ahorra cuota diaria Gemini 4) ---
+            from app.services.statute_guard import get_relevant_statute_anchors
+
+            matched_anchors = get_relevant_statute_anchors(
+                f"{payload.pregunta} {parent_context[:600]}",
+                payload.materia_opcional or "",
+                max_anchors=10,
+                include_pdf_snippets=False,
             )
-            detect_prompt = (
-                f"Pregunta: {payload.pregunta}\n"
-                f"Materia sugerida: {payload.materia_opcional or 'Detectar automáticamente'}\n"
-                f"{parent_context}"
+            detected_candidates: List[_CandidateArticleRef] = [
+                _CandidateArticleRef(
+                    cuerpo_legal=a["codigo"],
+                    numero_articulo=a["articulo"],
+                )
+                for a in matched_anchors
+            ]
+            # Extraer menciones explícitas a artículos de la pregunta (ej. "Art. 354", "Art. 151")
+            import re as _re_plan
+
+            q_low_plan = payload.pregunta.lower()
+            default_code = (
+                "COGEP"
+                if any(k in q_low_plan for k in ("cogep", "ejecutivo", "sumario", "ordinario", "preclusi", "traslado", "monitorio"))
+                else ("COIP" if any(k in q_low_plan for k in ("coip", "penal", "transito", "tránsito", "contravenci", "fiscal")) else "CRE")
             )
-            detected, _ = await generate_structured_with_gemini(
-                stage="capa_15_detect_norms",
-                system_instruction=detect_sys,
-                prompt=detect_prompt,
-                schema_cls=_NormDetectionSchema,
-                preferred_model=self.settings.GEMINI_MODEL_FAST,
-                telemetry=telemetry,
-                temperature=0.05,
-                use_flash_semaphore=True,
-                timeout_seconds=15.0,
+            for m_art in _re_plan.finditer(r"\bart(?:[ií]culos?|\.)?\s*(\d{1,4})\b", payload.pregunta, _re_plan.IGNORECASE):
+                detected_candidates.append(
+                    _CandidateArticleRef(cuerpo_legal=default_code, numero_articulo=f"Art. {m_art.group(1)}")
+                )
+
+            detected = _NormDetectionSchema(
+                materia_detectada=payload.materia_opcional or "Derecho Ecuatoriano Vigente",
+                procedimiento_aplicable=default_code,
+                figura_juridica_exacta=payload.pregunta[:140],
+                tipo_consulta="PROCEDIMIENTO_TRAMITE",
+                regimenes_paralelos=[],
+                articulos_y_leyes=[f"{c.cuerpo_legal} {c.numero_articulo}" for c in detected_candidates[:6]] or [default_code],
+                articulos_candidatos=detected_candidates[:10],
+                queries_tavily=[
+                    f"{default_code} {payload.pregunta[:85]} Ecuador Registro Oficial {current_year} OR {prev_year}",
+                ],
             )
 
             cached_norms = self._query_local_norm_cache(
                 db, [*detected.articulos_y_leyes, payload.pregunta]
             )
 
-            # --- PASO 2: Verificación veloz en vivo con Tavily (máx. 2 consultas en paralelo) ---
-            queries_to_run = []
+            queries_to_run: List[str] = []
             for q in (detected.queries_tavily or [])[:2]:
                 q_clean = q.strip()
                 if not q_clean:
@@ -813,57 +1028,134 @@ class QuickConsultService:
                     f"{detected.articulos_y_leyes[0]} Ecuador reforma vigente Registro Oficial {current_year} OR {prev_year}"
                 ]
 
-            live_evidence, verificado_vivo = await self._run_live_verification(queries_to_run)
+            # Ejecutar en paralelo: Tavily radar 2025/2026 + recuperación literal de artículos candidatos (PDF/Cache/Anclas)
+            async def _fetch_candidate_literals() -> List[Dict[str, str]]:
+                cands = (detected.articulos_candidatos or [])[:10]
+                if not cands:
+                    return []
+                lookups = await asyncio.gather(
+                    *[
+                        lookup_article_literal_text(
+                            db,
+                            c.cuerpo_legal,
+                            c.numero_articulo,
+                            allow_live_tavily=False,
+                        )
+                        for c in cands
+                    ],
+                    return_exceptions=True,
+                )
+                out: List[Dict[str, str]] = []
+                for lkp in lookups:
+                    if isinstance(lkp, Exception):
+                        continue
+                    if lkp.texto_literal:
+                        out.append(
+                            {
+                                "cuerpo_legal": lkp.cuerpo_legal,
+                                "slug_biblioteca": lkp.slug_biblioteca,
+                                "articulo": lkp.numero_articulo,
+                                "verificacion": lkp.verificacion_literal,
+                                "texto_literal": lkp.texto_literal[:750],
+                                "url_fuente": lkp.url_fuente,
+                            }
+                        )
+                return out
 
-            # --- PASO 3: Generación estructurada con Gemini Flash ---
+            (live_evidence, verificado_vivo), literal_articles = await asyncio.gather(
+                self._run_live_verification(queries_to_run),
+                _fetch_candidate_literals(),
+            )
+
+            # --- FASE 2: Razonamiento Jurídico Profundo (Estándar Litigante de 4 Páginas en Gemini 4 HIGH/XHIGH) ---
             anchors_block = format_statute_anchors_for_prompt(
-                f"{payload.pregunta} {parent_context[:600]}", payload.materia_opcional or ""
+                f"{payload.pregunta} {detected.procedimiento_aplicable} {detected.figura_juridica_exacta} {parent_context[:600]}",
+                payload.materia_opcional or "",
+                max_anchors=14,
             )
             answer_sys = (
                 f"FECHA ACTUAL DEL SISTEMA: {today_str} (Año {current_year}). "
-                "Eres un Abogado Litigante Senior experto exclusivamente en normativa vigente de la República del Ecuador. "
-                "Responde con precisión técnica, verificando cualquier reforma reciente hasta el año actual.\n"
-                "REGLAS ESTRICTAS:\n"
-                "1. PROHIBIDO citar leyes extranjeras, textos obsoletos ya reformados o leyes derogadas (Código Penal 1971, CPC, CPP, ERJAFE, Ley de Casación).\n"
-                "2. EXACTITUD DE ARTÍCULOS: JAMÁS cambies el contenido o naturaleza de un artículo (ejemplo crítico: Art. 332 COGEP regula el "
-                "Procedimiento Sumario y NO es norma de medidas cautelares; las providencias preventivas/arraigo constan en Arts. 124, 131 y 133 COGEP "
-                "y la prohibición de salida en alimentos en Art. Innumerado 25 CONA; un mediador Art. 47 LAM carece de potestad coercitiva migratoria).\n"
-                "3. Sanciones monetarias SIEMPRE en SBU (Salarios Básicos Unificados), nunca montos fijos desactualizados.\n"
-                "4. Si existen dos o más regímenes posibles (ej. servidor público LOEI/LOSEP vs trabajador privado Código del Trabajo, "
-                "o vehículo particular vs transporte público/comercial, o delito vs contravención), DEBES distinguirlos y compararlos.\n"
-                "5. JURISPRUDENCIA Y REALISMO ANTI-COMPLACENCIA: Si la norma literal no otorga la solución ideal, apoya la salida en sentencias "
-                "verificadas en la evidencia en `jurisprudencia_citada` (PROHIBIDO invocar jurisprudencia en abstracto sin número de fallo; "
-                "PROHIBIDO citar 'Sentencia No. 2120-19-EP/21' —no existe— o atribuir 2120-19-JP/21 a pensiones alimenticias, pues versa sobre "
-                "movilidad humana de NNA). En cada elemento de `jurisprudencia_citada`, DEBES precisar: `organo` completo (Corte Constitucional del Ecuador "
-                "o Corte Nacional de Justicia del Ecuador), `numero_sentencia`, `fecha_sentencia`, `ubicacion_extracto` (párrafo, considerando o artículo "
-                "donde consta el texto), `extracto_literal_verificado` y `url_fuente` oficial (.gob.ec). "
-                "Si ni la ley ni la jurisprudencia aseguran el resultado esperado, dilo frontalmente en `evaluacion_realismo_y_alternativas` "
-                "(`solucion_total_disponible_en_ley_o_jurisprudencia=false`, `nivel_expectativa_real='PARCIAL'` o `'LIMITADO_O_INVIABLE_DIRECTO'`) "
-                "y propón `soluciones_alternativas` viables aunque impliquen resultado parcial.\n"
-                "6. Cuando existan escalas, multas, puntos o comparativas entre regímenes, llena `tabla_escalas_o_comparativa`.\n"
-                "7. Cuando pregunten cómo solicitar o tramitar algo, llena `procedimiento_paso_a_paso` con pasos claros.\n"
-                "8. En `base_legal_exacta`, indica el `slug_biblioteca` estándar en minúsculas (`coip`, `cogep`, `codigo-trabajo`, `losep`, `loei`, `lottstv`, `cre`, `codigo-civil`, `cona`, `coa`, `logjcc`)."
+                "Eres un Abogado Litigante Senior de Casación y Procesalista Ecuatoriano de élite. "
+                "NO entregues resúmenes genéricos ni respuestas superficiales de 2 líneas: entrega un dictamen procesal "
+                "exhaustivo, quirúrgico, estructurado y accionable (estándar informe litigante de alto nivel).\n\n"
+                "REGLAS INQUEBRANTABLES DE EXACTITUD NORMATIVA Y CALIDAD:\n"
+                "1. PROHIBIDO INVENTAR O EQUIVOCAR ARTÍCULOS: Cita únicamente artículos con inciso y numeral exactos cuyo contenido "
+                "real coincida con el texto vigente del Ecuador. Errores terminantemente PROHIBIDOS:\n"
+                "   - JAMÁS citar Art. 14 COGEP para preclusión (Art. 14 COGEP es Conflicto de Competencia; preclusión y términos "
+                "perentorios/improrrogables son Arts. 73, 75, 76 y 77 COGEP; cosa juzgada/firmeza Art. 99 COGEP; traslado y nueva prueba "
+                "Art. 151 inc. 4 y Art. 354 inc. 1 COGEP; oportunidad/preclusión probatoria Arts. 160, 164 y 166 COGEP; carga de la prueba "
+                "Art. 169 COGEP; excepciones taxativas del ejecutivo Art. 353 COGEP).\n"
+                "   - JAMÁS atribuir celeridad o preclusión a Arts. 18 o 19 COFJ (Art. 18 = Sistema-medio; Art. 19 = Principio dispositivo, "
+                "inmediación y concentración; Celeridad es Art. 20 COFJ).\n"
+                "   - JAMÁS citar Art. 332 COGEP como norma de medidas cautelares (regula Procedimiento Sumario).\n"
+                "   - JAMÁS usar figuras procesales inexistentes o extranjeras: PROHIBIDO 'junta previa', 'juicio de amparo', "
+                "'acción de tutela', 'Ley de Enjuiciamiento Civil', 'Código de Procedimiento Civil' como vigente, 'recurso de súplica' "
+                "(cuando no aplica). En COGEP rige 'audiencia preliminar' (ordinario) o 'audiencia única' en dos fases (sumario/ejecutivo/monitorio).\n"
+                "2. CERO FRASES VACÍAS: Prohibido escribir relleno tipo 'garantiza la tutela judicial efectiva como pilar de la seguridad "
+                "jurídica' sin explicar la REGLA OPERATIVA EXACTA (artículo, inciso, numeral, término en días hábiles/calendario y "
+                "consecuencia procesal concreta).\n"
+                "3. SECCIONES OBLIGATORIAS DE ALTA PROFUNDIDAD:\n"
+                "   a) `nota_factica_preliminar`: delimita los supuestos procesales exactos (ej. quién dejó vencer el término, vía procesal, "
+                "      escenarios alternativos si un dato podría cambiar la conclusión).\n"
+                "   b) `respuesta_directa`: tesis jurídica categórica, matizada y completa que responde el fondo y anticipa los límites reales.\n"
+                "   c) `mapa_normativo_exacto`: lista estructurada por eje normativo (`eje_normativo`, `cuerpo_legal`, `slug_biblioteca`, "
+                "      `articulos_exactos` con inciso/numeral, `aplicacion_exacta_al_caso`, `extracto_verificado`, `estado_vigencia`, `url_fuente`).\n"
+                "   d) `diagnostico_tecnico_procesal`: análisis dogmático y práctico extenso de puntos críticos, confusiones frecuentes en "
+                "      unidades judiciales del Ecuador, cómputo exacto de términos/plazos (Arts. 73-77 COGEP, Art. 644 COIP, etc.) y relación "
+                "      entre norma especial y supletoria.\n"
+                "   e) `alcance_y_limites_reales`: OBLIGATORIO contrastar `que_si_produce_o_gana` (ventajas consolidadas concretas) frente a "
+                "      `que_no_produce_y_riesgos` (qué NO concede la norma automáticamente y qué errores fatales evitar en audiencia, ej. que "
+                "      la preclusión del traslado NO implica allanamiento ni releva de la carga de la prueba del Art. 169 COGEP ni elimina "
+                "      la contradicción oral en audiencia).\n"
+                "   f) `hoja_de_ruta_estrategica`: pasos tácticos divididos por fase (`Actuación Escrita Previa`, `Audiencia — Primera Fase`, "
+                "      `Audiencia — Segunda Fase`, `Límites Recursivos`), indicando expresamente si procede apelación (y su efecto) y si procede "
+                "      o NO procede casación (ej. Art. 266 COGEP en ejecutivo).\n"
+                "   g) `tabla_escalas_o_comparativa` y `procedimiento_paso_a_paso` cuando la consulta involucre sanciones, escalas o trámites.\n"
+                "   h) `base_legal_exacta` con `slug_biblioteca` estándar en minúsculas (`cogep`, `coip`, `cofj`, `codigo-trabajo`, `losep`, "
+                "      `loei`, `lottstv`, `cre`, `codigo-civil`, `cona`, `coa`, `logjcc`).\n"
+                "4. JURISPRUDENCIA VERIFICADA: PROHIBIDO invocar jurisprudencia en abstracto o inventar números de fallo (PROHIBIDO 2120-19-EP/21). "
+                "Solo incluye en `jurisprudencia_citada` sentencias concretas con número real, órgano completo, ubicación exacta y extracto verificado."
             )
             answer_prompt = (
-                f"PREGUNTA DEL ABOGADO: {payload.pregunta}\n"
-                f"MATERIA DETECTADA: {detected.materia_detectada} | TIPO: {detected.tipo_consulta}\n"
-                f"REGÍMENES PARALELOS DETECTADOS: {json.dumps(detected.regimenes_paralelos, ensure_ascii=False)}\n"
-                f"{anchors_block}\n"
-                f"NORMAS EN CACHÉ LOCAL: {json.dumps(cached_norms, ensure_ascii=False)}\n"
-                f"EVIDENCIA OFICIAL EN VIVO ({prev_year}-{current_year}): {json.dumps(live_evidence, ensure_ascii=False)}\n"
+                f"PREGUNTA DEL ABOGADO:\n{payload.pregunta}\n\n"
+                f"DIAGNÓSTICO DE FASE 1:\n"
+                f"- Materia detectada: {detected.materia_detectada}\n"
+                f"- Procedimiento aplicable: {detected.procedimiento_aplicable}\n"
+                f"- Figura jurídica exacta: {detected.figura_juridica_exacta}\n"
+                f"- Tipo de consulta: {detected.tipo_consulta}\n"
+                f"- Regímenes paralelos: {json.dumps(detected.regimenes_paralelos, ensure_ascii=False)}\n\n"
+                f"{anchors_block}\n\n"
+                f"TEXTOS LITERALES RECUPERADOS DE NORMATIVA OFICIAL:\n"
+                f"{json.dumps(literal_articles, ensure_ascii=False)}\n\n"
+                f"NORMAS EN CACHÉ LOCAL:\n{json.dumps(cached_norms, ensure_ascii=False)}\n\n"
+                f"EVIDENCIA OFICIAL EN VIVO ({prev_year}-{current_year}):\n"
+                f"{json.dumps(live_evidence, ensure_ascii=False)}\n\n"
                 f"{parent_context}"
             )
-            structured, _ = await generate_structured_with_gemini(
-                stage="capa_15_quick_answer",
+            structured, primary_model_used = await generate_structured_with_gemini(
+                stage="capa_15_phase2_deep_answer",
                 system_instruction=answer_sys,
                 prompt=answer_prompt,
                 schema_cls=_StructuredQuickAnswerSchema,
-                preferred_model=self.settings.GEMINI_MODEL_FAST,
+                preferred_model=self.settings.GEMINI_PRIMARY_MODEL,
                 telemetry=telemetry,
-                temperature=0.1,
-                use_flash_semaphore=True,
-                timeout_seconds=22.0,
+                thinking_level=self.settings.GEMINI_THINKING_LEVEL,
+                deep_reasoning=True,
+                use_flash_semaphore=False,
+                timeout_seconds=max(90.0, self.settings.GEMINI_TIMEOUT_SECONDS),
+                max_output_tokens=self.settings.GEMINI_MAX_OUTPUT_TOKENS,
             )
+            primary_thinking_used = telemetry.thinking_level_used or self.settings.GEMINI_THINKING_LEVEL
+
+        # Aduana obligatoria: Verificador determinista + LLM de correspondencia real de artículos antes de responder
+        verified_articles_count = await self._audit_and_sync_articles(
+            db,
+            structured,
+            context_text=f"{payload.pregunta}\n{structured.respuesta_directa[:600]}",
+            telemetry=telemetry,
+            use_live_llm=use_live_llm,
+            allow_live_tavily=use_live_llm and self.settings.use_live_search,
+        )
 
         structured = _sanitize_ecuador_compliance(structured)
         latencia_ms = int((time.perf_counter() - t0) * 1000)
@@ -876,7 +1168,12 @@ class QuickConsultService:
             pregunta=payload.pregunta.strip(),
             materia_detectada=structured.materia_detectada,
             tipo_consulta=structured.tipo_consulta,
+            nota_factica_preliminar=structured.nota_factica_preliminar,
             respuesta_directa=structured.respuesta_directa,
+            mapa_normativo_exacto=structured.mapa_normativo_exacto,
+            diagnostico_tecnico_procesal=structured.diagnostico_tecnico_procesal,
+            alcance_y_limites_reales=structured.alcance_y_limites_reales,
+            hoja_de_ruta_estrategica=structured.hoja_de_ruta_estrategica,
             regimenes_o_supuestos=structured.regimenes_o_supuestos,
             tabla_escalas_o_comparativa=structured.tabla_escalas_o_comparativa,
             procedimiento_paso_a_paso=structured.procedimiento_paso_a_paso,
@@ -887,6 +1184,9 @@ class QuickConsultService:
             evaluacion_realismo_y_alternativas=structured.evaluacion_realismo_y_alternativas,
             alertas_exactitud_normativa=structured.alertas_exactitud_normativa,
             verificado_en_vivo=verificado_vivo,
+            modelo_usado=primary_model_used or telemetry.model_used,
+            thinking_level_usado=primary_thinking_used or telemetry.thinking_level_used,
+            articulos_verificados_count=verified_articles_count,
             latencia_ms=latencia_ms,
             created_at=now.isoformat(),
         )

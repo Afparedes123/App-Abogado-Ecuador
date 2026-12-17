@@ -563,6 +563,14 @@ class GeminiStructuredGenerator:
                 baseline_traps=baseline_traps,
             )
             payload = self._enforce_traps_integrity(payload, baseline_traps)
+            from app.services.article_verifier import audit_and_clean_ecuador_procedural_text
+
+            payload.problema_juridico_principal, _ = audit_and_clean_ecuador_procedural_text(
+                payload.problema_juridico_principal
+            )
+            payload.articulos_clave = [
+                audit_and_clean_ecuador_procedural_text(a)[0] for a in payload.articulos_clave
+            ]
             telemetry.provider_mode = "gemini_live"
             telemetry.model_used = model_used
             return payload, f"gemini_live ({model_used})"
@@ -638,6 +646,12 @@ class GeminiStructuredGenerator:
             else ""
         )
 
+        from app.services.statute_guard import format_statute_anchors_for_prompt
+
+        anchors_block = format_statute_anchors_for_prompt(
+            f"{request.relato_hechos[:1200]} {request.fechas_clave}", matter.id
+        )
+
         prompt = f"""
 FECHA ACTUAL DEL SISTEMA PARA CÓMPUTO DE PLAZOS: {today_str}
 
@@ -647,6 +661,8 @@ PROHIBICIONES DE RÉGIMEN: {" | ".join(matter.prohibiciones_regimen)}
 Normativa permitida: {", ".join(matter.normativa_principal + matter.normativa_supletoria)}.
 Vías procedimentales de esta materia: {", ".join(matter.vias_procedimentales)}.
 Catálogo válido de materias: {matters_summary}.
+
+{anchors_block}
 
 DATOS COMPLETOS DEL CASO:
 - Cantón: {request.canton}
@@ -666,8 +682,8 @@ INSTRUCCIONES QUIRÚRGICAS OBLIGATORIAS:
    b) **Cómputo expreso de caducidad y prescripción:** calculado respecto a {today_str} (3 días hábiles Art. 644 COIP; 90 días / 3 años / 5 años Art. 306 COGEP; 3 años Art. 635 CT; 15 años Art. 2411 CC; 10/30 días contestación COGEP).
    c) **Litisconsorcio necesario y terceros obligatorios:** Procuraduría General del Estado (Art. 6 LOPGE) si interviene entidad pública, todos los coherederos, tercero comprador en nulidades/sucesiones o cónyuge (Art. 51 COGEP).
    d) **Requisitos de procedibilidad y prejudicialidad:** prejudicialidad penal-civil, agotamiento administrativo o mediación.
-3. Redacta `problema_juridico_principal` en formato técnico interrogativo citando los artículos nucleares y hechos específicos.
-4. En `articulos_clave` lista los artículos exactos de la normativa vigente ecuatoriana.
+3. Redacta `problema_juridico_principal` en formato técnico interrogativo citando los artículos nucleares con incisos/numerales exactos y hechos específicos.
+4. En `articulos_clave` lista ÚNICAMENTE artículos vigentes de Ecuador cuyo contenido literal coincida con la figura (PROHIBIDO citar Art. 14 COGEP para preclusión, Arts. 18-19 COFJ para celeridad, Art. 332 COGEP para medidas cautelares o figuras inexistentes como 'junta previa').
 5. En `terminos_busqueda_normativa` y `terminos_busqueda_jurisprudencia` genera 2 a 3 consultas específicas.
 6. Devuelve ÚNICAMENTE un JSON válido conforme al esquema `DiagnosisPayload` completo incluyendo `auditoria_trampas_procesales`.
 """
@@ -676,9 +692,11 @@ INSTRUCCIONES QUIRÚRGICAS OBLIGATORIAS:
             system_instruction=system_instruction,
             prompt=prompt,
             schema_cls=DiagnosisPayload,
-            preferred_model=self.settings.GEMINI_MODEL_REASONING,
+            preferred_model=self.settings.GEMINI_PRIMARY_MODEL,
             telemetry=telemetry,
-            temperature=0.15,
+            thinking_level=self.settings.GEMINI_THINKING_LEVEL,
+            deep_reasoning=True,
+            max_output_tokens=self.settings.GEMINI_MAX_OUTPUT_TOKENS,
         )
 
     def _deterministic_fallback(

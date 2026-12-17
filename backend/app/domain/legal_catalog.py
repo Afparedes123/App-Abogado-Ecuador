@@ -379,6 +379,18 @@ COIP_FORBIDDEN_COGEP_PATTERNS: Tuple[str, ...] = (
     "mediación (Art. 190 CRE",
 )
 
+# Lista negra de términos procesales inexistentes o extranjeros en el ordenamiento ecuatoriano (COGEP/COIP/COA/LOGJCC)
+NON_EXISTENT_ECUADOR_PROCEDURAL_TERMS: Tuple[Tuple[str, str], ...] = (
+    ("junta previa", "audiencia preliminar o audiencia única"),
+    ("audiencia de conciliación previa obligatoria", "fase de conciliación dentro de la audiencia preliminar o audiencia única"),
+    ("juicio de amparo", "acción de protección (Art. 88 CRE)"),
+    ("acción de tutela", "acción de protección (Art. 88 CRE)"),
+    ("accion de tutela", "acción de protección (Art. 88 CRE)"),
+    ("ley de enjuiciamiento civil", "Código Orgánico General de Procesos (COGEP)"),
+    ("recurso de súplica", "recursos horizontales o verticales previstos en el COGEP/COIP"),
+    ("recurso de suplica", "recursos horizontales o verticales previstos en el COGEP/COIP"),
+)
+
 
 def resolve_matter_id(matter_id: str) -> str:
     return MATTER_ALIASES.get(matter_id, matter_id)

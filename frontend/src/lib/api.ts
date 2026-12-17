@@ -2129,7 +2129,34 @@ export interface BaseLegalExacta {
   numero_articulo: string;
   resumen_norma: string;
   estado_vigencia: EstadoVigenciaNorma;
+  verificacion_literal?: string;
+  extracto_verificado?: string;
   url_fuente?: string | null;
+}
+
+export interface MapaNormativoItem {
+  eje_normativo: string;
+  cuerpo_legal: string;
+  slug_biblioteca: string;
+  articulos_exactos: string;
+  aplicacion_exacta_al_caso: string;
+  extracto_verificado?: string;
+  estado_vigencia: EstadoVigenciaNorma;
+  verificacion_literal?: string;
+  url_fuente?: string | null;
+}
+
+export interface AlcanceYLimitesReales {
+  que_si_produce_o_gana: string[];
+  que_no_produce_y_riesgos: string[];
+}
+
+export interface HojaRutaEstrategicaItem {
+  fase: string;
+  titulo: string;
+  actuaciones_concretas: string[];
+  fundamento_legal?: string;
+  limites_recursivos?: string;
 }
 
 export interface QuickConsultResponse {
@@ -2138,7 +2165,12 @@ export interface QuickConsultResponse {
   pregunta: string;
   materia_detectada: string;
   tipo_consulta: TipoConsultaRapida;
+  nota_factica_preliminar?: string;
   respuesta_directa: string;
+  mapa_normativo_exacto?: MapaNormativoItem[];
+  diagnostico_tecnico_procesal?: string;
+  alcance_y_limites_reales?: AlcanceYLimitesReales | null;
+  hoja_de_ruta_estrategica?: HojaRutaEstrategicaItem[];
   regimenes_o_supuestos: string[];
   tabla_escalas_o_comparativa?: TablaEscalasComparativa | null;
   procedimiento_paso_a_paso: PasoProcedimiento[];
@@ -2149,6 +2181,9 @@ export interface QuickConsultResponse {
   evaluacion_realismo_y_alternativas?: AlcanceYRealismoJuridico | null;
   alertas_exactitud_normativa?: string[];
   verificado_en_vivo: boolean;
+  modelo_usado?: string;
+  thinking_level_usado?: string;
+  articulos_verificados_count?: number;
   latencia_ms: number;
   created_at: string;
 }
@@ -2161,6 +2196,7 @@ export interface QuickConsultHistoryItem {
   tipo_consulta: string;
   respuesta_directa: string;
   verificado_en_vivo: boolean;
+  modelo_usado?: string;
   latencia_ms: number;
   created_at: string;
 }
@@ -2231,6 +2267,29 @@ export async function fetchConsultaRapidaDetalle(
     throw new Error("No se pudo recuperar la consulta seleccionada.");
   }
   return res.json();
+}
+
+export async function exportarConsultaRapidaDocx(consultId: string): Promise<void> {
+  const res = await apiFetch(
+    `${API_BASE}/api/v1/consultas-rapidas/${encodeURIComponent(consultId)}/exportar-docx`,
+    { method: "GET" }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "No se pudo generar el informe en Word (.docx).");
+  }
+  const blob = await res.blob();
+  const url = window.URL.createObjectURL(blob);
+  try {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `analisis_juridico_${consultId.slice(0, 8)}.docx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    window.URL.revokeObjectURL(url);
+  }
 }
 
 export async function eliminarConsultaRapida(consultId: string): Promise<void> {

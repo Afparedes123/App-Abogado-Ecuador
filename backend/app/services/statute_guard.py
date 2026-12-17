@@ -605,16 +605,176 @@ STATUTE_CANONICAL_ANCHORS: Tuple[StatuteAnchor, ...] = (
         keywords=("430", "denuncia", "fiscalia", "fiscalía", "coip"),
         matters=("penal",),
     ),
+    StatuteAnchor(
+        key="COGEP_14",
+        codigo="COGEP",
+        slug_biblioteca="cogep",
+        articulo="Art. 14",
+        titulo="Conflicto de Competencia",
+        contenido_esencial=(
+            "Regula exclusivamente el conflicto de competencia positivo o negativo entre juzgadores y cómo lo dirime "
+            "la sala especializada competente. NO regula preclusión, ni términos, ni traslados."
+        ),
+        trampa_frecuente=(
+            "PROHIBIDO citar el Art. 14 COGEP como norma de preclusión procesal o términos. "
+            "Los términos perentorios e improrrogables se regulan en los Arts. 73, 75, 76 y 77 COGEP."
+        ),
+        keywords=("14", "preclusion", "preclusión", "competencia", "conflicto de competencia", "ejecutivo", "traslado"),
+        matters=("civil_inquilinato", "civil_sucesiones", "mercantil_inquilinato", "all"),
+    ),
+    StatuteAnchor(
+        key="COGEP_73_77",
+        codigo="COGEP",
+        slug_biblioteca="cogep",
+        articulo="Arts. 73, 75, 76 y 77",
+        titulo="Término, Término Legal, Oportunidad/Improrrogabilidad y Comienzo/Vencimiento",
+        contenido_esencial=(
+            "Art. 73: define término como el tiempo concedido por ley o juzgador (solo días hábiles). "
+            "Art. 75: los términos señalados en la ley son irrenunciables e improrrogables; vencido el término se produce la "
+            "preclusión de la facultad procesal no ejercida oportunamente. Art. 76: oportunidad y término judicial. "
+            "Art. 77: el término empieza a correr en forma común desde el día hábil siguiente a la última citación o notificación."
+        ),
+        trampa_frecuente=(
+            "La preclusión por vencimiento de términos en el COGEP deriva de los Arts. 73, 75, 76 y 77 COGEP "
+            "(y Art. 20 COFJ), JAMÁS del Art. 14 COGEP ni de los Arts. 18-19 COFJ."
+        ),
+        keywords=(
+            "73", "75", "76", "77", "preclusion", "preclusión", "termino", "término", "extemporaneo",
+            "extemporáneo", "improrrogable", "perentorio", "vencido", "traslado", "ejecutivo",
+        ),
+        matters=("civil_inquilinato", "civil_sucesiones", "mercantil_inquilinato", "laboral", "familia_ninez", "administrativo", "all"),
+    ),
+    StatuteAnchor(
+        key="COGEP_99",
+        codigo="COGEP",
+        slug_biblioteca="cogep",
+        articulo="Art. 99",
+        titulo="Autoridad de Cosa Juzgada de Autos Interlocutorios y Sentencias",
+        contenido_esencial=(
+            "Las sentencias y autos interlocutorios pasan en autoridad de cosa juzgada cuando no son susceptibles de recurso, "
+            "las partes desisten o dejan transcurrir el término para interponerlos, consolidando preclusión de la etapa."
+        ),
+        trampa_frecuente="Distinguir la preclusión de una facultad de traslado (Arts. 75 y 151 inc. 4) de la cosa juzgada de resoluciones (Art. 99).",
+        keywords=("99", "cosa juzgada", "preclusion", "preclusión", "firmeza", "auto interlocutorio"),
+        matters=("civil_inquilinato", "civil_sucesiones", "mercantil_inquilinato", "all"),
+    ),
+    StatuteAnchor(
+        key="COGEP_151_INC4",
+        codigo="COGEP",
+        slug_biblioteca="cogep",
+        articulo="Art. 151 inc. 4",
+        titulo="Traslado de Contestación para Anuncio de Prueba Nueva del Actor",
+        contenido_esencial=(
+            "El inciso cuarto del Art. 151 COGEP establece que, una vez calificada la contestación a la demanda, "
+            "se notificará con su contenido a la parte actora, quien en el término de diez días (regla general; "
+            "reducido a 3 días en procedimiento ejecutivo conforme Art. 354 inc. 1 COGEP) podrá anunciar nueva prueba "
+            "referida exclusivamente a los hechos expuestos en la contestación."
+        ),
+        trampa_frecuente=(
+            "El traslado del Art. 151 inc. 4 (y Art. 354 inc. 1 en ejecutivo) tiene como objeto anunciar prueba nueva "
+            "sobre los hechos de la contestación; NO es un trámite cuyo silencio produzca allanamiento automático del actor."
+        ),
+        keywords=("151", "traslado", "prueba nueva", "contestacion", "contestación", "preclusion", "preclusión", "ejecutivo", "excepciones"),
+        matters=("civil_inquilinato", "civil_sucesiones", "mercantil_inquilinato", "laboral", "familia_ninez", "all"),
+    ),
+    StatuteAnchor(
+        key="COGEP_160_164_166",
+        codigo="COGEP",
+        slug_biblioteca="cogep",
+        articulo="Arts. 160, 164 y 166",
+        titulo="Admisibilidad, Valoración y Prueba Nueva (Oportunidad y Preclusión Probatoria)",
+        contenido_esencial=(
+            "Art. 160: para ser admitida, la prueba debe reunir requisitos de pertinencia, utilidad, conducencia y practicarse "
+            "con oportunidad y lealtad procesal; el juzgador rechazará de oficio o a petición de parte la prueba impertinente, "
+            "inútil, inconducente o anunciada extemporáneamente. Art. 164: para que las pruebas sean apreciadas deberán "
+            "solicitarse, practicarse e incorporarse dentro de los términos señalados en el COGEP. Art. 166: prueba nueva "
+            "excepcional solo si se acredita desconocimiento previo no imputable a la parte."
+        ),
+        trampa_frecuente=(
+            "La prueba de refutación anunciada fuera del término del traslado (ej. día 20 cuando el término era 3 días) "
+            "debe ser inadmitida por extemporánea (Arts. 160 y 164 COGEP), salvo el supuesto estrictísimo del Art. 166 COGEP."
+        ),
+        keywords=("160", "164", "166", "oportunidad", "prueba nueva", "preclusion", "preclusión", "extemporanea", "inadmisible", "traslado"),
+        matters=("civil_inquilinato", "civil_sucesiones", "mercantil_inquilinato", "laboral", "familia_ninez", "all"),
+    ),
+    StatuteAnchor(
+        key="COGEP_169",
+        codigo="COGEP",
+        slug_biblioteca="cogep",
+        articulo="Art. 169",
+        titulo="Carga de la Prueba (Onus Probandi)",
+        contenido_esencial=(
+            "Es obligación de la parte actora probar los hechos que ha propuesto afirmativamente en la demanda y que ha negado "
+            "la parte demandada en su contestación. La parte demandada no está obligada a producir pruebas si su contestación "
+            "ha sido simple o absolutamente negativa; pero SÍ deberá hacerlo si su contestación contiene afirmaciones explícitas "
+            "o implícitas sobre el hecho, el derecho o la calidad de la cosa litigada (como excepciones de fondo)."
+        ),
+        trampa_frecuente=(
+            "ERROR FATAL EN AUDIENCIA: creer que la preclusión del traslado del actor exime al demandado de probar sus "
+            "excepciones de fondo o produce allanamiento. Conforme al Art. 169 COGEP, el demandado sigue cargando con "
+            "la prueba de sus excepciones afirmativas (Art. 353 COGEP) y el actor conserva derecho a contradicción oral en audiencia."
+        ),
+        keywords=("169", "carga de la prueba", "onus probandi", "allanamiento", "excepciones", "preclusion", "preclusión", "ejecutivo"),
+        matters=("civil_inquilinato", "civil_sucesiones", "mercantil_inquilinato", "laboral", "familia_ninez", "all"),
+    ),
+    StatuteAnchor(
+        key="COGEP_353_354",
+        codigo="COGEP",
+        slug_biblioteca="cogep",
+        articulo="Arts. 353 y 354",
+        titulo="Excepciones Taxativas y Oposición / Audiencia Única en Procedimiento Ejecutivo",
+        contenido_esencial=(
+            "Art. 353 COGEP: en el procedimiento ejecutivo la oposición solamente podrá fundarse en excepciones taxativas: "
+            "1) Título no ejecutivo; 2) Nulidad formal o falsedad del título; 3) Extinción total o parcial de la obligación exigida; "
+            "4) Existencia de auto de llamamiento a juicio por delito de usura o enriquecimiento privado no justificado; "
+            "5) Excepciones previas previstas en el COGEP. "
+            "Art. 354 inc. 1 COGEP: si se formula oposición debidamente fundamentada, dentro del término de tres días se notificará "
+            "a la contraparte con copia de la misma y se señalará día y hora para la audiencia única, que deberá realizarse en el "
+            "término máximo de veinte días contados a partir de la fecha en que concluyó el término para presentar la oposición o "
+            "para contestar la reconvención, de ser el caso. La apelación procede con efecto no suspensivo (Art. 354 inc. final); "
+            "NO procede recurso de casación (Art. 266 COGEP, por no ser proceso de conocimiento)."
+        ),
+        trampa_frecuente=(
+            "En procedimiento ejecutivo existe AUDIENCIA ÚNICA en dos fases (Art. 354 COGEP), NUNCA 'junta previa'. "
+            "Además, las excepciones del Art. 353 son taxativas y el término de traslado al actor es de 3 días (Art. 354 inc. 1)."
+        ),
+        keywords=(
+            "353", "354", "ejecutivo", "excepciones", "oposicion", "oposición", "traslado",
+            "tres dias", "3 dias", "3 días", "audiencia unica", "audiencia única", "preclusion", "preclusión",
+        ),
+        matters=("civil_inquilinato", "civil_sucesiones", "mercantil_inquilinato", "all"),
+    ),
+    StatuteAnchor(
+        key="COFJ_18_19_20",
+        codigo="COFJ",
+        slug_biblioteca="cofj",
+        articulo="Arts. 18, 19 y 20",
+        titulo="Sistema-Medio (Art. 18), Principio Dispositivo/Inmediación/Concentración (Art. 19) y Celeridad (Art. 20)",
+        contenido_esencial=(
+            "Art. 18 COFJ: el sistema procesal es un medio para la realización de la justicia; no se sacrificará la justicia por "
+            "la sola omisión de formalidades. Art. 19 COFJ: todo proceso judicial se promueve por iniciativa de parte legitimada "
+            "(principio dispositivo, inmediación y concentración). Art. 20 COFJ: Principio de celeridad — la administración de "
+            "justicia será rápida y oportuna, tanto en la tramitación y resolución de la causa como en la ejecución de lo decidido."
+        ),
+        trampa_frecuente=(
+            "PROHIBIDO atribuir el principio de celeridad o la preclusión al Art. 18 COFJ (Sistema-medio) o al Art. 19 COFJ "
+            "(Principios dispositivo, inmediación y concentración). El principio de celeridad está expresamente en el Art. 20 COFJ."
+        ),
+        keywords=("18", "19", "20", "cofj", "celeridad", "preclusion", "preclusión", "dispositivo", "sistema-medio"),
+        matters=("civil_inquilinato", "civil_sucesiones", "mercantil_inquilinato", "all"),
+    ),
 )
 
 _HIGH_SIGNAL_ANCHOR_KEYS_BY_MATTER: Dict[str, Tuple[str, ...]] = {
     "familia_ninez": ("COGEP_332", "CONA_INN_25", "LAM_47", "COGEP_124", "COGEP_131", "COGEP_133", "COGEP_363", "CRE_66_14"),
-    "civil_inquilinato": ("COGEP_124", "COGEP_131", "COGEP_133", "COGEP_289", "COGEP_332", "COGEP_347", "COGEP_363", "LAM_47"),
-    "administrativo": ("COGEP_306", "LOGJCC_40", "LOGJCC_42", "COGEP_142", "COGEP_153"),
+    "civil_inquilinato": ("COGEP_73_77", "COGEP_151_INC4", "COGEP_160_164_166", "COGEP_169", "COGEP_353_354", "COGEP_14", "COFJ_18_19_20", "COGEP_124", "COGEP_131", "COGEP_289", "COGEP_332", "COGEP_347", "COGEP_363"),
+    "civil_sucesiones": ("COGEP_73_77", "COGEP_151_INC4", "COGEP_160_164_166", "COGEP_169", "COGEP_353_354", "COGEP_14", "COFJ_18_19_20", "COGEP_289", "COGEP_347", "COGEP_363"),
+    "mercantil_inquilinato": ("COGEP_73_77", "COGEP_151_INC4", "COGEP_160_164_166", "COGEP_169", "COGEP_353_354", "COGEP_14", "COFJ_18_19_20", "COGEP_347"),
+    "administrativo": ("COGEP_306", "LOGJCC_40", "LOGJCC_42", "COGEP_142", "COGEP_153", "COGEP_73_77"),
     "constitucional": ("LOGJCC_26", "LOGJCC_27", "LOGJCC_40", "LOGJCC_42", "CRE_87", "COGEP_306"),
     "transito": ("COIP_385", "COIP_386", "COIP_644", "COIP_454"),
     "penal": ("COIP_430", "COIP_454", "COIP_385", "COIP_644"),
-    "laboral": ("COGEP_332", "COGEP_333", "COGEP_142", "COGEP_153", "LAM_47", "COGEP_363"),
+    "laboral": ("COGEP_332", "COGEP_333", "COGEP_142", "COGEP_153", "LAM_47", "COGEP_363", "COGEP_73_77"),
 }
 
 
@@ -721,6 +881,33 @@ def get_relevant_statute_anchors(
         }:
             score += 8
 
+        # Empuje específico para consultas de preclusión / traslado / procedimiento ejecutivo / términos COGEP
+        if any(
+            term in q_low
+            for term in (
+                "preclusion",
+                "preclusión",
+                "ejecutivo",
+                "traslado",
+                "extemporan",
+                "extemporán",
+                "excepciones de fondo",
+                "art. 14",
+                "articulo 14",
+                "artículo 14",
+            )
+        ) and anchor.key in {
+            "COGEP_14",
+            "COGEP_73_77",
+            "COGEP_99",
+            "COGEP_151_INC4",
+            "COGEP_160_164_166",
+            "COGEP_169",
+            "COGEP_353_354",
+            "COFJ_18_19_20",
+        }:
+            score += 10
+
         if score > 2:
             scored.append((score, anchor))
 
@@ -771,8 +958,15 @@ def format_statute_anchors_for_prompt(
     return "\n".join(lines)
 
 
+_SENTENCE_SPLIT_RE = re.compile(
+    r"(?<!\bArt\.)(?<!\bArts\.)(?<!\bNo\.)(?<!\bNro\.)(?<!\bInc\.)(?<!\bNum\.)(?<!\bLit\.)(?<!\bPárr\.)(?<!\bParr\.)(?<!\bDr\.)(?<!\bDra\.)(?<!\bAbg\.)"
+    r"(?<=[.!?;:\n])\s+",
+    re.IGNORECASE,
+)
+
+
 def _split_sentences(text: str) -> List[str]:
-    return [s for s in re.split(r"(?<=[.!?;:\n])\s+", text or "") if s.strip()]
+    return [s for s in _SENTENCE_SPLIT_RE.split(text or "") if s.strip()]
 
 
 def _has_verified_ruling_nearby(sentence: str, full_text: str, allowed_ruling_codes: Optional[Set[str]]) -> bool:
@@ -975,6 +1169,103 @@ def detect_statute_misattributions_and_vague_rulings(
                             }
                         )
 
+        # 6. Art. 14 COGEP atribuido erróneamente a preclusión / términos / traslado (en realidad regula Conflicto de Competencia)
+        mentions_14_cogep = bool(
+            re.search(
+                r"(?:\bart(?:[ií]culo|\.)?\s*(?:n[o°.]*\s*)?14\b.{0,80}\bcogep\b|\bcogep\b.{0,80}\bart(?:[ií]culo|\.)?\s*(?:n[o°.]*\s*)?14\b)",
+                s_low,
+            )
+        )
+        if mentions_14_cogep:
+            misuse_14 = bool(
+                re.search(
+                    r"\b(?:preclusi[oó]n|preclu[ií]|t[eé]rmino(?:s)?\s+(?:perentorio|improrrogable|fatal)|traslado|extempor[aá]ne|etapa\s+procesal|vencimiento\s+del\s+t[eé]rmino)\b",
+                    s_low,
+                )
+            )
+            clarifying_14 = bool(
+                re.search(
+                    r"(?:conflicto\s+de\s+competencia|no\s+regula\s+(?:la\s+)?preclusi[oó]n|no\s+trata\s+sobre\s+preclusi[oó]n)",
+                    s_low,
+                )
+            )
+            if misuse_14 and not clarifying_14 and "ART_14_COGEP_AS_PRECLUSION" not in seen_codes:
+                seen_codes.add("ART_14_COGEP_AS_PRECLUSION")
+                findings.append(
+                    {
+                        "code": "ART_14_COGEP_AS_PRECLUSION",
+                        "severity": "ALTA",
+                        "summary": (
+                            "Se citó erróneamente el Art. 14 del COGEP como norma de preclusión; en realidad el Art. 14 COGEP "
+                            "regula exclusivamente el Conflicto de Competencia."
+                        ),
+                        "correction": (
+                            "Los términos perentorios e improrrogables y la preclusión procesal en el COGEP se regulan "
+                            "en los Arts. 73, 75, 76 y 77 COGEP (junto con Arts. 99, 151 inc. 4, 160, 164 y 354 inc. 1 COGEP)."
+                        ),
+                    }
+                )
+
+        # 7. Arts. 18 y 19 COFJ atribuidos erróneamente a celeridad / preclusión (la celeridad es el Art. 20 COFJ)
+        mentions_18_19_cofj = bool(
+            re.search(
+                r"(?:\barts?\.?\s*(?:18\s*(?:y|,|-)\s*19|18|19)\b.{0,80}\bcofj\b|\bcofj\b.{0,80}\barts?\.?\s*(?:18\s*(?:y|,|-)\s*19|18|19)\b)",
+                s_low,
+            )
+        )
+        if mentions_18_19_cofj:
+            misuse_cofj = bool(
+                re.search(r"\b(?:celeridad|preclusi[oó]n|econom[ií]a\s+procesal|impulso\s+r[aá]pido)\b", s_low)
+            )
+            clarifying_cofj = bool(
+                re.search(
+                    r"(?:sistema-medio|sistema\s+medio|principio\s+dispositivo|no\s+regula(?:n)?\s+(?:la\s+)?celeridad|art\.?\s*20\s+cofj)",
+                    s_low,
+                )
+            )
+            if misuse_cofj and not clarifying_cofj and "ART_18_19_COFJ_AS_CELERIDAD" not in seen_codes:
+                seen_codes.add("ART_18_19_COFJ_AS_CELERIDAD")
+                findings.append(
+                    {
+                        "code": "ART_18_19_COFJ_AS_CELERIDAD",
+                        "severity": "ALTA",
+                        "summary": (
+                            "Se atribuyó erróneamente el principio de celeridad o preclusión a los Arts. 18 y/o 19 del COFJ "
+                            "(Art. 18 es Sistema-medio; Art. 19 es Principios dispositivo, inmediación y concentración)."
+                        ),
+                        "correction": "El principio de celeridad consta expresamente en el Art. 20 del COFJ.",
+                    }
+                )
+
+        # 8. Términos procesales inexistentes o ajenos al derecho ecuatoriano (junta previa, juicio de amparo, acción de tutela, etc.)
+        for bad_term, replacement in (
+            ("junta previa", "audiencia preliminar o audiencia única"),
+            ("audiencia de conciliación previa obligatoria", "fase de conciliación en audiencia preliminar o única"),
+            ("juicio de amparo", "acción de protección"),
+            ("acción de tutela", "acción de protección"),
+            ("accion de tutela", "acción de protección"),
+            ("ley de enjuiciamiento civil", "COGEP"),
+            ("recurso de súplica", "recursos previstos en el COGEP/COIP"),
+        ):
+            if bad_term in s_low:
+                is_negated_term = bool(
+                    re.search(
+                        rf"(?:no\s+existe\s+(?:la\s+|el\s+)?[\"']?{re.escape(bad_term)}|inexistente\s+[\"']?{re.escape(bad_term)}|prohibido\s+.*{re.escape(bad_term)})",
+                        s_low,
+                    )
+                )
+                code_k = f"NON_EXISTENT_TERM_{bad_term.upper().replace(' ', '_')}"
+                if not is_negated_term and code_k not in seen_codes:
+                    seen_codes.add(code_k)
+                    findings.append(
+                        {
+                            "code": code_k,
+                            "severity": "ALTA",
+                            "summary": f"Se empleó la figura inexistente o ajena al Ecuador '{bad_term}'.",
+                            "correction": f"Sustituir '{bad_term}' por la figura ecuatoriana vigente: {replacement}.",
+                        }
+                    )
+
     return findings
 
 
@@ -983,8 +1274,8 @@ def sanitize_or_annotate_misattributions(
     allowed_ruling_codes: Optional[Set[str]] = None,
 ) -> Tuple[str, List[str]]:
     """
-    Corrige determinísticamente errores de atribución de artículos y elimina
-    afirmaciones vagas de jurisprudencia no verificada antes de devolver al usuario.
+    Corrige determinísticamente errores de atribución de artículos, términos procesales inexistentes
+    y elimina afirmaciones vagas de jurisprudencia no verificada antes de devolver al usuario.
     """
     if not text or not text.strip():
         return text, []
@@ -1010,7 +1301,6 @@ def sanitize_or_annotate_misattributions(
             cleaned,
             flags=re.IGNORECASE,
         )
-        # Si todavía persiste el error en la redacción, adjunta nota rectificadora explícita
         still = detect_statute_misattributions_and_vague_rulings(cleaned, allowed_ruling_codes)
         if any(item["code"] == "ART_332_COGEP_AS_CAUTELAR" for item in still):
             cleaned = (
@@ -1020,6 +1310,47 @@ def sanitize_or_annotate_misattributions(
                 "general de medidas cautelares ni prohibición de salida autónoma. Las providencias preventivas (arraigo) se "
                 "rigen por los Arts. 124, 131 y 133 del COGEP, y la prohibición de salida en alimentos por el Art. Innumerado 25 del CONA.]"
             )
+
+    if "ART_14_COGEP_AS_PRECLUSION" in codes:
+        cleaned = re.sub(
+            r"\bart(?:[ií]culo|\.)?\s*(?:n[o°.]*\s*)?14\s+(?:del\s+)?cogep\b",
+            "Arts. 73, 75, 76 y 77 del COGEP",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(
+            r"\bcogep\s*\(\s*art(?:[ií]culo|\.)?\s*14\s*\)",
+            "COGEP (Arts. 73, 75, 76 y 77)",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+
+    if "ART_18_19_COFJ_AS_CELERIDAD" in codes:
+        cleaned = re.sub(
+            r"\barts?\.?\s*18\s*(?:y|,|-)\s*19\s+(?:del\s+)?cofj\b",
+            "Art. 20 del COFJ (principio de celeridad)",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(
+            r"\bart(?:[ií]culo|\.)?\s*(?:18|19)\s+(?:del\s+)?cofj\b(?=.{0,45}\b(?:celeridad|preclusi[oó]n)\b)",
+            "Art. 20 del COFJ",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+
+    for bad_term, replacement in (
+        ("junta previa", "audiencia única (o audiencia preliminar según la vía COGEP)"),
+        ("audiencia de conciliación previa obligatoria", "fase de conciliación dentro de la audiencia única o preliminar"),
+        ("juicio de amparo", "acción de protección (Art. 88 CRE)"),
+        ("acción de tutela", "acción de protección (Art. 88 CRE)"),
+        ("accion de tutela", "acción de protección (Art. 88 CRE)"),
+        ("ley de enjuiciamiento civil", "Código Orgánico General de Procesos (COGEP)"),
+        ("recurso de súplica", "recursos previstos en el COGEP"),
+    ):
+        code_k = f"NON_EXISTENT_TERM_{bad_term.upper().replace(' ', '_')}"
+        if code_k in codes:
+            cleaned = re.sub(re.escape(bad_term), replacement, cleaned, flags=re.IGNORECASE)
 
     if "MEDIATOR_CAN_ORDER_TRAVEL_BAN" in codes:
         cleaned = (

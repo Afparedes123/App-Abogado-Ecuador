@@ -553,7 +553,7 @@ def test_call_gemini_pleading_passes_full_doc_excerpts_statute_anchors_max_token
     assert "Erika Gissela Ordoñez Gaona" in sent_prompt
     assert "23 de noviembre de 2026 (6 fojas)" in sent_prompt
     assert "servicio PARTICULAR" in sent_prompt
-    assert live_call["max_output_tokens"] == 16384
+    assert live_call["max_output_tokens"] >= 65536
     assert "C.C. N/D" not in sent_prompt
 
     # 2) Se inyectaron anclas legales específicas (CONA ADN gratuidad, Tabla SBU, Sociedad Conyugal CC, Transporte Particular LOTTTSV, Saneamiento)

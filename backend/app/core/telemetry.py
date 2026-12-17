@@ -15,6 +15,7 @@ class CaseTelemetry:
     cache_misses: int = 0
     provider_mode: str = "fallback"
     model_used: str = ""
+    thinking_level_used: str = ""
 
     @property
     def total_tokens(self) -> int:
@@ -50,4 +51,5 @@ class CaseTelemetry:
             "cache_misses": self.cache_misses,
             "provider_mode": self.provider_mode,
             "model_used": self.model_used,
+            "thinking_level_used": self.thinking_level_used,
         }

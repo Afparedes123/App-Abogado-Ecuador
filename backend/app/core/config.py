@@ -17,16 +17,24 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     TAVILY_API_KEY: str = ""
 
-    # Modelos Gemini activos rápidos y estables para Google AI Studio
-    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
-    GEMINI_MODEL_REASONING: str = "gemini-3.5-flash-lite"
-    GEMINI_MODEL_FAST: str = "gemini-3.5-flash-lite"
-    GEMINI_TIMEOUT_SECONDS: float = 30.0
+    # Arquitectura Gemini 4 con pensamiento alto (HIGH / XHIGH) y fallback inteligente por tier
+    GEMINI_PRIMARY_MODEL: str = "gemini-4-carbon"
+    GEMINI_SECONDARY_MODEL: str = "gemini-4-neon"
+    GEMINI_FAST_HIGH_MODEL: str = "gemini-4-hydrogen"
+    GEMINI_THINKING_LEVEL: str = "high"
+    GEMINI_DEEP_THINKING_LEVEL: str = "xhigh"
+    GEMINI_MAX_OUTPUT_TOKENS: int = 65536
+
+    # Alias retrocompatibles apuntando a Gemini 4
+    GEMINI_MODEL: str = "gemini-4-carbon"
+    GEMINI_MODEL_REASONING: str = "gemini-4-carbon"
+    GEMINI_MODEL_FAST: str = "gemini-4-hydrogen"
+    GEMINI_TIMEOUT_SECONDS: float = 120.0
     GEMINI_MAX_RETRIES: int = 3
 
-    SEARCH_TIMEOUT_SECONDS: float = 15.0
+    SEARCH_TIMEOUT_SECONDS: float = 18.0
     SEARCH_MAX_RETRIES: int = 3
-    STAGE_TIMEOUT_SECONDS: float = 85.0
+    STAGE_TIMEOUT_SECONDS: float = 240.0
 
     DATABASE_URL: str = "sqlite:///./legaltech_local.db"
 

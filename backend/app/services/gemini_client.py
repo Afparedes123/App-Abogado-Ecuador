@@ -20,43 +20,125 @@ logger = logging.getLogger("app.gemini_client")
 
 T = TypeVar("T", bound=BaseModel)
 
-# Semáforo global para limitar concurrencia máxima = 2 en Capa 4 (Flash)
+# Semáforo global para limitar concurrencia máxima = 2 en tareas rápidas / Capa 4
 _FLASH_SEMAPHORE = asyncio.Semaphore(2)
 
-# Cache en memoria de modelos temporalmente indisponibles (404 / 429 / 503) para no repetir esperas
+# Cache en memoria de modelos temporalmente indisponibles (403 tier / 404 / 429 limit:0 / 503)
 _MODEL_COOLDOWN_UNTIL: Dict[str, float] = {}
 
-FAST_MODEL_FALLBACKS = (
-    "gemini-3.5-flash-lite",
-    "gemini-flash-lite-latest",
-    "gemini-3.5-flash",
-    "gemini-flash-latest",
-    "gemini-3.1-flash-lite",
+GEMINI_4_FALLBACK_CHAIN = (
+    "gemini-4-carbon",
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
 )
+
+_ALLOWED_GEMINI_4_THINKING_LEVELS = {"low", "medium", "high", "xhigh"}
+
+
+def is_gemini_4_model(model_name: str) -> bool:
+    return "gemini-4" in (model_name or "").strip().lower()
+
+
+def _is_gemini_3_or_4_model(model_name: str) -> bool:
+    low = (model_name or "").strip().lower()
+    return "gemini-4" in low or "gemini-3" in low
+
+
+def _is_carbon_model(model_name: str) -> bool:
+    return "carbon" in (model_name or "").strip().lower()
+
+
+def _resolve_gemini_4_thinking_level(
+    model_name: str,
+    requested_level: Optional[str],
+    *,
+    is_tier_fallback: bool,
+    deep_reasoning: bool,
+) -> str:
+    """Resuelve thinking_level seguro para Gemini 4 (PROHIBIDO 'minimal' y PROHIBIDO 'xhigh' en Carbon)."""
+    settings = get_settings()
+    base_high = (settings.GEMINI_THINKING_LEVEL or "high").strip().lower()
+    deep_xhigh = (settings.GEMINI_DEEP_THINKING_LEVEL or "xhigh").strip().lower()
+
+    if base_high not in _ALLOWED_GEMINI_4_THINKING_LEVELS:
+        base_high = "high"
+    if deep_xhigh not in _ALLOWED_GEMINI_4_THINKING_LEVELS:
+        deep_xhigh = "xhigh"
+
+    if _is_carbon_model(model_name):
+        # En gemini-4-carbon el máximo permitido es 'high'
+        req = (requested_level or base_high).strip().lower()
+        if req not in {"low", "medium", "high"}:
+            return "high"
+        return req
+
+    # En gemini-4-neon y gemini-4-hydrogen se admite 'high' o 'xhigh'
+    if is_tier_fallback or deep_reasoning:
+        req = (requested_level or deep_xhigh).strip().lower()
+        if is_tier_fallback and req in ("", "high", "xhigh"):
+            return deep_xhigh
+        return req if req in _ALLOWED_GEMINI_4_THINKING_LEVELS else deep_xhigh
+
+    req = (requested_level or base_high).strip().lower()
+    if req == "minimal" or req not in _ALLOWED_GEMINI_4_THINKING_LEVELS:
+        return base_high
+    return req
 
 
 def _build_candidate_models(preferred_model: str, fast_model: str) -> List[str]:
+    settings = get_settings()
+    primary = settings.GEMINI_PRIMARY_MODEL
+    secondary = settings.GEMINI_SECONDARY_MODEL
+    fast_high = fast_model or settings.GEMINI_FAST_HIGH_MODEL
+
     ordered: List[str] = []
-    for m in (preferred_model, fast_model, *FAST_MODEL_FALLBACKS):
-        if m and m not in ordered:
-            ordered.append(m)
+    # Si se solicitó explícitamente el modelo rápido (hydrogen), se intenta primero sin golpear Carbon/Neon
+    if preferred_model and preferred_model == fast_high:
+        chain = (fast_high, secondary, primary, *GEMINI_4_FALLBACK_CHAIN)
+    else:
+        chain = (preferred_model, primary, secondary, fast_high, *GEMINI_4_FALLBACK_CHAIN)
+
+    for m in chain:
+        clean = (m or "").strip()
+        if clean and clean not in ordered:
+            ordered.append(clean)
+
     now = time.monotonic()
     healthy = [m for m in ordered if _MODEL_COOLDOWN_UNTIL.get(m, 0.0) <= now]
     return healthy or ordered
 
 
+def _is_tier_restriction_or_zero_quota(http_status: int, readable_msg: str) -> bool:
+    low = (readable_msg or "").lower()
+    if "api_key_invalid" in low or "api key not valid" in low:
+        return False
+    if http_status == 404:
+        return True
+    if http_status == 403:
+        return True
+    if http_status == 429 and any(
+        tok in low
+        for tok in (
+            "limit: 0",
+            "free_tier",
+            "freetier",
+            "perday",
+            "generaterequestsperday",
+            "plan and billing",
+            "exceeded your current quota",
+        )
+    ):
+        return True
+    return False
+
+
 def _mark_model_cooldown(model_name: str, http_status: int, readable_msg: str) -> None:
     now = time.monotonic()
-    if http_status == 404:
+    if http_status in (403, 404):
         _MODEL_COOLDOWN_UNTIL[model_name] = now + 3600.0
-    elif http_status == 429 and (
-        "PerDay" in readable_msg
-        or "FreeTier" in readable_msg
-        or "GenerateRequestsPerDay" in readable_msg
-    ):
-        _MODEL_COOLDOWN_UNTIL[model_name] = now + 900.0
-    elif http_status in (429, 503, 504):
-        _MODEL_COOLDOWN_UNTIL[model_name] = now + 60.0
+    elif http_status == 429 and _is_tier_restriction_or_zero_quota(http_status, readable_msg):
+        _MODEL_COOLDOWN_UNTIL[model_name] = now + 1800.0
+    # Nota: NO enfriar modelos por errores transitorios 503/504/RPM; se recuperan en segundos y podrían bloquear gemini-4-hydrogen.
 
 
 class GeminiExecutionError(Exception):
@@ -94,12 +176,14 @@ def _classify_genai_error(exc: Exception) -> Tuple[int, bool, str]:
         is_transient = is_rate_limit or code in (500, 502, 503, 504)
         if code == 400 and "API_KEY_INVALID" in msg:
             return 400, False, f"GEMINI_API_KEY inválida según Google Gemini API: {msg}"
-        if code in (401, 403):
-            return code, False, f"Credenciales rechazadas por Google Gemini API ({code}): {msg}"
+        if code == 401:
+            return 401, False, f"Credenciales rechazadas por Google Gemini API (401): {msg}"
+        if code == 403:
+            return 403, False, f"Acceso restringido por tier/permisos en Google Gemini API (403): {msg}"
         if is_rate_limit:
             return 429, True, f"Límite de cuota / rate limit (429) en Gemini API: {msg}"
         if code == 404:
-            return 404, False, f"Modelo Gemini no encontrado o retirado (404): {msg}"
+            return 404, False, f"Modelo Gemini no encontrado o no habilitado en esta cuenta (404): {msg}"
         return (code if 400 <= code < 600 else 502), is_transient, f"Error de Gemini API ({code}): {msg}"
 
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException)):
@@ -131,6 +215,42 @@ async def _close_genai_client(client: genai.Client) -> None:
         pass
 
 
+def _build_generate_config(
+    *,
+    model_name: str,
+    system_instruction: Optional[str],
+    response_mime_type: Optional[str],
+    json_schema: Optional[dict],
+    temperature: Optional[float],
+    max_output_tokens: int,
+    resolved_thinking_level: Optional[str],
+) -> genai_types.GenerateContentConfig:
+    """Construye GenerateContentConfig respetando reglas estrictas de Gemini 4 (sin temperature/top_p/top_k ni thinking_budget)."""
+    kwargs: Dict[str, object] = {}
+    if system_instruction is not None:
+        kwargs["system_instruction"] = system_instruction
+    if response_mime_type is not None:
+        kwargs["response_mime_type"] = response_mime_type
+    if json_schema is not None:
+        kwargs["response_json_schema"] = json_schema
+    if max_output_tokens:
+        kwargs["max_output_tokens"] = max_output_tokens
+
+    if is_gemini_4_model(model_name):
+        # REGLAS GEMINI 4: NUNCA enviar temperature, top_p, top_k ni thinking_budget
+        if resolved_thinking_level:
+            kwargs["thinking_config"] = genai_types.ThinkingConfig(
+                thinking_level=resolved_thinking_level
+            )
+    else:
+        if temperature is not None and not _is_gemini_3_or_4_model(model_name):
+            kwargs["temperature"] = temperature
+        elif temperature is not None:
+            kwargs["temperature"] = temperature
+
+    return genai_types.GenerateContentConfig(**kwargs)
+
+
 async def generate_structured_with_gemini(
     *,
     stage: str,
@@ -139,12 +259,17 @@ async def generate_structured_with_gemini(
     schema_cls: Type[T],
     preferred_model: str,
     telemetry: CaseTelemetry,
-    temperature: float = 0.15,
+    temperature: Optional[float] = None,
+    thinking_level: Optional[str] = None,
+    deep_reasoning: bool = False,
     use_flash_semaphore: bool = False,
     timeout_seconds: Optional[float] = None,
     max_output_tokens: Optional[int] = None,
 ) -> Tuple[T, str]:
-    """Invoca Gemini (v1beta) con backoff exponencial (máx. 3 intentos), rotación de modelos y cero fallback silencioso."""
+    """
+    Invoca Gemini 4 (v1beta) con ThinkingConfig (HIGH/XHIGH), backoff exponencial (máx. 3 intentos),
+    rotación inteligente de tier (Carbon -> Neon -> Hydrogen en xhigh) y cero fallback silencioso.
+    """
     settings = get_settings()
     if not settings.GEMINI_API_KEY.strip():
         raise GeminiExecutionError(
@@ -162,23 +287,55 @@ async def generate_structured_with_gemini(
         ),
     )
 
-    candidate_models = _build_candidate_models(preferred_model, settings.GEMINI_MODEL_FAST)
+    candidate_models = _build_candidate_models(preferred_model, settings.GEMINI_FAST_HIGH_MODEL)
     json_schema = schema_cls.model_json_schema()
     last_error: Optional[GeminiExecutionError] = None
     max_attempts = max(1, min(settings.GEMINI_MAX_RETRIES, 3))
-    call_timeout = max(3.0, timeout_seconds or settings.GEMINI_TIMEOUT_SECONDS)
+    call_timeout = max(5.0, timeout_seconds or settings.GEMINI_TIMEOUT_SECONDS)
+    requested_max_tokens = max_output_tokens or settings.GEMINI_MAX_OUTPUT_TOKENS
+
+    fell_back_from_premium = False
+    preferred_is_premium = bool(
+        preferred_model
+        and preferred_model in (settings.GEMINI_PRIMARY_MODEL, settings.GEMINI_SECONDARY_MODEL)
+    )
 
     try:
         for model_idx, model_name in enumerate(candidate_models):
             use_strict_schema = True
-            for attempt in range(max_attempts):
+            active_max_tokens = requested_max_tokens
+            # Si veníamos de Carbon/Neon (por cooldown o error de tier) hacia Hydrogen, elevar a xhigh
+            is_tier_fb = fell_back_from_premium or (
+                preferred_is_premium and model_name == settings.GEMINI_FAST_HIGH_MODEL
+            )
+            resolved_thinking = (
+                _resolve_gemini_4_thinking_level(
+                    model_name,
+                    thinking_level,
+                    is_tier_fallback=is_tier_fb,
+                    deep_reasoning=deep_reasoning,
+                )
+                if is_gemini_4_model(model_name)
+                else None
+            )
+
+            attempt = 0
+            stepped_down_from_xhigh = False
+            while attempt < max_attempts:
                 try:
-                    config = genai_types.GenerateContentConfig(
+                    attempt_timeout = (
+                        min(call_timeout, 65.0)
+                        if resolved_thinking == "xhigh" and is_gemini_4_model(model_name)
+                        else call_timeout
+                    )
+                    config = _build_generate_config(
+                        model_name=model_name,
                         system_instruction=system_instruction,
-                        temperature=temperature,
                         response_mime_type="application/json",
-                        **({"max_output_tokens": max_output_tokens} if max_output_tokens else {}),
-                        **({"response_json_schema": json_schema} if use_strict_schema else {}),
+                        json_schema=json_schema if use_strict_schema else None,
+                        temperature=temperature,
+                        max_output_tokens=active_max_tokens,
+                        resolved_thinking_level=resolved_thinking,
                     )
 
                     async def _do_call():
@@ -188,10 +345,10 @@ async def generate_structured_with_gemini(
                                 contents=prompt,
                                 config=config,
                             ),
-                            timeout=call_timeout,
+                            timeout=attempt_timeout,
                         )
 
-                    if use_flash_semaphore or model_name == settings.GEMINI_MODEL_FAST:
+                    if use_flash_semaphore and not deep_reasoning:
                         async with _FLASH_SEMAPHORE:
                             response = await _do_call()
                     else:
@@ -211,15 +368,17 @@ async def generate_structured_with_gemini(
                     parsed_dict = _extract_json_object(raw_text)
                     validated = schema_cls.model_validate(parsed_dict)
                     telemetry.model_used = model_name
+                    telemetry.thinking_level_used = resolved_thinking or ""
                     return validated, model_name
 
                 except Exception as exc:
                     tb = sanitize_sensitive_text(traceback.format_exc())
                     http_status, is_retryable, readable_msg = _classify_genai_error(exc)
                     logger.error(
-                        "[%s] Fallo llamando a Gemini (modelo=%s, intento=%d/%d): %s\n%s",
+                        "[%s] Fallo llamando a Gemini (modelo=%s, thinking=%s, intento=%d/%d): %s\n%s",
                         stage,
                         model_name,
+                        resolved_thinking or "none",
                         attempt + 1,
                         max_attempts,
                         readable_msg,
@@ -234,37 +393,74 @@ async def generate_structured_with_gemini(
 
                     if http_status == 400 and "API_KEY_INVALID" in readable_msg:
                         raise last_error from exc
-                    if http_status in (401, 403):
+                    if http_status == 401:
                         raise last_error from exc
+
+                    # En Carbon no-streaming, si el SDK/API limita max_output_tokens a 32768, reducir y reintentar
+                    if (
+                        http_status == 400
+                        and active_max_tokens > 32768
+                        and "max_output_tokens" in readable_msg.lower()
+                        and attempt < max_attempts - 1
+                    ):
+                        active_max_tokens = 32768
+                        attempt += 1
+                        continue
 
                     if http_status == 400 and use_strict_schema and attempt < max_attempts - 1:
                         use_strict_schema = False
+                        attempt += 1
                         continue
 
-                    # Modelo inexistente o cuota diaria agotada: rotar inmediatamente al siguiente modelo
-                    is_daily_exhaustion = http_status == 429 and any(
-                        tok in readable_msg for tok in ("PerDay", "FreeTier", "GenerateRequestsPerDay")
-                    )
-                    if (http_status == 404 or is_daily_exhaustion) and model_idx < len(candidate_models) - 1:
+                    # Restricción de tier (403/404/429 cuota 0): enfriar siempre y rotar inmediatamente sin gastar reintentos
+                    if _is_tier_restriction_or_zero_quota(http_status, readable_msg):
                         _mark_model_cooldown(model_name, http_status, readable_msg)
+                        if model_idx < len(candidate_models) - 1:
+                            if model_name in (settings.GEMINI_PRIMARY_MODEL, settings.GEMINI_SECONDARY_MODEL):
+                                fell_back_from_premium = True
+                            logger.warning(
+                                "[%s] Modelo %s restringido por tier/cuota (%d); rotando a %s.",
+                                stage,
+                                model_name,
+                                http_status,
+                                candidate_models[model_idx + 1],
+                            )
+                            break
+                        raise last_error from exc
+
+                    if http_status == 403:
+                        raise last_error from exc
+
+                    # Si xhigh agota el timeout (504), bajar a high con presupuesto de reintento limpio
+                    if (
+                        http_status == 504
+                        and resolved_thinking == "xhigh"
+                        and not stepped_down_from_xhigh
+                        and is_gemini_4_model(model_name)
+                    ):
                         logger.warning(
-                            "[%s] Modelo %s no disponible (%d); rotando a %s.",
+                            "[%s] Timeout en %s con thinking_level=xhigh; cambiando a thinking_level=high.",
                             stage,
                             model_name,
-                            http_status,
-                            candidate_models[model_idx + 1],
                         )
-                        break
-
-                    # Errores transitorios (429 RPM, 503, 504/timeout, 502 JSON): reintento con backoff exponencial (máx. 3 intentos)
-                    if is_retryable and attempt < max_attempts - 1:
-                        backoff = min(4.0, 0.75 * (2 ** attempt))
-                        await asyncio.sleep(backoff)
+                        resolved_thinking = "high"
+                        stepped_down_from_xhigh = True
+                        attempt = 0
+                        await asyncio.sleep(1.0)
                         continue
 
-                    # Agotados reintentos en este modelo: rotar si queda otro candidato alternativo
+                    # Errores transitorios (429 RPM, 503, 504/timeout, 502 JSON): backoff exponencial (máx. 3 intentos)
+                    if is_retryable and attempt < max_attempts - 1:
+                        backoff = min(6.0, 1.0 * (2 ** attempt))
+                        await asyncio.sleep(backoff)
+                        attempt += 1
+                        continue
+
+                    # Agotados reintentos en este modelo: rotar si queda otro candidato Gemini 4
                     if model_idx < len(candidate_models) - 1 and http_status in (429, 502, 503, 504):
                         _mark_model_cooldown(model_name, http_status, readable_msg)
+                        if model_name in (settings.GEMINI_PRIMARY_MODEL, settings.GEMINI_SECONDARY_MODEL):
+                            fell_back_from_premium = True
                         logger.warning(
                             "[%s] Agotados %d intentos en %s (%d); probando modelo alternativo %s.",
                             stage,
@@ -289,16 +485,17 @@ async def generate_multimodal_ocr_with_gemini(
     images: List[Tuple[bytes, str]],
     prompt: str,
     telemetry: CaseTelemetry,
-    preferred_model: str = "gemini-3.5-flash-lite",
+    preferred_model: Optional[str] = None,
     timeout_seconds: Optional[float] = None,
 ) -> Tuple[str, str]:
-    """Ejecuta OCR jurídico multimodal con backoff exponencial (máx. 3 intentos) sobre páginas escaneadas."""
+    """Ejecuta OCR jurídico multimodal en Gemini 4 con backoff exponencial (máx. 3 intentos)."""
     settings = get_settings()
+    chosen_preferred = preferred_model or settings.GEMINI_FAST_HIGH_MODEL
     if not settings.GEMINI_API_KEY.strip():
         raise GeminiExecutionError(
             "GEMINI_API_KEY no está configurada para OCR multimodal.",
             stage=stage,
-            model=preferred_model,
+            model=chosen_preferred,
             http_status=500,
         )
 
@@ -310,25 +507,44 @@ async def generate_multimodal_ocr_with_gemini(
         ),
     )
 
-    candidate_models = _build_candidate_models(preferred_model, settings.GEMINI_MODEL_FAST)
+    candidate_models = _build_candidate_models(chosen_preferred, settings.GEMINI_FAST_HIGH_MODEL)
     parts: list = [prompt]
     for img_bytes, mime in images:
         parts.append(genai_types.Part.from_bytes(data=img_bytes, mime_type=mime))
 
     last_error: Optional[GeminiExecutionError] = None
     max_attempts = max(1, min(settings.GEMINI_MAX_RETRIES, 3))
-    call_timeout = max(5.0, timeout_seconds or max(settings.GEMINI_TIMEOUT_SECONDS, 40.0))
+    call_timeout = max(10.0, timeout_seconds or max(settings.GEMINI_TIMEOUT_SECONDS, 60.0))
 
     try:
         for model_idx, model_name in enumerate(candidate_models):
+            resolved_thinking = (
+                _resolve_gemini_4_thinking_level(
+                    model_name,
+                    "low",
+                    is_tier_fallback=False,
+                    deep_reasoning=False,
+                )
+                if is_gemini_4_model(model_name)
+                else None
+            )
             for attempt in range(max_attempts):
                 try:
+                    config = _build_generate_config(
+                        model_name=model_name,
+                        system_instruction=None,
+                        response_mime_type=None,
+                        json_schema=None,
+                        temperature=None if is_gemini_4_model(model_name) else 0.05,
+                        max_output_tokens=min(settings.GEMINI_MAX_OUTPUT_TOKENS, 32768),
+                        resolved_thinking_level=resolved_thinking,
+                    )
                     async with _FLASH_SEMAPHORE:
                         response = await asyncio.wait_for(
                             client.aio.models.generate_content(
                                 model=model_name,
                                 contents=parts,
-                                config=genai_types.GenerateContentConfig(temperature=0.05),
+                                config=config,
                             ),
                             timeout=call_timeout,
                         )
@@ -344,6 +560,7 @@ async def generate_multimodal_ocr_with_gemini(
                     if not raw_text:
                         raise ValueError("Gemini Multimodal devolvió OCR vacío.")
                     telemetry.model_used = model_name
+                    telemetry.thinking_level_used = resolved_thinking or ""
                     return raw_text, model_name
 
                 except Exception as exc:
@@ -366,15 +583,18 @@ async def generate_multimodal_ocr_with_gemini(
                     )
                     if http_status == 400 and "API_KEY_INVALID" in readable_msg:
                         raise last_error from exc
-                    if http_status in (401, 403):
+                    if http_status == 401:
                         raise last_error from exc
 
-                    is_daily_exhaustion = http_status == 429 and any(
-                        tok in readable_msg for tok in ("PerDay", "FreeTier", "GenerateRequestsPerDay")
-                    )
-                    if (http_status == 404 or is_daily_exhaustion) and model_idx < len(candidate_models) - 1:
+                    if (
+                        _is_tier_restriction_or_zero_quota(http_status, readable_msg)
+                        and model_idx < len(candidate_models) - 1
+                    ):
                         _mark_model_cooldown(model_name, http_status, readable_msg)
                         break
+
+                    if http_status == 403:
+                        raise last_error from exc
 
                     if is_retryable and attempt < max_attempts - 1:
                         await asyncio.sleep(min(4.0, 0.75 * (2 ** attempt)))

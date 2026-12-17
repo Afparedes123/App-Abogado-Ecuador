@@ -5,6 +5,7 @@ import json
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from sqlalchemy import desc, or_
 from sqlalchemy.orm import Session
 
@@ -22,6 +23,7 @@ from app.schemas.quick_consult import (
     QuickConsultRequest,
     QuickConsultResponse,
 )
+from app.services.docx_exporter import build_quick_consult_docx
 from app.services.gemini_client import GeminiExecutionError
 from app.services.quick_consult_service import QuickConsultService
 from app.services.search_client import ExternalSearchError
@@ -77,9 +79,11 @@ def listar_consultas_rapidas(
     items: List[QuickConsultHistoryItem] = []
     for r in rows:
         resp_directa = ""
+        modelo_usado = ""
         try:
             parsed = json.loads(r.respuesta_json)
             resp_directa = str(parsed.get("respuesta_directa") or "")
+            modelo_usado = str(parsed.get("modelo_usado") or "")
         except Exception:
             resp_directa = ""
         items.append(
@@ -91,6 +95,7 @@ def listar_consultas_rapidas(
                 tipo_consulta=r.tipo_consulta,
                 respuesta_directa=resp_directa,
                 verificado_en_vivo=bool(r.verificado_en_vivo),
+                modelo_usado=modelo_usado,
                 latencia_ms=r.latencia_ms or 0,
                 created_at=r.created_at.isoformat() if r.created_at else "",
             )
@@ -108,6 +113,25 @@ def obtener_consulta_rapida(
     if not row:
         raise HTTPException(status_code=404, detail="Consulta rápida no encontrada.")
     return QuickConsultResponse(**json.loads(row.respuesta_json))
+
+
+@router.get("/{consult_id}/exportar-docx")
+def exportar_consulta_rapida_docx(
+    consult_id: str,
+    db: Session = Depends(get_db),
+) -> Response:
+    consult_id = ensure_valid_id_segment(consult_id, "consult_id")
+    row = db.query(ConsultaRapida).filter(ConsultaRapida.id == consult_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Consulta rápida no encontrada.")
+    consult = QuickConsultResponse(**json.loads(row.respuesta_json))
+    docx_bytes = build_quick_consult_docx(consult)
+    filename = f"analisis_juridico_{consult_id[:8]}.docx"
+    return Response(
+        content=docx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.delete("/{consult_id}")

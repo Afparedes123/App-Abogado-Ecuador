@@ -358,3 +358,190 @@ def build_strategy_docx(strategy_resp: StrategyResponse) -> bytes:
     doc.save(buffer)
     buffer.seek(0)
     return buffer.getvalue()
+
+
+def build_quick_consult_docx(consult: "QuickConsultResponse") -> bytes:
+    """Genera un informe jurídico profesional en Word (.docx) A4 para Consultas Rápidas sin símbolos crudos de Markdown."""
+    from app.schemas.quick_consult import QuickConsultResponse  # noqa: F401
+
+    doc = Document()
+    configure_a4_judicial_page(doc)
+
+    add_judicial_paragraph(
+        doc,
+        "ANÁLISIS JURÍDICO PROCESAL — REPÚBLICA DEL ECUADOR",
+        bold=True,
+        align=WD_ALIGN_PARAGRAPH.CENTER,
+        space_before=0,
+        space_after=10,
+        size_pt=14,
+        keep_with_next=True,
+        color=RGBColor(0x0F, 0x17, 0x2A),
+    )
+
+    meta_rows = [
+        ["Consulta", consult.pregunta],
+        ["Materia Detectada", consult.materia_detectada],
+        ["Tipo de Consulta", consult.tipo_consulta.replace("_", " ")],
+        [
+            "Verificación Normativa",
+            "Verificada en vivo contra normativa oficial"
+            if consult.verificado_en_vivo
+            else "Contrastada con normativa ecuatoriana vigente",
+        ],
+    ]
+    if consult.modelo_usado:
+        thinking_lbl = f" (pensamiento {consult.thinking_level_usado.upper()})" if consult.thinking_level_usado else ""
+        meta_rows.append(["Motor Jurídico", f"{consult.modelo_usado}{thinking_lbl}"])
+
+    add_styled_judicial_table(
+        doc,
+        headers=["Parámetro", "Detalle"],
+        rows=meta_rows,
+        col_widths_cm=[4.5, 11.0],
+        font_size_pt=11,
+    )
+
+    sec = 1
+    if consult.nota_factica_preliminar:
+        _add_section_heading(doc, f"{sec}. Nota Fáctica Preliminar", level=1)
+        render_markdown_blocks_to_docx(doc, consult.nota_factica_preliminar)
+        sec += 1
+
+    _add_section_heading(doc, f"{sec}. Tesis Jurídica y Respuesta Directa", level=1)
+    render_markdown_blocks_to_docx(doc, consult.respuesta_directa)
+    sec += 1
+
+    if consult.mapa_normativo_exacto:
+        _add_section_heading(doc, f"{sec}. Mapa Normativo Exacto Verificado", level=1)
+        norm_rows = [
+            [
+                item.eje_normativo,
+                f"{item.cuerpo_legal}\n{item.articulos_exactos} [{item.estado_vigencia}]",
+                item.aplicacion_exacta_al_caso,
+            ]
+            for item in consult.mapa_normativo_exacto
+        ]
+        add_styled_judicial_table(
+            doc,
+            headers=["Eje Normativo", "Artículos Exactos", "Aplicación Operativa al Caso"],
+            rows=norm_rows,
+            col_widths_cm=[3.8, 4.5, 7.2],
+            font_size_pt=10.5,
+        )
+        sec += 1
+
+    if consult.diagnostico_tecnico_procesal:
+        _add_section_heading(doc, f"{sec}. Diagnóstico Técnico-Procesal", level=1)
+        render_markdown_blocks_to_docx(doc, consult.diagnostico_tecnico_procesal)
+        sec += 1
+
+    if consult.alcance_y_limites_reales and (
+        consult.alcance_y_limites_reales.que_si_produce_o_gana
+        or consult.alcance_y_limites_reales.que_no_produce_y_riesgos
+    ):
+        _add_section_heading(doc, f"{sec}. Alcance Real y Límites Procesales", level=1)
+        if consult.alcance_y_limites_reales.que_si_produce_o_gana:
+            _add_section_heading(doc, "Qué SÍ produce / Ventajas Consolidadas", level=2)
+            _render_list_items(doc, consult.alcance_y_limites_reales.que_si_produce_o_gana)
+        if consult.alcance_y_limites_reales.que_no_produce_y_riesgos:
+            _add_section_heading(doc, "Qué NO produce / Riesgos a Evitar en Audiencia", level=2)
+            _render_list_items(doc, consult.alcance_y_limites_reales.que_no_produce_y_riesgos)
+        sec += 1
+
+    if consult.hoja_de_ruta_estrategica:
+        _add_section_heading(doc, f"{sec}. Hoja de Ruta Estratégica", level=1)
+        for idx, item in enumerate(consult.hoja_de_ruta_estrategica, start=1):
+            _add_section_heading(doc, f"{idx}. {item.fase}: {item.titulo}", level=2)
+            _render_list_items(doc, item.actuaciones_concretas)
+            if item.fundamento_legal:
+                add_judicial_paragraph(doc, f"**Fundamento legal:** {item.fundamento_legal}", space_after=2)
+            if item.limites_recursivos:
+                add_judicial_paragraph(doc, f"**Límites recursivos:** {item.limites_recursivos}", space_after=4)
+        sec += 1
+
+    if consult.regimenes_o_supuestos:
+        _add_section_heading(doc, f"{sec}. Escenarios y Regímenes Aplicables", level=1)
+        _render_list_items(doc, consult.regimenes_o_supuestos)
+        sec += 1
+
+    if consult.tabla_escalas_o_comparativa and consult.tabla_escalas_o_comparativa.filas:
+        _add_section_heading(doc, f"{sec}. {consult.tabla_escalas_o_comparativa.titulo}", level=1)
+        cols = consult.tabla_escalas_o_comparativa.columnas
+        col_w = round(15.5 / max(1, len(cols)), 2)
+        add_styled_judicial_table(
+            doc,
+            headers=cols,
+            rows=consult.tabla_escalas_o_comparativa.filas,
+            col_widths_cm=[col_w] * len(cols),
+            font_size_pt=10,
+        )
+        sec += 1
+
+    if consult.procedimiento_paso_a_paso:
+        _add_section_heading(doc, f"{sec}. Procedimiento Paso a Paso", level=1)
+        step_rows = [
+            [f"Paso {p.paso}", p.accion, p.ante_quien, p.plazo_o_requisito]
+            for p in consult.procedimiento_paso_a_paso
+        ]
+        add_styled_judicial_table(
+            doc,
+            headers=["Paso", "Actuación", "Autoridad", "Plazo / Requisito"],
+            rows=step_rows,
+            col_widths_cm=[1.8, 6.4, 3.6, 3.7],
+            font_size_pt=10.5,
+        )
+        sec += 1
+
+    if consult.base_legal_exacta:
+        _add_section_heading(doc, f"{sec}. Base Legal Exacta Vigente", level=1)
+        for idx, b in enumerate(consult.base_legal_exacta, start=1):
+            ver_tag = f" | {b.verificacion_literal}" if b.verificacion_literal else ""
+            add_judicial_paragraph(
+                doc,
+                f"{idx}. {b.cuerpo_legal} — {b.numero_articulo} [{b.estado_vigencia}{ver_tag}]",
+                bold=True,
+                align=WD_ALIGN_PARAGRAPH.LEFT,
+                space_before=5,
+                space_after=2,
+                keep_with_next=True,
+            )
+            add_judicial_paragraph(doc, b.resumen_norma, space_after=2)
+            if b.extracto_verificado:
+                add_judicial_blockquote(doc, b.extracto_verificado, citation_label="Texto contrastado")
+        sec += 1
+
+    if consult.jurisprudencia_citada:
+        _add_section_heading(doc, f"{sec}. Jurisprudencia Verificada (CCE / CNJ)", level=1)
+        for idx, j in enumerate(consult.jurisprudencia_citada, start=1):
+            court_label = format_court_full_name(j.organo)
+            fecha_txt = f" ({j.fecha_sentencia})" if j.fecha_sentencia else ""
+            add_judicial_paragraph(
+                doc,
+                f"{idx}. {court_label} — {j.numero_sentencia}{fecha_txt}",
+                bold=True,
+                align=WD_ALIGN_PARAGRAPH.LEFT,
+                space_before=5,
+                space_after=2,
+                keep_with_next=True,
+            )
+            if j.ubicacion_extracto:
+                add_judicial_paragraph(doc, f"**Ubicación exacta:** {j.ubicacion_extracto}", space_after=2)
+            if j.extracto_literal_verificado:
+                add_judicial_blockquote(doc, j.extracto_literal_verificado, citation_label=j.ubicacion_extracto or "Extracto verificado")
+            add_judicial_paragraph(doc, f"**Criterio aplicable:** {j.criterio_aplicable}", space_after=3)
+        sec += 1
+
+    if consult.requisitos_y_plazos_clave or consult.alertas_practicas:
+        _add_section_heading(doc, f"{sec}. Requisitos, Plazos y Alertas Prácticas", level=1)
+        if consult.requisitos_y_plazos_clave:
+            _add_section_heading(doc, "Requisitos y Plazos Clave", level=2)
+            _render_list_items(doc, consult.requisitos_y_plazos_clave)
+        if consult.alertas_practicas:
+            _add_section_heading(doc, "Alertas Prácticas de Litigio", level=2)
+            _render_list_items(doc, consult.alertas_practicas)
+
+    buffer = BytesIO()
+    doc.save(buffer)
+    buffer.seek(0)
+    return buffer.getvalue()
