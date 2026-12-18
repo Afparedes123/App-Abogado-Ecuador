@@ -908,3 +908,185 @@ def test_rehydrate_restores_uploaded_documents_and_dossier(monkeypatch):
     assert "Ce_dula_Jose_Mayorga.pdf" in md
 
 
+def test_resolve_effective_pleading_type_routes_hearing_and_avoids_false_positives():
+    from app.domain.pleading_templates import resolve_effective_pleading_type
+
+    # Caso exacto reportado por el usuario (con typo "AUDEINCIA" incluido)
+    assert (
+        resolve_effective_pleading_type(
+            "CONTESTACION_DEMANDA_COGEP",
+            "GENERA EL ESCRITO SOLICITANDO SE DE DIA Y HORA PARA LA AUDEINCIA",
+            "civil_sucesiones",
+        )
+        == "ESCRITO_UNIDAD_JUDICIAL_TRAMITE"
+    )
+    assert (
+        resolve_effective_pleading_type(
+            "DEMANDA_COGEP",
+            "Solicito se siente razón actuarial y se declare la preclusión del término de traslado",
+            "civil_sucesiones",
+        )
+        == "ESCRITO_UNIDAD_JUDICIAL_TRAMITE"
+    )
+    assert (
+        resolve_effective_pleading_type(
+            "DENUNCIA_FISCALIA_COIP",
+            "Escrito de impulso procesal ante Fiscalía para señalar día y hora de versión",
+            "penal_vif",
+        )
+        == "ESCRITO_FISCALIA_IMPULSO_O_DEFENSA"
+    )
+
+    # Cero falsos positivos en Contestación / Impugnación legítimas
+    assert (
+        resolve_effective_pleading_type(
+            "CONTESTACION_DEMANDA_COGEP",
+            "Incluir solicitud de ADN gratuito en la contestación a la demanda y explicar liquidación de sociedad conyugal",
+            "familia_ninez",
+        )
+        == "CONTESTACION_DEMANDA_COGEP"
+    )
+    assert (
+        resolve_effective_pleading_type(
+            "IMPUGNACION_CONTRAVENCION_TRANSITO_COIP",
+            "Solicitar devolución inmediata del vehículo retenido y exclusión de fotos del celular",
+            "transito",
+        )
+        == "IMPUGNACION_CONTRAVENCION_TRANSITO_COIP"
+    )
+
+
+def test_generate_hearing_request_overrides_default_contestacion_dropdown(monkeypatch):
+    monkeypatch.setattr(pg_mod, "get_settings", lambda: _mock_settings(use_live=False))
+
+    diag = client.post(
+        "/api/v1/casos/diagnosticar",
+        json={
+            "materia_id": "civil_sucesiones",
+            "canton": "Quito",
+            "fechas_clave": "05/03/2026 contestación con excepciones; 10/03/2026 traslado por 3 días",
+            "relato_hechos": (
+                "En procedimiento ejecutivo civil N.° 17230-2026-01122 seguido por Banco Andino contra Carlos Pérez, "
+                "ya se contestó la demanda con excepciones de fondo y venció el traslado a la actora; "
+                "ahora corresponde solicitar señalamiento de día y hora para la audiencia única."
+            ),
+        },
+    )
+    assert diag.status_code == 200
+    case_id = diag.json()["case_id"]
+
+    est = client.post(f"/api/v1/casos/{case_id}/estrategia", json={"postura": "ACCIONADO"})
+    assert est.status_code == 200
+
+    # El usuario dejó el combo en CONTESTACION_DEMANDA_COGEP pero pidió día y hora de audiencia
+    gen = client.post(
+        f"/api/v1/casos/{case_id}/escritos/generar",
+        json={
+            "tipo_escrito": "CONTESTACION_DEMANDA_COGEP",
+            "instrucciones_adicionales": "GENERA EL ESCRITO SOLICITANDO SE DE DIA Y HORA PARA LA AUDEINCIA",
+        },
+    )
+    assert gen.status_code == 200
+    data = gen.json()
+    md_upper = data["contenido_markdown"].upper()
+
+    assert data["tipo_escrito"] == "ESCRITO_UNIDAD_JUDICIAL_TRAMITE"
+    assert "SOLICITUD DE SEÑALAMIENTO DE DÍA Y HORA PARA AUDIENCIA" in md_upper
+    assert "SEÑALAR DÍA Y HORA" in md_upper
+    # Prohibido contaminar con estructura de Contestación a la Demanda
+    assert "CONTESTACIÓN A LA DEMANDA" not in md_upper
+    assert "EXCEPCIONES PREVIAS" not in md_upper
+    assert "PRONUNCIAMIENTO EXPRESO SOBRE PRETENSIONES" not in md_upper
+    assert "ANUNCIO Y ACOMPAÑAMIENTO DE MEDIOS PROBATORIOS" not in md_upper
+
+
+def test_live_tramite_prompt_forbids_contestacion_and_devils_advocate_skips_art_151(monkeypatch):
+    monkeypatch.setattr(pg_mod, "get_settings", lambda: _mock_settings(use_live=True))
+
+    captured_calls: list[dict] = []
+
+    async def fake_generate_structured_with_gemini(**kwargs):
+        captured_calls.append(kwargs)
+        stage = kwargs.get("stage", "")
+        if stage == "capa_9_devils_advocate":
+            return (
+                pg_mod._PleadingDevilsAdvocateOutput(
+                    vulnerabilidades_y_blindaje=[
+                        {
+                            "ataque_probable_contraparte_o_juez": "Verificar vencimiento previo de traslado en SATJE.",
+                            "gravedad": "MEDIA",
+                            "como_blindarse_desde_ahora": "Adjuntar referencia de fecha de notificación del traslado.",
+                        }
+                    ],
+                    elementos_formales_omitidos=[],
+                    clausula_subsanacion_sugerida="",
+                ),
+                "gemini-4-hydrogen",
+            )
+        return (
+            GeneratedPleadingStructure(
+                titulo_documento="SOLICITUD DE SEÑALAMIENTO DE DÍA Y HORA PARA AUDIENCIA ÚNICA",
+                encabezado_autoridad="SEÑOR/A JUEZ/A DE LA UNIDAD JUDICIAL CIVIL CON SEDE EN EL CANTÓN QUITO",
+                referencia_causa="CAUSA N.° 17230-2026-01122",
+                compareciente_introduccion="CARLOS PÉREZ, parte demandada dentro de la causa N.° 17230-2026-01122, comparezco y solicito:",
+                secciones=[
+                    PleadingSection(
+                        numero_romano="I",
+                        titulo="OBJETO DEL ESCRITO",
+                        parrafos=[
+                            "Fenecido el término de traslado previsto en el Art. 354 del COGEP, solicito se señale día y hora para la Audiencia Única."
+                        ],
+                    )
+                ],
+                peticiones_concretas=[
+                    "Se señale día y hora para la celebración de la Audiencia Única conforme al Art. 354 del COGEP."
+                ],
+                anexos=[],
+                bloque_notificaciones="Notificaciones en el casillero electrónico ya señalado en autos.",
+                firma_compareciente="CARLOS PÉREZ",
+                firma_abogado="ABG. PATROCINADOR",
+            ),
+            "gemini-4-hydrogen",
+        )
+
+    monkeypatch.setattr(pg_mod, "generate_structured_with_gemini", fake_generate_structured_with_gemini)
+
+    from app.schemas.pleadings import PleadingGenerateRequest
+
+    gen = PleadingGenerator()
+    struct, md, _placeholders, _compliance, model_used = asyncio.run(
+        gen.generate_pleading(
+            materia_id="civil_sucesiones",
+            canton="Quito",
+            postura="ACCIONADO",
+            relato_hechos="Juicio ejecutivo civil N.° 17230-2026-01122; ya se contestó demanda y feneció traslado.",
+            fechas_clave="10/03/2026 traslado",
+            problema_juridico="Señalamiento de audiencia única en ejecutivo",
+            diagnostico={},
+            bundle=VerifiedLegalResearchBundle(materia_id="civil_sucesiones"),
+            estrategia={},
+            refinamientos=[],
+            docs_rows=[],
+            cruce_expediente={},
+            dossier_consolidado={},
+            request=PleadingGenerateRequest(
+                tipo_escrito="CONTESTACION_DEMANDA_COGEP",
+                instrucciones_adicionales="GENERA EL ESCRITO SOLICITANDO SE DE DIA Y HORA PARA LA AUDEINCIA",
+            ),
+            telemetry=CaseTelemetry(),
+        )
+    )
+
+    assert model_used == "gemini-4-hydrogen"
+    assert "AUDIENCIA" in struct.titulo_documento.upper()
+    assert "CONTESTACIÓN A LA DEMANDA" not in md.upper()
+
+    pleading_call = next(c for c in captured_calls if c.get("stage") == "capa_9_escrito_procesal")
+    adv_call = next(c for c in captured_calls if c.get("stage") == "capa_9_devils_advocate")
+
+    assert "ESCRITO DE TRÁMITE" in pleading_call["prompt"].upper()
+    assert "PROHIBIDO REDACTAR UNA CONTESTACIÓN A LA DEMANDA" in pleading_call["prompt"].upper()
+    assert "PROHIBIDO EXIGIR NI SUGERIR CLÁUSULAS DE DEMANDA INICIAL" in adv_call["system_instruction"].upper()
+
+
+

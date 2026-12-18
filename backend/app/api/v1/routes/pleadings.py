@@ -104,6 +104,15 @@ async def generar_escrito(
         raise HTTPException(status_code=404, detail="Caso no encontrado.")
 
     matter = get_matter_or_default(caso.materia_id)
+    from app.domain.pleading_templates import resolve_effective_pleading_type
+
+    resolved_tipo = resolve_effective_pleading_type(
+        payload.tipo_escrito,
+        payload.instrucciones_adicionales,
+        materia_id=matter.id,
+    )
+    if resolved_tipo != payload.tipo_escrito:
+        payload = payload.model_copy(update={"tipo_escrito": resolved_tipo})
     tpl = TEMPLATES_BY_ID.get(payload.tipo_escrito)
     if not tpl:
         raise HTTPException(status_code=400, detail="Tipo de escrito no válido.")

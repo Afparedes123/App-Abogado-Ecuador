@@ -163,9 +163,9 @@ PLEADING_TEMPLATES: Tuple[PleadingTemplate, ...] = (
     ),
     PleadingTemplate(
         tipo_escrito="ESCRITO_UNIDAD_JUDICIAL_TRAMITE",
-        nombre="Escrito de Trámite / Impulso / Recurso ante Unidad Judicial",
-        descripcion="Escrito procesal general de impulso, prueba nueva, alegato, aclaración/ampliación o apelación ante Unidad Judicial.",
-        fundamento_procesal="Arts. 76 CRE; normativa procesal aplicable al régimen de la causa (COGEP / COIP / LOGJCC)",
+        nombre="Escrito de Trámite / Impulso / Solicitud de Audiencia / Recurso",
+        descripcion="Escrito procesal puntual ante Unidad Judicial: solicitud de día y hora para audiencia, impulso procesal, declaratoria de preclusión, razón actuarial, desglose, copias, alegato, aclaración/ampliación o apelación.",
+        fundamento_procesal="Arts. 76 CRE; normativa procesal puntual aplicable al régimen de la causa (COGEP / COIP / LOGJCC)",
         materias_compatibles=(
             "constitucional",
             "civil_sucesiones",
@@ -179,19 +179,119 @@ PLEADING_TEMPLATES: Tuple[PleadingTemplate, ...] = (
         posturas_compatibles=("ACCIONANTE", "ACCIONADO"),
         encabezado_tipo="SEÑOR/A JUEZ/A DE LA UNIDAD JUDICIAL COMPETENTE DEL CANTÓN {CANTON} — CAUSA N.° {SATJE}",
         secciones_obligatorias=(
-            "I. ENCABEZADO DEL PROCESO (SATJE) Y COMPARECENCIA",
-            "II. OBJETO CONCRETO DEL ESCRITO",
-            "III. ANTECEDENTES PROCESALES Y DEL EXPEDIENTE",
-            "IV. FUNDAMENTACIÓN NORMATIVA Y JURISPRUDENCIAL",
+            "I. COMPARECENCIA Y REFERENCIA DE LA CAUSA (SATJE)",
+            "II. OBJETO CONCRETO DEL ESCRITO Y ANTECEDENTES PROCESALES",
+            "III. FUNDAMENTACIÓN NORMATIVA ESPECÍFICA DEL PEDIDO",
         ),
         reglas_especificas=(
+            "Obedecer estrictamente la instrucción puntual del abogado (ej. solicitud de señalamiento de día y hora para audiencia, impulso, razón actuarial, declaratoria de preclusión, desglose, recurso). PROHIBIDO redactar una Contestación a la Demanda, Excepciones Previas ni Demanda inicial completa cuando el abogado pide un escrito de trámite o solicitud de audiencia.",
             "Respetar estrictamente el régimen procesal de la materia (sin citar COGEP en causas penales/contravencionales del COIP).",
-            "Colocar las solicitudes precisas en `peticiones_concretas` y casillero/autorización en `bloque_notificaciones`.",
+            "Colocar las peticiones concretas y ejecutables en `peticiones_concretas` y casillero/autorización en `bloque_notificaciones`.",
         ),
     ),
 )
 
 TEMPLATES_BY_ID: Dict[str, PleadingTemplate] = {t.tipo_escrito: t for t in PLEADING_TEMPLATES}
+
+
+def resolve_effective_pleading_type(
+    requested_tipo: str,
+    instrucciones: str = "",
+    materia_id: str = "",
+) -> str:
+    """
+    Si el abogado dejó el selector en Demanda / Contestación / Impugnación / Acción de Protección,
+    pero escribió en `instrucciones_adicionales` una orden inequívoca para un escrito puntual de trámite,
+    impulso, solicitud de día y hora para audiencia o recurso, redirige automáticamente al formato exacto
+    (`ESCRITO_UNIDAD_JUDICIAL_TRAMITE` o `ESCRITO_FISCALIA_IMPULSO_O_DEFENSA`) para obedecer al abogado.
+    """
+    inst_low = (instrucciones or "").strip().lower()
+    if not inst_low:
+        return requested_tipo
+
+    if requested_tipo in ("ESCRITO_UNIDAD_JUDICIAL_TRAMITE", "ESCRITO_FISCALIA_IMPULSO_O_DEFENSA"):
+        return requested_tipo
+
+    # Si el abogado explícitamente menciona redactar una contestación, demanda, denuncia o acción de protección, respetar su tipo
+    explicit_main_markers = (
+        "contestacion a la demanda",
+        "contestación a la demanda",
+        "contestar la demanda",
+        "demanda inicial",
+        "presentar demanda",
+        "accion de proteccion",
+        "acción de protección",
+        "denuncia penal",
+        "impugnacion de boleta",
+        "impugnación de boleta",
+    )
+    if any(m in inst_low for m in explicit_main_markers):
+        return requested_tipo
+
+    # Señales inequívocas de escrito de trámite / impulso / solicitud de audiencia / recurso
+    tramite_markers = (
+        "dia y hora",
+        "día y hora",
+        "senale audiencia",
+        "señale audiencia",
+        "señalamiento de audiencia",
+        "senalamiento de audiencia",
+        "fije audiencia",
+        "fijar audiencia",
+        "convocatoria a audiencia",
+        "convoque a audiencia",
+        "solicito audiencia",
+        "solicitar audiencia",
+        "solicitando audiencia",
+        "para la audiencia",
+        "para la audeincia",
+        "para audiencia",
+        "audeincia",
+        "impulso procesal",
+        "escrito de impulso",
+        "escrito de tramite",
+        "escrito de trámite",
+        "escrito solicitando",
+        "escrito pidiendo",
+        "escrito requiriendo",
+        "razon actuarial",
+        "razón actuarial",
+        "siente razon",
+        "siente razón",
+        "declaratoria de preclusion",
+        "declaratoria de preclusión",
+        "declare la preclusion",
+        "declare la preclusión",
+        "desglose",
+        "copias certificadas",
+        "recurso de apelacion",
+        "recurso de apelación",
+        "recurso de aclaracion",
+        "recurso de aclaración",
+        "aclaracion y ampliacion",
+        "aclaración y ampliación",
+        "recurso de revocatoria",
+        "revocatoria de",
+        "mandamiento de ejecucion",
+        "mandamiento de ejecución",
+        "liquidacion de pensiones",
+        "liquidación de pensiones",
+        "liquidacion de intereses",
+        "liquidación de intereses",
+        "liquidacion de costas",
+        "liquidación de costas",
+        "escrito de devolucion",
+        "escrito de devolución",
+        "levantamiento de medida",
+    )
+    if any(m in inst_low for m in tramite_markers):
+        if materia_id in ("penal_vif", "transito") and any(
+            k in inst_low for k in ("fiscal", "fiscalia", "fiscalía", "ndd", "investigacion previa", "investigación previa")
+        ):
+            return "ESCRITO_FISCALIA_IMPULSO_O_DEFENSA"
+        return "ESCRITO_UNIDAD_JUDICIAL_TRAMITE"
+
+    return requested_tipo
 
 
 def suggest_pleading_types(

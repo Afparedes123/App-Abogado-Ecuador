@@ -491,10 +491,71 @@ export function CasePleadingsGenerator({
             <input
               type="text"
               value={instrucciones}
-              onChange={(e) => setInstrucciones(e.target.value)}
-              placeholder="Ej. Solicitar devolución inmediata del vehículo retenido o medida cautelar..."
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                setInstrucciones(nextVal);
+                const low = nextVal.toLowerCase();
+                const asksMain =
+                  low.includes("contestacion a la demanda") ||
+                  low.includes("contestación a la demanda") ||
+                  low.includes("contestar la demanda") ||
+                  low.includes("demanda inicial") ||
+                  low.includes("accion de proteccion") ||
+                  low.includes("acción de protección");
+                const asksTramite =
+                  !asksMain &&
+                  [
+                    "dia y hora",
+                    "día y hora",
+                    "señale audiencia",
+                    "senale audiencia",
+                    "señalamiento de audiencia",
+                    "senalamiento de audiencia",
+                    "fije audiencia",
+                    "convocatoria a audiencia",
+                    "para la audiencia",
+                    "para la audeincia",
+                    "para audiencia",
+                    "audeincia",
+                    "impulso procesal",
+                    "escrito de impulso",
+                    "escrito de tramite",
+                    "escrito de trámite",
+                    "escrito solicitando",
+                    "escrito pidiendo",
+                    "declaratoria de preclusi",
+                    "declare la preclusi",
+                    "razón actuarial",
+                    "razon actuarial",
+                    "siente razón",
+                    "siente razon",
+                    "desglose",
+                    "copias certificadas",
+                    "recurso de apelaci",
+                    "recurso de aclaraci",
+                    "aclaración y ampliación",
+                    "aclaracion y ampliacion",
+                    "recurso de revocatoria",
+                    "mandamiento de ejecuci",
+                    "levantamiento de medida",
+                  ].some((tok) => low.includes(tok));
+                if (
+                  asksTramite &&
+                  selectedTipo !== "ESCRITO_UNIDAD_JUDICIAL_TRAMITE" &&
+                  selectedTipo !== "ESCRITO_FISCALIA_IMPULSO_O_DEFENSA" &&
+                  tipos.some((t) => t.tipo_escrito === "ESCRITO_UNIDAD_JUDICIAL_TRAMITE")
+                ) {
+                  setSelectedTipo("ESCRITO_UNIDAD_JUDICIAL_TRAMITE");
+                }
+              }}
+              placeholder="Ej. Solicitar día y hora para audiencia, impulso procesal, preclusión o medida cautelar..."
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
             />
+            {selectedTipo === "ESCRITO_UNIDAD_JUDICIAL_TRAMITE" && instrucciones.trim().length > 0 && (
+              <p className="mt-1 text-[11px] font-medium text-blue-700">
+                Formato seleccionado: Escrito de Trámite / Solicitud puntual (no redactará contestación ni demanda completa).
+              </p>
+            )}
           </div>
         </div>
 
