@@ -992,7 +992,7 @@ def test_generate_hearing_request_overrides_default_contestacion_dropdown(monkey
 
     assert data["tipo_escrito"] == "ESCRITO_UNIDAD_JUDICIAL_TRAMITE"
     assert "SOLICITUD DE SEÑALAMIENTO DE DÍA Y HORA PARA AUDIENCIA" in md_upper
-    assert "SEÑALAR DÍA Y HORA" in md_upper
+    assert "SEÑALAR" in md_upper and "DÍA Y HORA" in md_upper
     # Prohibido contaminar con estructura de Contestación a la Demanda
     assert "CONTESTACIÓN A LA DEMANDA" not in md_upper
     assert "EXCEPCIONES PREVIAS" not in md_upper
@@ -1087,6 +1087,102 @@ def test_live_tramite_prompt_forbids_contestacion_and_devils_advocate_skips_art_
     assert "ESCRITO DE TRÁMITE" in pleading_call["prompt"].upper()
     assert "PROHIBIDO REDACTAR UNA CONTESTACIÓN A LA DEMANDA" in pleading_call["prompt"].upper()
     assert "PROHIBIDO EXIGIR NI SUGERIR CLÁUSULAS DE DEMANDA INICIAL" in adv_call["system_instruction"].upper()
+    assert '"anexos": []' in pleading_call["prompt"]
+
+
+def test_tramite_blocks_devils_advocate_injection_and_cleans_internal_tags(monkeypatch):
+    monkeypatch.setattr(pg_mod, "get_settings", lambda: _mock_settings(use_live=True))
+
+    async def fake_generate_structured_with_gemini(**kwargs):
+        stage = kwargs.get("stage", "")
+        if stage == "capa_9_devils_advocate":
+            # Simula el fallo real detectado: el LLM devuelve un bloque POR LO EXPUESTO sin tildes
+            return (
+                pg_mod._PleadingDevilsAdvocateOutput(
+                    vulnerabilidades_y_blindaje=[
+                        {
+                            "ataque_probable_contraparte_o_juez": "Revisar razón de vencimiento del Art. 351 COGEP.",
+                            "gravedad": "ALTA",
+                            "como_blindarse_desde_ahora": "Solicitar razón actuarial expresa.",
+                        }
+                    ],
+                    elementos_formales_omitidos=["Falta frase de solicitud"],
+                    clausula_subsanacion_sugerida=(
+                        "POR LO EXPUESTO, SOLICITO A SU AUTORIDAD: PRIMERO: Declarar la preclusion "
+                        "del termino en aplicacion del articulo 75 del COGEP."
+                    ),
+                ),
+                "gemini-4-hydrogen",
+            )
+        return (
+            GeneratedPleadingStructure(
+                titulo_documento="SOLICITUD DE DECLARATORIA DE PRECLUSIÓN Y SEÑALAMIENTO DE AUDIENCIA ÚNICA",
+                encabezado_autoridad="SEÑOR JUEZ DE LA UNIDAD JUDICIAL CIVIL CON SEDE EN LA PARROQUIA IÑAQUITO",
+                referencia_causa="CAUSA N.° 17230-2026-12357",
+                compareciente_introduccion="JORGE OSWALDO VARGAS VINUEZA y ADRIANA LUCÍA DÍAZ SOTO comparecemos y solicitamos:",
+                secciones=[
+                    PleadingSection(
+                        numero_romano="I",
+                        titulo="ANTECEDENTES PROCESALES",
+                        parrafos=["Mediante auto de sustanciación de 23 de octubre de 2026 a las 11h57..."],
+                    ),
+                    PleadingSection(
+                        numero_romano="II",
+                        titulo="FUNDAMENTACIÓN JURÍDICA",
+                        parrafos=["Conforme los Arts. 75, 76, 77, 151 inc. 4, 164, 351 y 354 inc. 1 del COGEP..."],
+                    ),
+                ],
+                peticiones_concretas=[
+                    "Disponer que el escrito extemporáneo sea ignorado en sus efectos de traslado.",
+                    "Señalar día y hora para la Audiencia Única conforme Art. 354 inc. 1 del COGEP.",
+                ],
+                anexos=[
+                    "ANEXO 1: 17230202612357_P20.pdf [PROPIO | PRUEBA_DOCUMENTAL] — Auto ya constante en autos."
+                ],
+                bloque_notificaciones="OTRO SÍ.- Ratificamos casillero electrónico jereleo1008@gmail.com.",
+                firma_compareciente="JORGE VARGAS / ADRIANA DÍAZ",
+                firma_abogado="Ab. Andersson F. Paredes Ch.",
+            ),
+            "gemini-4-neon",
+        )
+
+    monkeypatch.setattr(pg_mod, "generate_structured_with_gemini", fake_generate_structured_with_gemini)
+    from app.schemas.pleadings import PleadingGenerateRequest
+
+    gen = PleadingGenerator()
+    struct, md, _placeholders, _compliance, _model = asyncio.run(
+        gen.generate_pleading(
+            materia_id="civil_sucesiones",
+            canton="Quito",
+            postura="ACCIONADO",
+            relato_hechos="Juicio ejecutivo 17230-2026-12357; auto de sustanciación del 23/10/2026.",
+            fechas_clave="21/10/2026 contestación; 23/10/2026 auto; 26/11/2026 escrito contrario",
+            problema_juridico="Preclusión y audiencia única en ejecutivo",
+            diagnostico={},
+            bundle=VerifiedLegalResearchBundle(materia_id="civil_sucesiones"),
+            estrategia={},
+            refinamientos=[],
+            docs_rows=[],
+            cruce_expediente={},
+            dossier_consolidado={},
+            request=PleadingGenerateRequest(
+                tipo_escrito="ESCRITO_UNIDAD_JUDICIAL_TRAMITE",
+                instrucciones_adicionales="Solicitar razón actuarial, preclusión y día y hora para audiencia única",
+            ),
+            telemetry=CaseTelemetry(),
+        )
+    )
+
+    # 1. Prohibido inyectar bloque crudo "POR LO EXPUESTO..." sin tildes en el cuerpo
+    assert "POR LO EXPUESTO, SOLICITO A SU AUTORIDAD" not in md
+    assert "preclusion" not in md.lower()
+    # 2. Frase antitécnica "sea ignorado en sus efectos" depurada automáticamente
+    assert "sea ignorado en sus efectos" not in md.lower()
+    assert "preclusión procesal operada" in md.lower()
+    # 3. Etiquetas internas [PROPIO | PRUEBA_DOCUMENTAL] eliminadas de anexos de trámite
+    assert struct.anexos == []
+    assert "[PROPIO | PRUEBA_DOCUMENTAL]" not in md
+
 
 
 

@@ -718,6 +718,53 @@ STATUTE_CANONICAL_ANCHORS: Tuple[StatuteAnchor, ...] = (
         matters=("civil_inquilinato", "civil_sucesiones", "mercantil_inquilinato", "laboral", "familia_ninez", "all"),
     ),
     StatuteAnchor(
+        key="COGEP_88",
+        codigo="COGEP",
+        slug_biblioteca="cogep",
+        articulo="Art. 88",
+        titulo="Clases de Providencias Judiciales (Sentencia, Auto Interlocutorio y Auto de Sustanciación)",
+        contenido_esencial=(
+            "Las o los juzgadores se pronuncian y deciden a través de sentencias y autos. "
+            "Sentencia es la decisión acerca del asunto sustancial del proceso. "
+            "Auto interlocutorio es la providencia que resuelve cuestiones procesales que, no siendo materia de la sentencia, "
+            "pueden afectar los derechos de las partes o la validez del procedimiento. "
+            "Auto de sustanciación es la providencia de trámite para la prosecución de la causa (ej. tener por citado, "
+            "correr traslado, señalar término de pronunciamiento, disponer oficios o razones actuariales)."
+        ),
+        trampa_frecuente=(
+            "NUNCA llamar 'auto interlocutorio' a un 'auto de sustanciación' de mero trámite (Art. 88 inc. 3 COGEP) que "
+            "únicamente tiene por citado al demandado (Art. 53) o corre traslado por 3 días a la parte actora."
+        ),
+        keywords=(
+            "88", "auto de sustanciacion", "auto de sustanciación", "auto interlocutorio",
+            "providencia", "traslado", "citado", "sustanciacion", "sustanciación",
+        ),
+        matters=("civil_inquilinato", "civil_sucesiones", "mercantil_inquilinato", "familia_ninez", "laboral", "administrativo", "all"),
+    ),
+    StatuteAnchor(
+        key="COGEP_351",
+        codigo="COGEP",
+        slug_biblioteca="cogep",
+        articulo="Art. 351",
+        titulo="Inicio del Proceso y Término de Contestación en Procedimiento Ejecutivo (15 Días)",
+        contenido_esencial=(
+            "Calificada la demanda ejecutiva, el demandado tiene el término perentorio de quince (15) días para cumplir "
+            "la obligación o proponer alguna de las excepciones taxativas del Art. 353 COGEP. Cuando el demandado comparece "
+            "espontáneamente (Art. 53 COGEP) y el juez difiere la atención/calificación de su contestación hasta que fenezca "
+            "el término del Art. 351, una vez vencidos los 15 días corresponde pedir: 1) razón actuarial de vencimiento del "
+            "término del Art. 351; y 2) que se atienda y califique de clara, precisa y completa la contestación y anuncio probatorio."
+        ),
+        trampa_frecuente=(
+            "ERROR GRAVE: afirmar que una providencia 'tuvo por contestada la demanda' cuando su numeral PRIMERO solo tuvo "
+            "por citado al demandado (Art. 53) y difirió la atención/calificación de la contestación al vencimiento del Art. 351 COGEP."
+        ),
+        keywords=(
+            "351", "quince dias", "15 dias", "15 días", "ejecutivo", "contestacion", "contestación",
+            "calificacion", "calificación", "citado", "art. 53", "razon actuarial", "razón actuarial",
+        ),
+        matters=("civil_inquilinato", "civil_sucesiones", "mercantil_inquilinato", "all"),
+    ),
+    StatuteAnchor(
         key="COGEP_353_354",
         codigo="COGEP",
         slug_biblioteca="cogep",
@@ -736,7 +783,10 @@ STATUTE_CANONICAL_ANCHORS: Tuple[StatuteAnchor, ...] = (
         ),
         trampa_frecuente=(
             "En procedimiento ejecutivo existe AUDIENCIA ÚNICA en dos fases (Art. 354 COGEP), NUNCA 'junta previa'. "
-            "Además, las excepciones del Art. 353 son taxativas y el término de traslado al actor es de 3 días (Art. 354 inc. 1)."
+            "PRECISIÓN QUIRÚRGICA: los 3 días del Art. 354 inc. 1 son el término del juzgador para notificar con la oposición "
+            "y convocar a audiencia única (en máximo 20 días); si el juez confirió 3 días a la actora para pronunciarse en auto "
+            "de sustanciación, ese es un término judicial perentorio (Arts. 75-77 COGEP), mientras que el término legal del actor "
+            "para anunciar nueva prueba sobre las excepciones es de 10 días conforme al Art. 151 inc. 4 COGEP (y Art. 164 COGEP)."
         ),
         keywords=(
             "353", "354", "ejecutivo", "excepciones", "oposicion", "oposición", "traslado",
@@ -766,15 +816,15 @@ STATUTE_CANONICAL_ANCHORS: Tuple[StatuteAnchor, ...] = (
 )
 
 _HIGH_SIGNAL_ANCHOR_KEYS_BY_MATTER: Dict[str, Tuple[str, ...]] = {
-    "familia_ninez": ("COGEP_332", "CONA_INN_25", "LAM_47", "COGEP_124", "COGEP_131", "COGEP_133", "COGEP_363", "CRE_66_14"),
-    "civil_inquilinato": ("COGEP_73_77", "COGEP_151_INC4", "COGEP_160_164_166", "COGEP_169", "COGEP_353_354", "COGEP_14", "COFJ_18_19_20", "COGEP_124", "COGEP_131", "COGEP_289", "COGEP_332", "COGEP_347", "COGEP_363"),
-    "civil_sucesiones": ("COGEP_73_77", "COGEP_151_INC4", "COGEP_160_164_166", "COGEP_169", "COGEP_353_354", "COGEP_14", "COFJ_18_19_20", "COGEP_289", "COGEP_347", "COGEP_363"),
-    "mercantil_inquilinato": ("COGEP_73_77", "COGEP_151_INC4", "COGEP_160_164_166", "COGEP_169", "COGEP_353_354", "COGEP_14", "COFJ_18_19_20", "COGEP_347"),
-    "administrativo": ("COGEP_306", "LOGJCC_40", "LOGJCC_42", "COGEP_142", "COGEP_153", "COGEP_73_77"),
+    "familia_ninez": ("COGEP_332", "COGEP_88", "CONA_INN_25", "LAM_47", "COGEP_124", "COGEP_131", "COGEP_133", "COGEP_363", "CRE_66_14"),
+    "civil_inquilinato": ("COGEP_73_77", "COGEP_88", "COGEP_151_INC4", "COGEP_160_164_166", "COGEP_169", "COGEP_351", "COGEP_353_354", "COGEP_14", "COFJ_18_19_20", "COGEP_124", "COGEP_131", "COGEP_289", "COGEP_332", "COGEP_347", "COGEP_363"),
+    "civil_sucesiones": ("COGEP_73_77", "COGEP_88", "COGEP_151_INC4", "COGEP_160_164_166", "COGEP_169", "COGEP_351", "COGEP_353_354", "COGEP_14", "COFJ_18_19_20", "COGEP_289", "COGEP_347", "COGEP_363"),
+    "mercantil_inquilinato": ("COGEP_73_77", "COGEP_88", "COGEP_151_INC4", "COGEP_160_164_166", "COGEP_169", "COGEP_351", "COGEP_353_354", "COGEP_14", "COFJ_18_19_20", "COGEP_347"),
+    "administrativo": ("COGEP_306", "COGEP_88", "LOGJCC_40", "LOGJCC_42", "COGEP_142", "COGEP_153", "COGEP_73_77"),
     "constitucional": ("LOGJCC_26", "LOGJCC_27", "LOGJCC_40", "LOGJCC_42", "CRE_87", "COGEP_306"),
     "transito": ("COIP_385", "COIP_386", "COIP_644", "COIP_454"),
     "penal": ("COIP_430", "COIP_454", "COIP_385", "COIP_644"),
-    "laboral": ("COGEP_332", "COGEP_333", "COGEP_142", "COGEP_153", "LAM_47", "COGEP_363", "COGEP_73_77"),
+    "laboral": ("COGEP_332", "COGEP_333", "COGEP_88", "COGEP_142", "COGEP_153", "LAM_47", "COGEP_363", "COGEP_73_77"),
 }
 
 

@@ -50,24 +50,25 @@ def _clean_non_empty(val: Optional[str]) -> str:
     return txt
 
 
-def _build_expediente_document_excerpts(docs_rows: List[dict], *, total_budget: int = 34000) -> str:
+def _build_expediente_document_excerpts(docs_rows: List[dict], *, total_budget: int = 42000) -> str:
     if not docs_rows:
         return "Sin documentos adjuntos en la Bóveda Documental."
-    per_doc_budget = max(2200, min(9000, total_budget // max(1, len(docs_rows))))
+    per_doc_budget = max(3500, min(14000, total_budget // max(1, len(docs_rows))))
     blocks: List[str] = []
     for idx, d in enumerate(docs_rows, start=1):
         raw_txt = (d.get("texto_extraido") or "").strip()
-        digest = (
-            build_preservative_legal_digest(
+        if not raw_txt:
+            digest = "(Sin texto plano extraído)"
+        elif len(raw_txt) <= per_doc_budget:
+            digest = raw_txt
+        else:
+            digest = build_preservative_legal_digest(
                 raw_txt,
                 threshold=min(HEAVY_DOC_CHUNK_THRESHOLD, per_doc_budget),
                 budget=per_doc_budget,
             )
-            if raw_txt
-            else "(Sin texto plano extraído)"
-        )
         blocks.append(
-            f"=== DOCUMENTO ANEXO {idx}: {d.get('nombre_archivo', '')} "
+            f"=== DOCUMENTO DEL EXPEDIENTE {idx}: {d.get('nombre_archivo', '')} "
             f"[Origen: {d.get('origen', 'PROPIO')} | Categoría: {d.get('categoria_documental', 'OTRO')}] ===\n"
             f"- Nota del abogado: {d.get('nota_abogado') or 'Ninguna'}\n"
             f"- Resumen probatorio: {d.get('resumen_probatorio') or 'N/A'}\n"
@@ -1526,12 +1527,17 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
                 f"Hechos: {relato_hechos[:1200]}\n"
                 f"Borrador actual:\n{structure_to_markdown(struct)[:5500]}"
             )
+            adv_model = (
+                getattr(self.settings, "GEMINI_EXTRACTION_MODEL", "gemini-3.5-flash-lite")
+                if tipo in ("ESCRITO_UNIDAD_JUDICIAL_TRAMITE", "ESCRITO_FISCALIA_IMPULSO_O_DEFENSA")
+                else (getattr(self.settings, "GEMINI_FAST_HIGH_MODEL", None) or self.settings.GEMINI_MODEL_FAST)
+            )
             adv_parsed, _ = await generate_structured_with_gemini(
                 stage="capa_9_devils_advocate",
                 system_instruction=sys_adv,
                 prompt=usr_adv,
                 schema_cls=_PleadingDevilsAdvocateOutput,
-                preferred_model=getattr(self.settings, "GEMINI_FAST_HIGH_MODEL", None) or self.settings.GEMINI_MODEL_FAST,
+                preferred_model=adv_model,
                 telemetry=telemetry,
                 thinking_level="high",
                 use_flash_semaphore=True,
@@ -1539,27 +1545,48 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
             )
             if adv_parsed.vulnerabilidades_y_blindaje:
                 vulns = [v.model_dump() for v in adv_parsed.vulnerabilidades_y_blindaje[:4]]
-            if adv_parsed.elementos_formales_omitidos and adv_parsed.clausula_subsanacion_sugerida.strip():
+            if (
+                tipo not in ("ESCRITO_UNIDAD_JUDICIAL_TRAMITE", "ESCRITO_FISCALIA_IMPULSO_O_DEFENSA")
+                and adv_parsed.elementos_formales_omitidos
+                and adv_parsed.clausula_subsanacion_sugerida.strip()
+            ):
                 clause = adv_parsed.clausula_subsanacion_sugerida.strip()
-                target_sec = next(
-                    (
-                        s
-                        for s in struct.secciones
-                        if any(
-                            w in s.titulo.upper()
-                            for w in ("COMPARECENCIA", "EXCEPCION", "SANEAMIENTO", "FUNDAMENT", "REQUISIT")
-                        )
-                    ),
-                    struct.secciones[0] if struct.secciones else None,
+                clause_up = clause.upper()
+                # Prohibido inyectar petitorios duplicados ("POR LO EXPUESTO, SOLICITO... PRIMERO:") ni bloques sin tildes en el cuerpo
+                looks_like_duplicate_petition = any(
+                    marker in clause_up
+                    for marker in (
+                        "POR LO EXPUESTO",
+                        "SOLICITO A SU AUTORIDAD",
+                        "PETICIÓN CONCRETA",
+                        "PETICION CONCRETA",
+                        "PRIMERO:",
+                        "SEGUNDO:",
+                    )
                 )
-                if target_sec is not None:
-                    if clause not in "\n".join(target_sec.parrafos):
-                        target_sec.parrafos.append(clause)
-                else:
-                    struct.bloque_notificaciones = f"{struct.bloque_notificaciones}\n\n{clause}".strip()
-                auto_fixes.extend(
-                    f"Abogado del Diablo (LLM): {om}" for om in adv_parsed.elementos_formales_omitidos[:4]
+                looks_accentless = bool(
+                    re.search(r"\b(?:preclusion|termino|articulo|senalar|unica|juridica|ejecucion)\b", clause, re.IGNORECASE)
                 )
+                if not looks_like_duplicate_petition and not looks_accentless:
+                    target_sec = next(
+                        (
+                            s
+                            for s in struct.secciones
+                            if any(
+                                w in s.titulo.upper()
+                                for w in ("SANEAMIENTO", "EXCEPCION", "FUNDAMENT", "REQUISIT")
+                            )
+                        ),
+                        struct.secciones[-1] if struct.secciones else None,
+                    )
+                    if target_sec is not None:
+                        if clause not in "\n".join(target_sec.parrafos):
+                            target_sec.parrafos.append(clause)
+                    else:
+                        struct.bloque_notificaciones = f"{struct.bloque_notificaciones}\n\n{clause}".strip()
+                    auto_fixes.extend(
+                        f"Abogado del Diablo (LLM): {om}" for om in adv_parsed.elementos_formales_omitidos[:4]
+                    )
 
         # Depurar secciones duplicadas de petición/notificación o párrafos huérfanos terminados en ':'
         cleaned_sections: List[PleadingSection] = []
@@ -1667,6 +1694,13 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
             step2, _statute_warnings = audit_and_clean_ecuador_procedural_text(
                 step1, allowed_ruling_codes=allowed_codes
             )
+            # Reemplazar expresiones antitécnicas impropias ante un juez ecuatoriano
+            step2 = re.sub(
+                r"\bsea\s+ignorado\s+en\s+sus\s+efectos(?:\s+de\s+traslado)?\b",
+                "se deje expresa constancia de su extemporaneidad y de la preclusión procesal operada",
+                step2,
+                flags=re.IGNORECASE,
+            )
             return step2
 
         for sec in struct.secciones:
@@ -1677,6 +1711,16 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
         struct.compareciente_introduccion = _audit_txt(struct.compareciente_introduccion)
         struct.peticiones_concretas = [_audit_txt(p) for p in struct.peticiones_concretas]
         struct.bloque_notificaciones = _audit_txt(struct.bloque_notificaciones)
+
+        # Limpiar etiquetas técnicas internas ([PROPIO | PRUEBA_DOCUMENTAL]) o re-anexado innecesario en escritos de mero trámite
+        if tipo_escrito in ("ESCRITO_UNIDAD_JUDICIAL_TRAMITE", "ESCRITO_FISCALIA_IMPULSO_O_DEFENSA") and struct.anexos:
+            cleaned_anx: List[str] = []
+            for anx in struct.anexos:
+                # Si el modelo copió ciegamente la cadena interna del catálogo ([PROPIO | ...]) de autos ya constantes en el expediente, omitirla
+                if re.search(r"\[(?:PROPIO|CONTRAPARTE|TERCERO)\s*\|", anx, re.IGNORECASE):
+                    continue
+                cleaned_anx.append(anx.strip())
+            struct.anexos = cleaned_anx
 
         # Inyectar cualquier reforma 2025/2026 o modulación CCE detectada en Capa 4A/13 que no conste en Fundamentos
         reforms = _extract_bundle_reforms_2025_2026(bundle)
@@ -1743,23 +1787,32 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
     ) -> Tuple[GeneratedPleadingStructure, str]:
         system_instruction = (
             "Eres un Abogado Litigante Senior de Casación en la República del Ecuador, experto en redacción procesal judicial y fiscal "
-            "(COGEP, COIP, LOGJCC, CONA, Código Civil, CT, LOTTTSV y COA). Redactas escritos formales completos, exhaustivos, "
+            "(COGEP, COIP, LOGJCC, CONA, Código Civil, CT, LOTTTSV y COA). Redactas escritos formales sobrios, quirúrgicos, "
             "persuasivos y listos para presentación inmediata en ventanilla o firma electrónica judicial.\n"
-            "ESTÁNDAR DE EXCELENCIA Y RIGOR LITIGANTE:\n"
-            "1. PROHIBIDO RESUMIR O SER TELEGRÁFICO: Desarrolla con amplitud jurídica y fáctica cada sección, usando sub-acápites numerados "
-            "(1.1, 1.2, 1.3...), explicando antecedentes, contexto probatorio, refutación técnica punto por punto y subsunción normativa.\n"
-            "2. EXTRACCIÓN TOTAL DE HECHOS DEL EXPEDIENTE: Incorpora LITERALMENTE todo nombre propio (hijos/menores con fecha de nacimiento y edad, "
-            "testigos, cónyuges, peritos, Juez/Fiscal `Atn.`), toda fecha exacta, todo monto o pretensión dineraria (`USD ...`), número de fojas, "
-            "errores materiales de acta de sorteo/carátula, matrículas/tipos de servicio de bienes y domicilios detallados (parroquia/barrio/calles) "
-            "que consten en `DOCUMENTOS ÍNTEGROS DEL EXPEDIENTE`, `relato_hechos`, `DATOS FINALES` o `FICHA CONSOLIDADA`.\n"
-            "3. CERO 'N/D' Y CERO PLACEHOLDERS INNECESARIOS: JAMÁS escribas 'N/D' en el texto del escrito ni uses `[COMPLETAR: ...]` para ningún "
-            "dato que conste en los documentos adjuntos, formulario o relato. Solo usa `[COMPLETAR: DESCRIPCIÓN]` si tras revisar todo el expediente "
-            "el dato no existe en ninguna fuente.\n"
-            f"4. RÉGIMEN PROCESAL ESTRICTO ({regimen_procesal}): {' | '.join(prohibiciones)}. Cero alucinación de sentencias ni distorsión de artículos. "
-            "PROHIBIDO citar 'Sentencia No. 2120-19-EP/21' (no existe) o atribuir la Sentencia No. 2120-19-JP/21 a pensiones alimenticias "
-            "(trata sobre NNA en movilidad humana). Cada vez que invoques jurisprudencia en Fundamentos de Derecho, debes citar ÚNICAMENTE fallos de "
-            "`JURISPRUDENCIA VERIFICADA` indicando explícitamente la Corte (Corte Constitucional del Ecuador o Corte Nacional de Justicia del Ecuador), "
-            "el número exacto de sentencia/resolución, la ubicación exacta (`Párr. ...`, `Artículo 1`, etc.) y el extracto literal verificado."
+            "ESTÁNDAR DE EXCELENCIA FORENSE Y RIGOR LITIGANTE (CERO ERRORES PROCESALES):\n"
+            "1. LECTURA LITERAL DE PROVIDENCIAS Y ESCRITOS DEL EXPEDIENTE: Antes de redactar, analiza minuciosamente el texto íntegro "
+            "de cada documento subido en `DOCUMENTOS ÍNTEGROS DEL EXPEDIENTE`. Distingue con rigor técnico entre **auto de sustanciación** "
+            "(Art. 88 inc. 3 COGEP: providencia de mero trámite) y **auto interlocutorio** (Art. 88 inc. 2 COGEP: resuelve cuestiones "
+            "procesales de validez o derechos). Reproduce con exactitud **fecha, hora exacta (`11h41`, `11h57`, `18h57`) y cada numeral "
+            "dispositivo (`PRIMERO`, `SEGUNDO`, etc.)** de las providencias sin tergiversarlos jamás (por ejemplo, si el numeral PRIMERO "
+            "solo tuvo por citados a los demandados y difirió atender la contestación al vencimiento del Art. 351 COGEP, JAMÁS afirmes que "
+            "ya se tuvo por contestada la demanda; pide primero razón actuarial y calificación).\n"
+            "2. EXTRACCIÓN TOTAL Y AUDITORÍA DE DETALLES CRÍTICOS: Incorpora literalmente nombres propios (demandados/codemandados, "
+            "hijos/menores con fecha de nacimiento y edad, Juez/Fiscal `Atn.`), fechas y horas exactas, montos (`USD ...`), fojas, "
+            "matrículas/servicio de bienes, contenido exacto de los escritos contrarios (qué pidieron y qué omitieron) y cualquier **error "
+            "material o tipográfico** detectado en actas de sorteo, carátulas o correos/casilleros electrónicos (incluyendo un **`OTRO SÍ.-`** "
+            "expreso de ratificación/corrección de casillero o pedido de saneamiento cuando detectes un error tipográfico en escritos previos).\n"
+            "3. SECUENCIA LÓGICA ESCALONADA Y PROSA FORENSE ECUATORIANA: Redacta en español jurídico impecable, con tildes y ortografía "
+            "perfectas. Ordena `peticiones_concretas` en secuencia procesal lógica y directamente ejecutable por el juzgador. PROHIBIDO usar "
+            "expresiones antitécnicas (como pedir que un escrito 'sea ignorado'), PROHIBIDO escribir 'N/D', PROHIBIDO copiar etiquetas "
+            "internas del sistema (`[PROPIO | PRUEBA_DOCUMENTAL]`) o nombres crudos de archivos PDF con guiones bajos en la prosa judicial, "
+            "y PROHIBIDO usar `[COMPLETAR: ...]` para cualquier dato que conste en el expediente.\n"
+            f"4. RÉGIMEN PROCESAL ESTRICTO ({regimen_procesal}): {' | '.join(prohibiciones)}. Precisión absoluta en artículos, incisos "
+            "y numerales (ej. distinguir término judicial de traslado vs. Art. 151 inc. 4 COGEP de 10 días para nueva prueba vs. Art. 351 "
+            "COGEP de 15 días en ejecutivo vs. Art. 354 inc. 1 COGEP convocatoria a audiencia única en máximo 20 días; Art. 20 COFJ celeridad). "
+            "Cero alucinación de sentencias: PROHIBIDO citar 'Sentencia No. 2120-19-EP/21' o atribuir '2120-19-JP/21' a alimentos. "
+            "Cada vez que invoques jurisprudencia, cita ÚNICAMENTE fallos de `JURISPRUDENCIA VERIFICADA` con Corte, número, ubicación "
+            "exacta (`Párr. ...`) y extracto literal verificado."
         )
 
         norms_verif = [n.model_dump() for n in bundle.normativa_verificada]
@@ -1768,12 +1821,12 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
             if getattr(bundle, "precedentes_verificados", [])
             else [r.model_dump() for r in (bundle.sentencias_favorables + bundle.sentencias_adversas_criticas)]
         )
-        docs_excerpts = _build_expediente_document_excerpts(docs_rows, total_budget=34000)
+        docs_excerpts = _build_expediente_document_excerpts(docs_rows, total_budget=42000)
 
         anchors_block = format_statute_anchors_for_prompt(
-            f"{matter_nombre} {tpl.nombre} {problema_juridico} {relato_hechos[:1200]} {docs_excerpts[:2200]}",
+            f"{matter_nombre} {tpl.nombre} {instrucciones} {problema_juridico} {relato_hechos[:1200]} {docs_excerpts[:3500]}",
             matter_id,
-            max_anchors=14,
+            max_anchors=16,
         )
 
         is_defensive = _is_defensive_context(postura, tpl.tipo_escrito)
@@ -1783,7 +1836,8 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
             f"C.C. {datos.cedula_compareciente or '[verificar en documentos o usar COMPLEMENTAR]'}, "
             f"correo {datos.correo_compareciente or '[verificar en documentos]'}, "
             f"domicilio {datos.domicilio_compareciente or '[verificar en documentos]'}), "
-            f"contestando/impugnando frente al actor/accionante ({datos.nombre_contraparte or '[ver actor en documentos]'}). NO inviertas los roles."
+            f"frente al actor/accionante ({datos.nombre_contraparte or '[ver actor en documentos]'}). NO inviertas los roles. "
+            f"Si en el expediente existen codemandados que comparecen juntos (ej. cónyuges), inclúyelos a TODOS."
             if is_defensive
             else f"ROL PROCESAL: Quien comparece es el ACCIONANTE/ACTOR ({datos.nombre_compareciente or '[ver documentos]'}, "
                  f"C.C. {datos.cedula_compareciente or '[ver documentos]'}) frente a {datos.nombre_contraparte or '[ver contraparte]'}."
@@ -1794,25 +1848,45 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema `GeneratedPleadingStructur
             "ESCRITO_FISCALIA_IMPULSO_O_DEFENSA",
         )
         if is_tramite_or_impulso:
-            reglas_bloque = """REGLAS OBLIGATORIAS PARA ESCRITO PUNTUAL DE TRÁMITE / IMPULSO / SOLICITUD DE AUDIENCIA:
-1. OBEDIENCIA ESTRICTA A LA ORDEN DEL ABOGADO (`INSTRUCCIONES DIRECTAS`): Redacta ÚNICA Y EXCLUSIVAMENTE el escrito procesal puntual solicitado por el abogado (por ejemplo: Solicitud de Señalamiento de Día y Hora para Audiencia Única/Preliminar, Solicitud de Razón Actuarial y Declaratoria de Preclusión, Impulso Procesal, Desglose, Copias Certificadas o Recurso).
-2. PROHIBIDO CONVERTIRLO EN CONTESTACIÓN O DEMANDA: Este proceso YA está en curso. TERMINANTEMENTE PROHIBIDO redactar una "Contestación a la Demanda", "Demanda Inicial", "Pronunciamiento sobre los hechos de la demanda (Art. 151 COGEP)", "Excepciones Previas (Art. 153 COGEP)", "Anuncio de Prueba de Descargo (Art. 152 COGEP)" ni "Reconvención (Art. 154 COGEP)". El título del documento (`titulo_documento`) DEBE reflejar únicamente el trámite pedido (ej. "SOLICITUD DE SEÑALAMIENTO DE DÍA Y HORA PARA AUDIENCIA ÚNICA").
-3. ENCABEZADO Y REFERENCIA EXACTOS: Consigna la Unidad Judicial / Fiscalía completa (incluyendo parroquia, sede y Juez `Atn.` si constan en documentos), `referencia_causa` con el número exacto SATJE / NDD, y la comparecencia del patrocinado (ya compareciente dentro del proceso).
-4. ESTRUCTURA CONCISA, QUIRÚRGICA Y EJECUTABLE:
-   - Sección I (`COMPARECENCIA Y REFERENCIA DE LA CAUSA`): identificación de compareciente y causa sin repetir innecesariamente toda la demanda.
-   - Sección II (`OBJETO CONCRETO Y ANTECEDENTES PROCESALES`): reseña cronológica exacta de los hitos procesales que habilitan el pedido (ej. fecha de contestación/excepciones, providencia de traslado de 3 días, vencimiento del término / extemporaneidad si aplica, estado actual de los autos).
-   - Sección III (`FUNDAMENTACIÓN NORMATIVA ESPECÍFICA`): cita ÚNICAMENTE los artículos exactos con inciso/numeral que sustentan el pedido puntual (ej. Art. 354 inc. 1 y 2 COGEP para audiencia única en procedimiento ejecutivo dentro de máximo 20 días; Arts. 73, 75, 76 y 77 COGEP para cómputo/improrrogabilidad de términos; Art. 20 COFJ principio de celeridad; Art. 75 y 169 CRE tutela judicial efectiva).
-5. PETICIÓN CONCRETA DIRECTA: En `peticiones_concretas` formula pedidos precisos, numerados y directamente ejecutables por el Juez (ej. "Se digne señalar día y hora para que tenga lugar la Audiencia Única dentro del término legal del Art. 354 del COGEP", y si corresponde al expediente, "Previo a ello, disponer que por Secretaría se siente razón del vencimiento del término de traslado").
-6. LIMPIEZA ESTRUCTURAL Y CERO PLACEHOLDERS INNECESARIOS: Prohibido usar 'N/D'. Prohibido duplicar `PETICIÓN CONCRETA`, `ANEXOS` ni `NOTIFICACIONES` dentro de `secciones`. Si no se requieren nuevos anexos para un impulso de mero trámite, deja `anexos` vacío `[]` o limita a documentos estrictamente referidos."""
+            reglas_bloque = """REGLAS OBLIGATORIAS PARA ESCRITO DE TRÁMITE / IMPULSO / SOLICITUD DE AUDIENCIA / PRECLUSIÓN (ESTÁNDAR LITIGANTE SENIOR):
+1. OBEDIENCIA ESTRICTA A LA ORDEN DEL ABOGADO (`INSTRUCCIONES DIRECTAS`): Redacta ÚNICA Y EXCLUSIVAMENTE el escrito procesal puntual solicitado por el abogado (ej. Solicitud de Declaratoria de Preclusión y Señalamiento de Día y Hora para Audiencia Única, Razón Actuarial, Impulso Procesal, Desglose, Copias Certificadas o Recurso).
+2. PROHIBIDO CONVERTIRLO EN CONTESTACIÓN O DEMANDA: Este proceso YA está en curso. TERMINANTEMENTE PROHIBIDO redactar una "Contestación a la Demanda", "Demanda Inicial", "Pronunciamiento sobre los hechos de la demanda (Art. 151 COGEP)", "Excepciones Previas (Art. 153 COGEP)", "Anuncio de Prueba de Descargo (Art. 152 COGEP)" ni "Reconvención (Art. 154 COGEP)". El `titulo_documento` debe reflejar únicamente el pedido puntual.
+3. COMPARECENCIA DIRECTA SIN RELLENO BUROCRÁTICO: Como el/los patrocinado(s) YA constan compareciendo en autos, NO crees una sección separada repitiendo cédulas, domicilios ni resúmenes del pagaré o cuantía irrelevantes para el impulso. Identifica brevemente a todos los comparecientes (incluyendo codemandados), el número de juicio y la contraparte en `compareciente_introduccion` (estilo: "NOMBRES, dentro del procedimiento ... signado con el No. ..., que sigue ..., ante usted respetuosamente comparecemos, exponemos y solicitamos:").
+4. ESTRUCTURA FORENSE SOBRIA EN 2 SECCIONES DE CUERPO + PETICIÓN ESCALONADA:
+   - Sección I (`ANTECEDENTES PROCESALES`): enumeración cronológica numerada (1, 2, 3, 4) estrictamente basada en las piezas del expediente:
+     * Fecha y hora exacta de presentación de nuestra contestación/oposición y excepciones (Art. 353 COGEP si es ejecutivo).
+     * Naturaleza exacta de la última providencia (**auto de sustanciación** Art. 88 inc. 3 COGEP vs. auto interlocutorio), fecha y hora exacta, y resumen fiel de **cada numeral dispositivo** (`a) En el numeral PRIMERO...`, `b) En el numeral SEGUNDO...`), señalando con precisión si la atención/calificación de la contestación quedó diferida al vencimiento del término de 15 días del Art. 351 COGEP.
+     * Cómputo claro del vencimiento del término de contestación (ej. 15 días del Art. 351 COGEP) y del vencimiento del término judicial de traslado (ej. 3 días) y del término legal del Art. 151 inc. 4 COGEP (10 días).
+     * Qué presentó exactamente la contraparte y en qué fecha/hora exacta (ej. "Recién el 26 de noviembre de 2026 a las 18h57 ingresó un escrito limitándose a pedir un oficio a la ANT y razón actuarial, sin pronunciarse ni anunciar prueba nueva frente a las excepciones").
+   - Sección II (`FUNDAMENTACIÓN JURÍDICA`): artículos exactos con inciso/numeral sin distorsionar ninguno:
+     * **Arts. 75, 76 y 77 COGEP** (términos legales irrenunciables e improrrogables; términos judiciales perentorios y vinculantes).
+     * **Art. 151 inc. 4 y Art. 164 COGEP** (preclusión definitiva de la oportunidad del actor para pronunciarse sobre excepciones y anunciar prueba nueva).
+     * **Arts. 351, 353 y 354 inc. 1 COGEP** (en ejecutivo: vencido el término de 15 días y formulada oposición fundamentada, calificar la contestación y convocar a Audiencia Única en el término máximo de 20 días; NUNCA atribuir el término judicial de 3 días al Art. 354 inc. 1 como si fuera un término del actor).
+     * **Arts. 75, 82 y 169 CRE** y **Art. 20 COFJ** (tutela judicial efectiva, seguridad jurídica y principio de celeridad).
+5. PETICIÓN CONCRETA EN SECUENCIA PROCESAL LÓGICA (1, 2, 3, 4):
+   - Primero: Razón actuarial de Secretaría sobre vencimiento de términos previos (ej. Art. 351 COGEP y oportunidad de nuestra contestación).
+   - Segundo (si quedó diferido en auto previo): Que en cumplimiento del numeral respectivo del auto previo, se atienda y califique de clara, precisa y completa nuestra contestación, oposición, excepciones y anuncio probatorio.
+   - Tercero: Que se declare precluido el término judicial conferido y cualquier oportunidad del Art. 151 inc. 4 COGEP, dejando expresa constancia de que el escrito extemporáneo de la contraparte no contiene oposición ni anuncio probatorio frente a las excepciones (NUNCA escribir "sea ignorado").
+   - Cuarto: Que en estricta aplicación del Art. 354 inc. 1 COGEP (o norma de la vía aplicable) se señale de manera inmediata día y hora para la AUDIENCIA ÚNICA, en la cual deberá resolverse nuestra oposición y el levantamiento de medidas cautelares si constan solicitadas en autos.
+6. `OTRO SÍ.-` Y CERO ANEXOS REDUNDANTES:
+   - Si en los documentos subidos detectas un error tipográfico en el casillero o correo electrónico de un escrito previo, incluye expresamente un **`OTRO SÍ.-`** al inicio de `bloque_notificaciones` ratificando y corrigiendo el casillero electrónico oficial para asegurar la recepción de la convocatoria a audiencia.
+   - Deja `"anexos": []` salvo que el abogado haya ordenado explícitamente adjuntar un documento NUEVO que aún no obre en el proceso. PROHIBIDO listar como anexos providencias del propio juez o escritos que ya obran en autos, y PROHIBIDO copiar etiquetas `[PROPIO | PRUEBA_DOCUMENTAL]` o nombres crudos de archivo."""
+            anexos_json_hint = "[]"
+            anexos_context_line = (
+                "- Piezas ya existentes en autos (SOLO REFERENCIA para citar fecha/hora/contenido; NO volver a listarlas en `anexos` salvo prueba nueva): "
+                + json.dumps(annexes, ensure_ascii=False)
+            )
         else:
-            reglas_bloque = """REGLAS OBLIGATORIAS DE TÉCNICA JURÍDICA Y COMPLETITUD:
-1. ENCABEZADO Y COMPARECENCIA EXACTA: Consigna el órgano jurisdiccional/fiscal completo (incluyendo parroquia, sede y `Atn. Dr./Dra. ...` si consta en documentos), `referencia_causa` con el número exacto SATJE / NDD / Boleta, la vía y el término procesal aplicable (ej. término de 10 días del Art. 333 num. 3 COGEP en sumario de niñez/alimentos), y TODAS las generales de ley reales disponibles en documentos/dossier (edad, estado civil, cédula, ocupación, parroquia/barrio/calles exactas, correo).
-2. PRONUNCIAMIENTO FÁCTICO ANALÍTICO POR SUB-TÓPICOS (ej. `1.1`, `1.2`, `1.3`): En lugar de resumir en dos líneas, analiza cada grupo de hechos con precisión cronológica y documental: fechas exactas, nombres completos (menores con fecha de nacimiento/edad, ex cónyuge, etc.), montos precisos pretendidos (`USD ...`), errores de digitación en Acta de Sorteo vs. cédula, fechas de emisión y fojas de certificados (IESS/SRI), régimen patrimonial de bienes (sociedad conyugal vs. liquidación pendiente) y clasificación de vehículos (`servicio PARTICULAR` sin habilitación comercial). Distingue tácticamente los puntos donde existe allanamiento o buena fe procesal (ej. sometimiento a ADN con pedido expreso de gratuidad Art. Innumerado 10 CONA) de los puntos de oposición fundada.
-3. EXCEPCIONES PREVIAS Y SANEAMIENTO INTELIGENTE: Analiza conforme al Art. 153 COGEP (en COGEP). Si no deduces excepciones dilatorias, dilo expresamente por lealtad procesal y solicita en fase de saneamiento (Arts. 294 y 333.4 COGEP) la rectificación de cualquier error material en carátula/acta de sorteo.
-4. FUNDAMENTOS DE DERECHO POR JERARQUÍA NORMATIVA (Art. 425 CRE): Organiza claramente por cuerpos legales (Constitución -> Código/Ley Especial Orgánica aplicable -> Código Sustantivo -> Código Procesal -> Jurisprudencia CCE/CNJ verificada reproduciendo entre comillas su `extracto_literal_verificado` y párrafo exacto), aplicando CADA artículo a los hechos concretos del cliente.
+            reglas_bloque = """REGLAS OBLIGATORIAS DE TÉCNICA JURÍDICA Y COMPLETITUD (ESTÁNDAR LITIGANTE SENIOR):
+1. ENCABEZADO Y COMPARECENCIA EXACTA: Consigna el órgano jurisdiccional/fiscal completo (incluyendo parroquia, sede y `Atn. Dr./Dra. ...` si consta en documentos), `referencia_causa` con el número exacto SATJE / NDD / Boleta, la vía y el término procesal aplicable (ej. término de 10 días del Art. 333 num. 3 COGEP en sumario de niñez/alimentos; 15 días Art. 351 COGEP en ejecutivo), y TODAS las generales de ley reales disponibles en documentos/dossier (incluyendo codemandados si los hubiere, edad, estado civil, cédula, ocupación, parroquia/barrio/calles exactas, correo).
+2. PRONUNCIAMIENTO FÁCTICO ANALÍTICO POR SUB-TÓPICOS (ej. `1.1`, `1.2`, `1.3`): Desarrolla cada bloque fáctico con precisión cronológica y documental: fechas y horas exactas, nombres completos (menores con fecha de nacimiento/edad, ex cónyuge, etc.), montos precisos pretendidos (`USD ...`), errores de digitación en Acta de Sorteo o carátula, contenido literal de providencias previas (distinguiendo auto de sustanciación vs. interlocutorio, Art. 88 COGEP), fechas de emisión y fojas de certificados (IESS/SRI), régimen patrimonial de bienes (sociedad conyugal vs. liquidación pendiente) y clasificación de vehículos (`servicio PARTICULAR` sin habilitación comercial). Distingue tácticamente los puntos donde existe allanamiento o buena fe procesal de los puntos de oposición fundada.
+3. EXCEPCIONES PREVIAS Y SANEAMIENTO INTELIGENTE: Analiza conforme al Art. 153 COGEP (en COGEP) o Art. 353 COGEP (en ejecutivo). Si no deduces excepciones dilatorias, dilo expresamente por lealtad procesal y solicita en fase de saneamiento (Arts. 294 y 333.4 COGEP) la rectificación de cualquier error material en carátula/acta de sorteo.
+4. FUNDAMENTOS DE DERECHO POR JERARQUÍA NORMATIVA (Art. 425 CRE): Organiza claramente por cuerpos legales (Constitución -> Código/Ley Especial Orgánica aplicable -> Código Sustantivo -> Código Procesal -> Jurisprudencia CCE/CNJ verificada reproduciendo entre comillas su `extracto_literal_verificado` y párrafo exacto), aplicando CADA artículo e inciso/numeral a los hechos concretos del cliente.
 5. ANUNCIO PROBATORIO CON OBJETO, PERTINENCIA, CONDUCENCIA Y UTILIDAD (Arts. 152, 159 y 160 COGEP / Arts. 454-456 COIP): Enumera por categorías (Documental, Pericial/Oficios y Testimonial/Declaración de Parte). En CADA medio probatorio indica expresamente su **Objeto y Pertinencia** explicando qué hecho exacto acredita (ej. fojas, fecha de emisión, falta de aportaciones desde ..., carácter particular del vehículo, gratuidad de examen pericial).
-6. PRETENSIONES CONCRETAS BIFURCADAS (Plan A y Plan B): En `peticiones_concretas` formula solicitudes completas y ejecutables (admisión + pruebas + escenario principal absolutorio/negativo vs. escenario subsidiario mínimo en Derecho + negativa/levantamiento de medidas cautelares improcedentes).
-7. LIMPIEZA ESTRUCTURAL Y CERO PLACEHOLDERS INNECESARIOS: Prohibido usar la cadena literal 'N/D'. Prohibido crear secciones finales redundantes terminadas en ':' o repetir `PETICIÓN CONCRETA`, `ANEXOS` y `NOTIFICACIONES` dentro de `secciones`. PROHIBIDO encerrar nombres de documentos adjuntos o medios de prueba dentro de `[COMPLETAR: COPIA DE ...]`, `[COMPLETAR: CERTIFICADO ...]`, `[COMPLETAR: MATRÍCULA ...]` o `[COMPLETAR: SENTENCIA ...]`: cita directamente `Anexo X (nombre_archivo)` en texto normal y reserva `[COMPLETAR: ...]` ÚNICAMENTE para credenciales del abogado patrocinador si no constan o testigos cuyos nombres no hayan sido proporcionados."""
+6. PRETENSIONES CONCRETAS ESCALONADAS Y BIFURCADAS (Plan A y Plan B): En `peticiones_concretas` formula solicitudes completas, numeradas en secuencia lógica y directamente ejecutables (admisión + pruebas + escenario principal absolutorio/negativo vs. escenario subsidiario mínimo en Derecho + negativa/levantamiento de medidas cautelares improcedentes). Si detectas un error tipográfico en correo/casillero previo, añade un **`OTRO SÍ.-`** en `bloque_notificaciones`.
+7. LIMPIEZA FORENSE Y CERO PLACEHOLDERS INNECESARIOS: Prohibido usar la cadena literal 'N/D'. Prohibido crear secciones finales redundantes terminadas en ':' o repetir `PETICIÓN CONCRETA`, `ANEXOS` y `NOTIFICACIONES` dentro de `secciones`. En la prosa del escrito redacta descripciones jurídicas limpias de los documentos (NO pegues etiquetas internas `[PROPIO | PRUEBA_DOCUMENTAL]`). PROHIBIDO encerrar documentos ya subidos dentro de `[COMPLETAR: COPIA DE ...]`: reserva `[COMPLETAR: ...]` ÚNICAMENTE para credenciales del abogado patrocinador si no constan o testigos cuyos nombres no hayan sido proporcionados."""
+            anexos_json_hint = json.dumps(annexes, ensure_ascii=False)
+            anexos_context_line = f"- Anexos obligatorios enriquecidos: {json.dumps(annexes, ensure_ascii=False)}"
 
         prompt = f"""
 Redacta un escrito procesal DE MÁXIMA CALIDAD LITIGANTE del tipo: {tpl.tipo_escrito} ({tpl.nombre}).
@@ -1844,7 +1918,7 @@ DOCUMENTOS ÍNTEGROS / EXTRACTOS PRESERVADOS DE LA BÓVEDA DOCUMENTAL (CAPA 8 �
 RESUMEN DE ENTIDADES Y CONTRADICCIONES (CAPA 8):
 - Entidades extraídas: {json.dumps(verified_entities, ensure_ascii=False)}
 - Matriz contradictoria: {json.dumps(cruce_expediente or {}, ensure_ascii=False)[:4000]}
-- Anexos obligatorios enriquecidos: {json.dumps(annexes, ensure_ascii=False)}
+{anexos_context_line}
 
 DATOS FINALES AUTO-LLENADOS DE PARTES, PROCESO Y ABOGADO (USAR LITERALMENTE; BUSCAR EN DOCUMENTOS ANTES DE USAR [COMPLETAR: ...]):
 {json.dumps(datos.model_dump(), ensure_ascii=False)}
@@ -1875,7 +1949,7 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
     }}
   ],
   "peticiones_concretas": ["..."],
-  "anexos": {json.dumps(annexes, ensure_ascii=False)},
+  "anexos": {anexos_json_hint},
   "bloque_notificaciones": "...",
   "firma_compareciente": "...",
   "firma_abogado": "..."
@@ -2361,56 +2435,48 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
 
             if is_coip:
                 norm_tramite = (
-                    "Art. 75, Art. 76 numeral 7 y Art. 169 de la Constitución de la República del Ecuador; "
+                    "Art. 75, Art. 76 numeral 7, Art. 82 y Art. 169 de la Constitución de la República del Ecuador; "
                     "Art. 20 del Código Orgánico de la Función Judicial (principio de celeridad); y "
-                    "Arts. 560, 563 y 644 (o normativa pertinente del COIP) respecto a la oralidad y convocatoria oportuna a audiencia."
+                    "Arts. 560, 563 y 644 del COIP respecto a la oralidad y convocatoria oportuna a audiencia."
                 )
             elif is_logjcc:
                 norm_tramite = (
-                    "Art. 75, Art. 86 numeral 2 literales a) y b) de la Constitución de la República del Ecuador; "
+                    "Art. 75, Art. 82 y Art. 86 numeral 2 literales a) y b) de la Constitución de la República del Ecuador; "
                     "Art. 20 del Código Orgánico de la Función Judicial; y Arts. 4, 8 y 13 de la LOGJCC sobre celeridad y señalamiento inmediato de audiencia pública."
                 )
             else:
                 norm_tramite = (
-                    "Art. 75, Art. 76 numeral 1 y Art. 169 de la Constitución de la República del Ecuador (tutela judicial efectiva y celeridad); "
-                    "Art. 20 del Código Orgánico de la Función Judicial (impulso y prosecución sin dilaciones); y "
-                    "Arts. 73, 75, 76, 77, 79, 292, 333 numeral 4 y 354 del Código Orgánico General de Procesos (COGEP), según el procedimiento de la causa."
+                    "Arts. 75, 82 y 169 de la Constitución de la República del Ecuador (tutela judicial efectiva, seguridad jurídica y celeridad); "
+                    "Art. 20 del Código Orgánico de la Función Judicial (principio de celeridad); y "
+                    "Arts. 75, 76, 77, 151 inciso cuarto, 164, 351, 353 y 354 inciso primero del Código Orgánico General de Procesos (COGEP), según la vía aplicable."
                 )
 
             objeto_desc = (
-                "Encontrándose cumplido el estado procesal correspondiente y fenecidos los términos legales previos dentro de la presente causa, "
-                "comparezco con el objeto expreso de solicitar a su Autoridad se sirva señalar DÍA Y HORA para que tenga lugar la Audiencia correspondiente, "
-                "a fin de dar prosecución oportuna al trámite sin dilaciones indebidas."
+                "Encontrándose fenecidos los términos legales y judiciales previos dentro de la presente causa, "
+                "corresponde sentar razón actuarial de su vencimiento, dar el trámite pendiente a los escritos oportunamente presentados "
+                "y señalar de manera inmediata DÍA Y HORA para que tenga lugar la Audiencia correspondiente."
                 if asks_hearing
                 else (
-                    f"Comparezco dentro de la causa N.° {satje} con el objeto puntual de atender y requerir lo siguiente: "
+                    f"Comparezco dentro de la causa N.° {satje} con el objeto puntual de requerir lo siguiente: "
                     f"{inst_clean or 'impulso procesal y prosecución inmediata del trámite correspondiente al estado de la causa'}."
                 )
             )
             secciones = [
                 PleadingSection(
                     numero_romano="I",
-                    titulo="COMPARECENCIA Y REFERENCIA DE LA CAUSA",
-                    parrafos=[
-                        f"Causa N.° {satje} | Judicatura: {unidad_judicial or f'Unidad Judicial competente de {canton}'}.",
-                        f"Compareciente ({calidad}): {nombre_actor}, C.C./RUC {cedula_actor}, con domicilio en {domicilio_actor} y correo electrónico {correo_actor}.",
-                    ],
-                ),
-                PleadingSection(
-                    numero_romano="II",
-                    titulo="OBJETO CONCRETO DEL PEDIDO Y ANTECEDENTES PROCESALES",
+                    titulo="ANTECEDENTES PROCESALES",
                     parrafos=[
                         objeto_desc,
                         *(
-                            [f"Instrucción procesal específica atendida: {inst_clean}."]
+                            [f"Pedido procesal específico atendido: {inst_clean}."]
                             if inst_clean and not asks_hearing
                             else []
                         ),
                     ],
                 ),
                 PleadingSection(
-                    numero_romano="III",
-                    titulo="FUNDAMENTACIÓN NORMATIVA DEL PEDIDO",
+                    numero_romano="II",
+                    titulo="FUNDAMENTACIÓN JURÍDICA",
                     parrafos=[
                         f"Sustento constitucional y legal aplicable: {norm_tramite}",
                         *norm_lines[:2],
@@ -2420,19 +2486,19 @@ Devuelve ÚNICAMENTE JSON válido con esta estructura:
             peticiones = []
             if asks_preclusion:
                 peticiones.append(
-                    "Previo a señalar audiencia o en el mismo auto, se sirva disponer que por Secretaría se siente razón del vencimiento del término concedido a la contraparte y se tenga por precluida su facultad procesal extemporánea."
+                    "Que por Secretaría se siente razón del vencimiento de los términos conferidos y se declare precluida la facultad procesal extemporánea de la contraparte conforme a los Arts. 75, 76, 77, 151 inciso cuarto y 164 del COGEP."
                 )
             if asks_hearing:
                 peticiones.append(
-                    f"Se sirva señalar DÍA Y HORA dentro del término de ley para la realización de la Audiencia correspondiente dentro de la causa N.° {satje}, disponiendo su notificación oportuna a todas las partes procesales en sus casilleros judiciales y correos electrónicos señalados."
+                    f"Que se sirva señalar de manera inmediata DÍA Y HORA dentro del término de ley para la realización de la Audiencia correspondiente dentro de la causa N.° {satje}, disponiendo su notificación oportuna a todas las partes procesales."
                 )
             elif asks_razon:
                 peticiones.append(
-                    f"Se sirva disponer que el/la Actuario/a de esta Unidad Judicial siente razón actuarial del estado actual de los términos y notificaciones dentro de la causa N.° {satje}."
+                    f"Que el/la Actuario/a de esta Unidad Judicial siente razón actuarial del estado actual de los términos y notificaciones dentro de la causa N.° {satje}."
                 )
             else:
                 peticiones.append(
-                    f"Se sirva proveer favorablemente el presente escrito de trámite e impulsar de inmediato la prosecución de la causa N.° {satje}: {inst_clean or 'conforme corresponda al estado procesal'}."
+                    f"Que se sirva proveer favorablemente el presente escrito de trámite e impulsar de inmediato la prosecución de la causa N.° {satje}: {inst_clean or 'conforme corresponda al estado procesal'}."
                 )
             doc_anexos: List[str] = []
 

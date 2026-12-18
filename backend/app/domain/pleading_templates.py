@@ -179,14 +179,14 @@ PLEADING_TEMPLATES: Tuple[PleadingTemplate, ...] = (
         posturas_compatibles=("ACCIONANTE", "ACCIONADO"),
         encabezado_tipo="SEÑOR/A JUEZ/A DE LA UNIDAD JUDICIAL COMPETENTE DEL CANTÓN {CANTON} — CAUSA N.° {SATJE}",
         secciones_obligatorias=(
-            "I. COMPARECENCIA Y REFERENCIA DE LA CAUSA (SATJE)",
-            "II. OBJETO CONCRETO DEL ESCRITO Y ANTECEDENTES PROCESALES",
-            "III. FUNDAMENTACIÓN NORMATIVA ESPECÍFICA DEL PEDIDO",
+            "I. ANTECEDENTES PROCESALES",
+            "II. FUNDAMENTACIÓN JURÍDICA",
         ),
         reglas_especificas=(
-            "Obedecer estrictamente la instrucción puntual del abogado (ej. solicitud de señalamiento de día y hora para audiencia, impulso, razón actuarial, declaratoria de preclusión, desglose, recurso). PROHIBIDO redactar una Contestación a la Demanda, Excepciones Previas ni Demanda inicial completa cuando el abogado pide un escrito de trámite o solicitud de audiencia.",
-            "Respetar estrictamente el régimen procesal de la materia (sin citar COGEP en causas penales/contravencionales del COIP).",
-            "Colocar las peticiones concretas y ejecutables en `peticiones_concretas` y casillero/autorización en `bloque_notificaciones`.",
+            "Obedecer estrictamente la instrucción puntual del abogado (ej. solicitud de señalamiento de día y hora para audiencia, impulso, razón actuarial, declaratoria de preclusión, desglose, recurso). PROHIBIDO redactar una Contestación a la Demanda, Excepciones Previas ni Demanda inicial completa.",
+            "Citar literalmente los hitos procesales con fecha, hora exacta, naturaleza real de la providencia (auto de sustanciación vs. auto interlocutorio, Art. 88 COGEP) y cada numeral dispositivo (PRIMERO, SEGUNDO...) sin tergiversarlo.",
+            "NO repetir generales de ley ni volver a listar como anexos documentos que ya obran en autos (dejar `anexos: []` salvo prueba nueva). Incluir `OTRO SÍ.-` en `bloque_notificaciones` si se detecta error tipográfico en correo/casillero previo.",
+            "Respetar estrictamente el régimen procesal de la materia (sin citar COGEP en causas penales/contravencionales del COIP) y formular `peticiones_concretas` en secuencia procesal lógica y ejecutable.",
         ),
     ),
 )
