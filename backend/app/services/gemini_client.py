@@ -32,6 +32,12 @@ GEMINI_4_FALLBACK_CHAIN = (
     "gemini-4-hydrogen",
 )
 
+# Respaldo de alta cuota en capa gratuita estrictamente al final (solo si toda la cadena Gemini 4 agota cuota o para OCR/extracción masiva)
+HIGH_QUOTA_EXTRACTION_FALLBACKS = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+)
+
 _ALLOWED_GEMINI_4_THINKING_LEVELS = {"low", "medium", "high", "xhigh"}
 
 
@@ -90,13 +96,19 @@ def _build_candidate_models(preferred_model: str, fast_model: str) -> List[str]:
     primary = settings.GEMINI_PRIMARY_MODEL
     secondary = settings.GEMINI_SECONDARY_MODEL
     fast_high = fast_model or settings.GEMINI_FAST_HIGH_MODEL
+    extraction_model = getattr(settings, "GEMINI_EXTRACTION_MODEL", "gemini-3.5-flash-lite")
 
     ordered: List[str] = []
-    # Si se solicitó explícitamente el modelo rápido (hydrogen), se intenta primero sin golpear Carbon/Neon
-    if preferred_model and preferred_model == fast_high:
-        chain = (fast_high, secondary, primary, *GEMINI_4_FALLBACK_CHAIN)
+    if preferred_model and preferred_model in (extraction_model, *HIGH_QUOTA_EXTRACTION_FALLBACKS):
+        # Ingesta documental / OCR: priorizar modelos rápidos de alta cuota y reservar Gemini 4 solo como respaldo
+        chain = (preferred_model, extraction_model, *HIGH_QUOTA_EXTRACTION_FALLBACKS, fast_high)
+    elif preferred_model and preferred_model == fast_high:
+        # Tareas rápidas / auditoría: intentar Hydrogen primero y solo caer a alta cuota si agota cuota diaria
+        chain = (fast_high, *HIGH_QUOTA_EXTRACTION_FALLBACKS)
     else:
-        chain = (preferred_model, primary, secondary, fast_high, *GEMINI_4_FALLBACK_CHAIN)
+        # Razonamiento jurídico profundo: SIEMPRE toda la cadena Gemini 4 primero (Carbon -> Neon -> Hydrogen),
+        # y solo si toda la cadena Gemini 4 está sin cuota (429 FreeTier), respaldar con alta cuota para no bloquear al usuario.
+        chain = (preferred_model, primary, secondary, fast_high, *GEMINI_4_FALLBACK_CHAIN, *HIGH_QUOTA_EXTRACTION_FALLBACKS)
 
     for m in chain:
         clean = (m or "").strip()
@@ -141,13 +153,35 @@ def _mark_model_cooldown(model_name: str, http_status: int, readable_msg: str) -
     # Nota: NO enfriar modelos por errores transitorios 503/504/RPM; se recuperan en segundos y podrían bloquear gemini-4-hydrogen.
 
 
+def _format_user_friendly_error(message: str, http_status: int, model: str) -> str:
+    """Convierte errores crudos de Google RPC en mensajes breves y claros en español para el usuario."""
+    clean = sanitize_sensitive_text(message or "")
+    low = clean.lower()
+    if http_status == 429 or "resource_exhausted" in low or "quota" in low:
+        return (
+            f"Cuota temporal de Google Gemini alcanzada (429) en {model}. "
+            "Espere unos segundos y reintente, o verifique los límites de su clave API en Google AI Studio."
+        )
+    if http_status == 503 or "unavailable" in low or "high demand" in low:
+        return (
+            f"El servicio de Google Gemini ({model}) presenta alta demanda momentánea (503). "
+            "Por favor reintente en unos segundos."
+        )
+    if http_status == 504 or "timeout" in low:
+        return f"Tiempo de espera agotado esperando respuesta de Google Gemini ({model}). Reintente nuevamente."
+    if len(clean) > 360:
+        return clean[:357] + "..."
+    return clean
+
+
 class GeminiExecutionError(Exception):
     """Error explícito cuando Gemini está configurado pero falla (prohibido fallback silencioso)."""
 
     def __init__(self, message: str, stage: str, model: str, http_status: int = 502) -> None:
-        clean_msg = sanitize_sensitive_text(message)
+        clean_msg = _format_user_friendly_error(message, http_status, model)
         super().__init__(clean_msg)
         self.message = clean_msg
+        self.raw_message = sanitize_sensitive_text(message)
         self.stage = stage
         self.model = model
         self.http_status = http_status
@@ -490,7 +524,7 @@ async def generate_multimodal_ocr_with_gemini(
 ) -> Tuple[str, str]:
     """Ejecuta OCR jurídico multimodal en Gemini 4 con backoff exponencial (máx. 3 intentos)."""
     settings = get_settings()
-    chosen_preferred = preferred_model or settings.GEMINI_FAST_HIGH_MODEL
+    chosen_preferred = preferred_model or getattr(settings, "GEMINI_EXTRACTION_MODEL", settings.GEMINI_FAST_HIGH_MODEL)
     if not settings.GEMINI_API_KEY.strip():
         raise GeminiExecutionError(
             "GEMINI_API_KEY no está configurada para OCR multimodal.",

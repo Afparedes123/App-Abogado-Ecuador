@@ -413,7 +413,7 @@ class HybridDocumentProcessor:
                     images=scanned_images,
                     prompt=OCR_LEGAL_PROMPT,
                     telemetry=telemetry,
-                    preferred_model=self.settings.GEMINI_MODEL_FAST,
+                    preferred_model=getattr(self.settings, "GEMINI_EXTRACTION_MODEL", None) or self.settings.GEMINI_MODEL_FAST,
                 )
                 merged_parts: List[str] = []
                 if digital_text:
@@ -448,7 +448,7 @@ class HybridDocumentProcessor:
                 images=[(img_bytes, img_mime)],
                 prompt=OCR_LEGAL_PROMPT,
                 telemetry=telemetry,
-                preferred_model=self.settings.GEMINI_MODEL_FAST,
+                preferred_model=getattr(self.settings, "GEMINI_EXTRACTION_MODEL", None) or self.settings.GEMINI_MODEL_FAST,
             )
             return ProcessedDocumentResult(
                 nombre_archivo=safe_name,

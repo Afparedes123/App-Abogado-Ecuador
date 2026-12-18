@@ -196,7 +196,7 @@ INSTRUCCIONES:
             system_instruction=system_instruction,
             prompt=prompt,
             schema_cls=ConsolidatedDossierData,
-            preferred_model=self.settings.GEMINI_MODEL_FAST,
+            preferred_model=getattr(self.settings, "GEMINI_EXTRACTION_MODEL", None) or self.settings.GEMINI_MODEL_FAST,
             telemetry=telemetry,
             temperature=0.05,
         )

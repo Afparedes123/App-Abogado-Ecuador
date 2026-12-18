@@ -574,6 +574,11 @@ async def verify_and_audit_articles(
             llm_candidates.append((res_idx, claim, lookup))
 
     # 3. Paso B: Pase auditor rápido en Gemini 4 Hydrogen (thinking_level="high") cuando use_live_llm=True
+    # Solo auditar con LLM artículos verificados en PDF/Cache/Tavily (los VERIFICADO_ANCLA_OFICIAL ya fueron
+    # validados determinísticamente contra STATUTE_CANONICAL_ANCHORS y no deben sobrescribirse con modelos lite).
+    llm_candidates = [
+        item for item in llm_candidates if item[2].verificacion_literal != "VERIFICADO_ANCLA_OFICIAL"
+    ]
     if use_live_llm and llm_candidates:
         settings = get_settings()
         audit_telemetry = telemetry or CaseTelemetry()

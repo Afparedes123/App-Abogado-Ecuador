@@ -199,7 +199,7 @@ Devuelve ÚNICAMENTE JSON válido conforme al esquema:
                 system_instruction=system_instruction,
                 prompt=prompt,
                 schema_cls=ExtractedDocumentProfile,
-                preferred_model=self.settings.GEMINI_MODEL_FAST,
+                preferred_model=getattr(self.settings, "GEMINI_EXTRACTION_MODEL", None) or self.settings.GEMINI_MODEL_FAST,
                 telemetry=telemetry,
                 temperature=0.05,
                 use_flash_semaphore=True,
@@ -472,7 +472,7 @@ Genera la matriz contradictoria del expediente en JSON válido:
             system_instruction=system_instruction,
             prompt=prompt,
             schema_cls=DossierCrossExamination,
-            preferred_model=self.settings.GEMINI_MODEL_FAST,
+            preferred_model=getattr(self.settings, "GEMINI_EXTRACTION_MODEL", None) or self.settings.GEMINI_MODEL_FAST,
             telemetry=telemetry,
             temperature=0.05,
         )

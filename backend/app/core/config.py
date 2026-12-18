@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     GEMINI_PRIMARY_MODEL: str = "gemini-4-carbon"
     GEMINI_SECONDARY_MODEL: str = "gemini-4-neon"
     GEMINI_FAST_HIGH_MODEL: str = "gemini-4-hydrogen"
+    GEMINI_EXTRACTION_MODEL: str = "gemini-3.5-flash-lite"
     GEMINI_THINKING_LEVEL: str = "high"
     GEMINI_DEEP_THINKING_LEVEL: str = "xhigh"
     GEMINI_MAX_OUTPUT_TOKENS: int = 65536
